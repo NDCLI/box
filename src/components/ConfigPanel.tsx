@@ -32,124 +32,129 @@ export default function ConfigPanel({
 }: ConfigPanelProps) {
   const { t, locale } = useLocale();
   const [newExcludeLabel, setNewExcludeLabel] = useState('');
-  const [collapsed, setCollapsed] = useState(false);
+  const [collapsed, setCollapsed] = useState(true);
 
   const hasCustomRange =
     frameRangeStart !== String(frameRange.min) || frameRangeEnd !== String(frameRange.max);
 
   return (
-    <section className="dt-panel overflow-hidden">
-      {/* Compact Header with live summary pills */}
-      <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 bg-[var(--bg-surface-elevated)] border-b border-[var(--border-subtle)]">
-        <button
-          type="button"
-          onClick={() => setCollapsed((prev) => !prev)}
-          aria-expanded={!collapsed}
-          className="inline-flex items-center gap-2 text-xs font-semibold text-[var(--text-primary)] hover:text-[var(--accent-primary)] transition-colors"
-        >
-          <SlidersHorizontal className="h-3.5 w-3.5 text-[var(--accent-primary)]" />
-          <span>Cấu hình Kiểm tra &amp; Loại trừ Box</span>
-          {collapsed ? <ChevronDown className="h-3.5 w-3.5 text-[var(--text-muted)]" /> : <ChevronUp className="h-3.5 w-3.5 text-[var(--text-muted)]" />}
-        </button>
-
-        <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-          <span className="dt-mono rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 text-[var(--text-secondary)]">
-            Frame {frameRangeStart || frameRange.min}–{frameRangeEnd || frameRange.max}
+    <div className="flex flex-col gap-2.5">
+      {/* Compact Frame Range & Skip Filter Bar (always visible) */}
+      <section className="dt-panel flex flex-wrap items-center justify-between gap-2.5 px-3.5 py-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
+            {t(`Lọc theo vùng Frame (${frameRange.min} - ${frameRange.max})`)}
           </span>
-          <span className="dt-mono rounded border border-[var(--accent-border)] bg-[var(--accent-subtle)] px-2 py-0.5 text-[var(--accent-text)]">
-            {settings.useIoU
-              ? `IoU ≥ ${settings.overlapThreshold}%`
-              : `Tol ≤ ${settings.tolerancePx.toFixed(1)}px`}
-          </span>
-          <span className="rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 text-[var(--text-secondary)]">
-            {settings.matchLabelOnly
-              ? (locale === 'vi' ? 'Cùng nhãn' : 'Same label')
-              : (locale === 'vi' ? 'Mọi nhãn' : 'Any label')}
-          </span>
-          {excludeLabels.length > 0 && (
-            <span className="dt-mono rounded border border-[var(--status-danger-border)] bg-[var(--status-danger-subtle)] px-2 py-0.5 text-[var(--status-danger-text)]">
-              Exclude: {excludeLabels.length}
-            </span>
-          )}
-        </div>
-      </div>
-
-      {!collapsed && (
-        <div className="grid grid-cols-1 gap-4 p-3.5 xl:grid-cols-12">
-          {/* Column 1: Frame range & Skip toggle */}
-          <div className="space-y-2.5 xl:col-span-4">
-            <span className="block text-[11px] font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
-              {t(`1. Lọc theo vùng Frame (Giới hạn: ${frameRange.min} - ${frameRange.max})`)}
-            </span>
-            <div className="flex items-center gap-2">
-              <input
-                type="number"
-                min={frameRange.min}
-                max={frameRange.max}
-                placeholder={`Start: ${frameRange.min}`}
-                value={frameRangeStart}
-                onChange={(e) => onFrameRangeStartChange(e.target.value)}
-                className="dt-input dt-input-sm dt-mono min-w-0 flex-1 font-semibold"
-              />
-              <span className="text-xs font-bold text-[var(--text-muted)]">&rarr;</span>
-              <input
-                type="number"
-                min={frameRange.min}
-                max={frameRange.max}
-                placeholder={`End: ${frameRange.max}`}
-                value={frameRangeEnd}
-                onChange={(e) => onFrameRangeEndChange(e.target.value)}
-                className="dt-input dt-input-sm dt-mono min-w-0 flex-1 font-semibold"
-              />
-              {hasCustomRange && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    onFrameRangeStartChange(String(frameRange.min));
-                    onFrameRangeEndChange(String(frameRange.max));
-                  }}
-                  className="dt-icon-btn border border-[var(--border-strong)]"
-                  title="Xóa bộ lọc vùng frame"
-                >
-                  <X className="h-3.5 w-3.5" />
-                </button>
-              )}
-            </div>
-
-            <div
-              className={`flex items-center justify-between rounded-lg border px-3 py-2 text-xs ${
-                skipFrameFilterEnabled
-                  ? 'border-[var(--status-danger-border)] bg-[var(--status-danger-subtle)] text-[var(--status-danger-text)]'
-                  : 'border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] text-[var(--text-secondary)]'
-              }`}
-            >
-              <span className="font-semibold">
-                {skipFrameFilterEnabled ? 'Bỏ qua box trong Frame Skip' : 'Đếm tất cả box'}
-              </span>
+          <div className="flex items-center gap-1.5">
+            <input
+              type="number"
+              min={frameRange.min}
+              max={frameRange.max}
+              placeholder={`Start: ${frameRange.min}`}
+              value={frameRangeStart}
+              onChange={(e) => onFrameRangeStartChange(e.target.value)}
+              className="dt-input dt-input-sm dt-mono w-24 font-semibold"
+            />
+            <span className="text-xs font-bold text-[var(--text-muted)]">&rarr;</span>
+            <input
+              type="number"
+              min={frameRange.min}
+              max={frameRange.max}
+              placeholder={`End: ${frameRange.max}`}
+              value={frameRangeEnd}
+              onChange={(e) => onFrameRangeEndChange(e.target.value)}
+              className="dt-input dt-input-sm dt-mono w-24 font-semibold"
+            />
+            {hasCustomRange && (
               <button
                 type="button"
-                role="switch"
-                aria-checked={skipFrameFilterEnabled}
-                aria-label={skipFrameFilterEnabled ? 'Bỏ qua box trong Frame Skip' : 'Đếm tất cả box'}
-                onClick={() => onSkipFrameFilterEnabledChange(!skipFrameFilterEnabled)}
-                className={`relative h-5 w-9 shrink-0 rounded-full p-0.5 transition-colors ${
-                  skipFrameFilterEnabled ? 'bg-[var(--status-danger)]' : 'bg-[var(--border-strong)]'
-                }`}
+                onClick={() => {
+                  onFrameRangeStartChange(String(frameRange.min));
+                  onFrameRangeEndChange(String(frameRange.max));
+                }}
+                className="dt-icon-btn border border-[var(--border-strong)]"
+                title="Xóa bộ lọc vùng frame"
               >
-                <span
-                  className={`block h-4 w-4 rounded-full bg-white shadow-xs transition-transform ${
-                    skipFrameFilterEnabled ? 'translate-x-4' : 'translate-x-0'
-                  }`}
-                />
+                <X className="h-3.5 w-3.5" />
               </button>
-            </div>
+            )}
           </div>
+        </div>
 
-          {/* Column 2: Exclude Labels */}
-          <div className="space-y-2.5 xl:col-span-3">
-            <span className="block text-[11px] font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
-              2. Các Nhãn loại trừ khỏi tổng số đếm
+        <div
+          className={`flex items-center gap-2.5 rounded-lg border px-2.5 py-1 text-xs ${
+            skipFrameFilterEnabled
+              ? 'border-[var(--status-danger-border)] bg-[var(--status-danger-subtle)] text-[var(--status-danger-text)]'
+              : 'border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] text-[var(--text-secondary)]'
+          }`}
+        >
+          <span className="font-semibold">
+            {skipFrameFilterEnabled ? 'Bỏ qua box trong Frame Skip' : 'Đếm tất cả box'}
+          </span>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={skipFrameFilterEnabled}
+            aria-label={skipFrameFilterEnabled ? 'Bỏ qua box trong Frame Skip' : 'Đếm tất cả box'}
+            onClick={() => onSkipFrameFilterEnabledChange(!skipFrameFilterEnabled)}
+            className={`relative h-5 w-9 shrink-0 rounded-full p-0.5 transition-colors ${
+              skipFrameFilterEnabled ? 'bg-[var(--status-danger)]' : 'bg-[var(--border-strong)]'
+            }`}
+          >
+            <span
+              className={`block h-4 w-4 rounded-full bg-white shadow-xs transition-transform ${
+                skipFrameFilterEnabled ? 'translate-x-4' : 'translate-x-0'
+              }`}
+            />
+          </button>
+        </div>
+      </section>
+
+      {/* Collapsible Detection & Box Exclusion Settings */}
+      <section className="dt-panel overflow-hidden">
+        {/* Compact Header with live summary pills */}
+        <div
+          className={`flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 bg-[var(--bg-surface-elevated)] ${
+            !collapsed ? 'border-b border-[var(--border-subtle)]' : ''
+          }`}
+        >
+          <button
+            type="button"
+            onClick={() => setCollapsed((prev) => !prev)}
+            aria-expanded={!collapsed}
+            className="inline-flex items-center gap-2 text-xs font-semibold text-[var(--text-primary)] hover:text-[var(--accent-primary)] transition-colors"
+          >
+            <SlidersHorizontal className="h-3.5 w-3.5 text-[var(--accent-primary)]" />
+            <span>Cấu hình Kiểm tra &amp; Loại trừ Box</span>
+            {collapsed ? <ChevronDown className="h-3.5 w-3.5 text-[var(--text-muted)]" /> : <ChevronUp className="h-3.5 w-3.5 text-[var(--text-muted)]" />}
+          </button>
+
+          <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+            <span className="dt-mono rounded border border-[var(--accent-border)] bg-[var(--accent-subtle)] px-2 py-0.5 text-[var(--accent-text)]">
+              {settings.useIoU
+                ? `IoU ≥ ${settings.overlapThreshold}%`
+                : `Tol ≤ ${settings.tolerancePx.toFixed(1)}px`}
             </span>
+            <span className="rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 text-[var(--text-secondary)]">
+              {settings.matchLabelOnly
+                ? (locale === 'vi' ? 'Cùng nhãn' : 'Same label')
+                : (locale === 'vi' ? 'Mọi nhãn' : 'Any label')}
+            </span>
+            {excludeLabels.length > 0 && (
+              <span className="dt-mono rounded border border-[var(--status-danger-border)] bg-[var(--status-danger-subtle)] px-2 py-0.5 text-[var(--status-danger-text)]">
+                Exclude: {excludeLabels.length}
+              </span>
+            )}
+          </div>
+        </div>
+
+        {!collapsed && (
+          <div className="grid grid-cols-1 gap-4 p-3.5 xl:grid-cols-12">
+            {/* Column 1: Exclude Labels */}
+            <div className="space-y-2.5 xl:col-span-5">
+              <span className="block text-[11px] font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
+                Các Nhãn loại trừ khỏi tổng số đếm
+              </span>
             <div className="flex min-h-[68px] flex-wrap content-start items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-input)] p-2">
               {excludeLabels.map((lbl) => (
                 <span
@@ -185,8 +190,8 @@ export default function ConfigPanel({
             </div>
           </div>
 
-          {/* Column 3: Duplicate Scan Criteria */}
-          <div className="space-y-2.5 xl:col-span-5 xl:border-l xl:border-[var(--border-subtle)] xl:pl-4">
+            {/* Column 2: Duplicate Scan Criteria */}
+            <div className="space-y-2.5 xl:col-span-7 xl:border-l xl:border-[var(--border-subtle)] xl:pl-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
                 TIÊU CHÍ SO KHỚP TỌA ĐỘ
@@ -286,8 +291,9 @@ export default function ConfigPanel({
               </div>
             </label>
           </div>
-        </div>
-      )}
-    </section>
+          </div>
+        )}
+      </section>
+    </div>
   );
 }
