@@ -25,8 +25,14 @@ export default function ViewerPage(props) {
   const [viewerIndex, setViewerIndex] = createSignal(props.initialRouteState.index)
   const [searchQuery, setSearchQuery] = createSignal('')
   const [viewerTx, setViewerTx] = createSignal({ scale: 1, panX: 0, panY: 0 })
-  const [viewerAnnotations] = createSignal(props.source.annotations)
+  const [viewerAnnotations, setViewerAnnotations] = createSignal(props.source.annotations)
   const [showBoxes, setShowBoxes] = createSignal(false)
+  const [selectedBoxIndex, setSelectedBoxIndex] = createSignal(null)
+  const [copyDialogOpen, setCopyDialogOpen] = createSignal(false)
+  const [copyFrameCount, setCopyFrameCount] = createSignal(5)
+  const [skipDuplicateCopy, setSkipDuplicateCopy] = createSignal(true)
+  const [copyBusy, setCopyBusy] = createSignal(false)
+  const [copyNotice, setCopyNotice] = createSignal(null)
   const [extractedUrls, setExtractedUrls] = createSignal({})
   const [displayedViewerIndex, setDisplayedViewerIndex] = createSignal(
     props.initialRouteState.index,
@@ -682,6 +688,134 @@ export default function ViewerPage(props) {
     return ann ? `ID: ${ann.id}` : 'No ID'
   }
 
+  const canCopyBox = () => typeof props.source.copyBoxToFrames === 'function'
+
+  const remainingFramesCount = createMemo(() =>
+    Math.max(0, viewerImages().length - 1 - viewerIndex()),
+  )
+
+  const selectedBox = createMemo(() => {
+    const idx = selectedBoxIndex()
+    const boxes = getBoxes().boxes
+    return idx != null && idx >= 0 && idx < boxes.length ? boxes[idx] : null
+  })
+
+  createEffect(() => {
+    viewerIndex()
+    setSelectedBoxIndex(null)
+    setCopyDialogOpen(false)
+  })
+
+  createEffect(() => {
+    if (!showBoxes()) {
+      setSelectedBoxIndex(null)
+      setCopyDialogOpen(false)
+    }
+  })
+
+  function isSameBox(a, b) {
+    return (
+      a.label === b.label &&
+      Math.abs(a.xtl - b.xtl) < 0.5 &&
+      Math.abs(a.ytl - b.ytl) < 0.5 &&
+      Math.abs(a.xbr - b.xbr) < 0.5 &&
+      Math.abs(a.ybr - b.ybr) < 0.5
+    )
+  }
+
+  function findAnnotationForImage(img, currentAnns) {
+    if (!img || !currentAnns) return null
+    if (currentAnns.images[img.key]) return currentAnns.images[img.key]
+    const foundKey = findAnnotationKey(
+      img,
+      currentAnns.images,
+      currentAnns.lookupById,
+      currentAnns.lookupByName,
+    )
+    return foundKey ? currentAnns.images[foundKey] : null
+  }
+
+  const clampedCopyCount = createMemo(() => {
+    const max = remainingFramesCount()
+    if (max <= 0) return 0
+    const parsed = Math.floor(Number(copyFrameCount()) || 0)
+    return Math.min(Math.max(1, parsed), max)
+  })
+
+  const copyPreviewTargets = createMemo(() => {
+    const count = clampedCopyCount()
+    if (count <= 0) return []
+    return viewerImages().slice(viewerIndex() + 1, viewerIndex() + 1 + count)
+  })
+
+  function openCopyDialog() {
+    if (!selectedBox() || remainingFramesCount() <= 0 || copyBusy()) return
+    const max = remainingFramesCount()
+    if (copyFrameCount() > max || copyFrameCount() < 1) {
+      setCopyFrameCount(Math.min(5, max))
+    }
+    setCopyNotice(null)
+    setCopyDialogOpen((prev) => !prev)
+  }
+
+  async function handleCopyBoxSubmit(event) {
+    event.preventDefault()
+    const box = selectedBox()
+    if (!box || !canCopyBox() || copyBusy()) return
+
+    const candidates = copyPreviewTargets()
+    if (candidates.length === 0) return
+
+    const currentAnns = viewerAnnotations()
+    const targetImages = skipDuplicateCopy()
+      ? candidates.filter((img) => {
+          const ann = findAnnotationForImage(img, currentAnns)
+          return !(ann?.boxes || []).some((existing) => isSameBox(existing, box))
+        })
+      : candidates
+
+    if (targetImages.length === 0) {
+      setCopyNotice({
+        type: 'info',
+        text: `Cả ${candidates.length} frame kế tiếp đã có box giống hệt.`,
+      })
+      setCopyDialogOpen(false)
+      return
+    }
+
+    setCopyBusy(true)
+    setCopyNotice(null)
+    try {
+      const result = await props.source.copyBoxToFrames({ box, targetImages })
+      setViewerAnnotations((prev) => {
+        const nextImages = { ...prev.images }
+        for (const [key, createdBox] of Object.entries(result.createdBoxesByKey || {})) {
+          const existing = nextImages[key]
+          if (existing) {
+            nextImages[key] = { ...existing, boxes: [...existing.boxes, createdBox] }
+          }
+        }
+        return { ...prev, images: nextImages }
+      })
+      const skipped = candidates.length - targetImages.length
+      setCopyDialogOpen(false)
+      setCopyNotice({
+        type: 'success',
+        text:
+          skipped > 0
+            ? `Đã copy "${box.label}" sang ${result.createdCount} frame (bỏ qua ${skipped} frame đã có).`
+            : `Đã copy "${box.label}" sang ${result.createdCount} frame kế tiếp.`,
+      })
+    } catch (err) {
+      setCopyNotice({
+        type: 'error',
+        text: err instanceof Error ? err.message : String(err),
+      })
+    } finally {
+      setCopyBusy(false)
+    }
+  }
+
   const imageLoadState = createMemo(() => {
     paintRevision()
     if (!activeImage()) return 'empty'
@@ -797,8 +931,100 @@ export default function ViewerPage(props) {
                   >
                     {showBoxes() ? 'Hide Boxes' : 'Show Boxes'}
                   </button>
+                  <Show when={canCopyBox() && showBoxes()}>
+                    <button
+                      type="button"
+                      class={`box-copy-btn ${copyDialogOpen() ? 'active' : ''}`}
+                      disabled={!selectedBox() || remainingFramesCount() <= 0 || copyBusy()}
+                      onClick={openCopyDialog}
+                      title={
+                        !selectedBox()
+                          ? 'Click chọn 1 box trên ảnh trước khi copy'
+                          : remainingFramesCount() <= 0
+                            ? 'Đang ở frame cuối cùng trong danh sách'
+                            : 'Copy box đang chọn sang các frame kế tiếp'
+                      }
+                    >
+                      Copy box
+                    </button>
+                  </Show>
                 </div>
               </div>
+
+              <Show when={copyDialogOpen() && selectedBox()}>
+                <form class="copy-box-popover" onSubmit={handleCopyBoxSubmit}>
+                  <div class="copy-box-header">
+                    <strong>Copy box "{selectedBox().label}"</strong>
+                    <span class="copy-box-sub">
+                      Từ vị trí {viewerIndex() + 1}/{viewerImages().length} (Frame {displayedFrameName()})
+                    </span>
+                  </div>
+                  <div class="copy-box-row">
+                    <label for="copy-frame-count">Số frame kế tiếp:</label>
+                    <input
+                      id="copy-frame-count"
+                      type="number"
+                      min="1"
+                      max={remainingFramesCount()}
+                      value={copyFrameCount()}
+                      onInput={(e) => setCopyFrameCount(e.currentTarget.value)}
+                      disabled={copyBusy()}
+                      autofocus
+                    />
+                    <span class="copy-box-max">/ tối đa {remainingFramesCount()}</span>
+                  </div>
+                  <Show when={copyPreviewTargets().length > 0}>
+                    <div class="copy-box-preview">
+                      Thứ tự app: vị trí {viewerIndex() + 2} → {viewerIndex() + 1 + clampedCopyCount()} (
+                      Frame {copyPreviewTargets()[0]?.frameId ?? viewerIndex() + 2}
+                      <Show when={copyPreviewTargets().length > 1}>
+                        {' '}→ Frame {copyPreviewTargets()[copyPreviewTargets().length - 1]?.frameId ?? viewerIndex() + 1 + clampedCopyCount()}
+                      </Show>
+                      )
+                    </div>
+                  </Show>
+                  <label class="copy-box-checkbox">
+                    <input
+                      type="checkbox"
+                      checked={skipDuplicateCopy()}
+                      onChange={(e) => setSkipDuplicateCopy(e.currentTarget.checked)}
+                      disabled={copyBusy()}
+                    />
+                    <span>Bỏ qua frame đã có box giống hệt</span>
+                  </label>
+                  <div class="copy-box-actions">
+                    <button
+                      type="button"
+                      class="copy-box-cancel"
+                      onClick={() => setCopyDialogOpen(false)}
+                      disabled={copyBusy()}
+                    >
+                      Hủy
+                    </button>
+                    <button
+                      type="submit"
+                      class="copy-box-confirm"
+                      disabled={copyBusy() || clampedCopyCount() <= 0}
+                    >
+                      {copyBusy() ? 'Đang copy…' : `Copy sang ${clampedCopyCount()} frame`}
+                    </button>
+                  </div>
+                </form>
+              </Show>
+
+              <Show when={copyNotice()}>
+                <div class={`copy-box-notice copy-box-notice-${copyNotice().type}`} role="status">
+                  <span>{copyNotice().text}</span>
+                  <button
+                    type="button"
+                    class="copy-box-notice-close"
+                    onClick={() => setCopyNotice(null)}
+                    aria-label="Đóng thông báo"
+                  >
+                    ×
+                  </button>
+                </div>
+              </Show>
 
               <div
                 ref={handleStageRef}
@@ -896,8 +1122,9 @@ export default function ViewerPage(props) {
                         const data = getBoxes()
                         return (
                           <For each={data.boxes}>
-                            {(box) => {
+                            {(box, index) => {
                               const labelColor = data.labels[box.label] || '#ff0000'
+                              const isSelected = () => selectedBoxIndex() === index()
                               return (
                                 <g>
                                   <rect
@@ -905,10 +1132,36 @@ export default function ViewerPage(props) {
                                     y={box.ytl}
                                     width={box.xbr - box.xtl}
                                     height={box.ybr - box.ytl}
-                                    fill="transparent"
+                                    fill={isSelected() ? 'rgba(59, 130, 246, 0.18)' : 'transparent'}
                                     stroke={labelColor}
-                                    stroke-width={2 / viewerTx().scale}
+                                    stroke-width={(isSelected() ? 3.5 : 2) / viewerTx().scale}
+                                    style={{
+                                      'pointer-events': canCopyBox() ? 'auto' : 'none',
+                                      cursor: canCopyBox() ? 'pointer' : 'default',
+                                    }}
+                                    onMouseDown={(e) => {
+                                      if (canCopyBox()) e.stopPropagation()
+                                    }}
+                                    onClick={(e) => {
+                                      if (!canCopyBox()) return
+                                      e.stopPropagation()
+                                      setSelectedBoxIndex(isSelected() ? null : index())
+                                      setCopyNotice(null)
+                                    }}
                                   />
+                                  <Show when={isSelected()}>
+                                    <rect
+                                      x={box.xtl}
+                                      y={box.ytl}
+                                      width={box.xbr - box.xtl}
+                                      height={box.ybr - box.ytl}
+                                      fill="none"
+                                      stroke="#ffffff"
+                                      stroke-width={2 / viewerTx().scale}
+                                      stroke-dasharray={`${6 / viewerTx().scale} ${4 / viewerTx().scale}`}
+                                      style={{ 'pointer-events': 'none' }}
+                                    />
+                                  </Show>
                                   <text
                                     x={box.xtl}
                                     y={box.ytl - 2 / viewerTx().scale}
@@ -920,6 +1173,7 @@ export default function ViewerPage(props) {
                                       stroke: labelColor,
                                       'stroke-width': `${3 / viewerTx().scale}px`,
                                       'dominant-baseline': 'text-after-edge',
+                                      'pointer-events': 'none',
                                     }}
                                   >
                                     {box.label}

@@ -18,7 +18,7 @@ export interface ElectronCvatConnection extends Omit<DirectCvatConnection, 'mode
 
 export type CvatConnection = DirectCvatConnection | VercelCvatConnection | ElectronCvatConnection;
 
-type CvatResource = 'meta' | 'tasks' | 'task' | 'annotations' | 'frame' | 'jobs' | 'job' | 'jobMeta' | 'jobAnnotations' | 'jobAnnotationsDelete' | 'jobFrame' | 'labels';
+type CvatResource = 'meta' | 'tasks' | 'task' | 'annotations' | 'frame' | 'jobs' | 'job' | 'jobMeta' | 'jobAnnotations' | 'jobAnnotationsCreate' | 'jobAnnotationsDelete' | 'jobFrame' | 'labels';
 
 interface DesktopCvatResponse {
   status: number;
@@ -173,6 +173,8 @@ function requestFromPath(path: string): { resource: Exclude<CvatResource, 'frame
   if (jobsMatch) return { resource: 'jobs', taskId: Number(jobsMatch[1]) };
   const labelsMatch = path.match(/^\/labels\?task_id=(\d+)&page_size=1000$/);
   if (labelsMatch) return { resource: 'labels', taskId: Number(labelsMatch[1]) };
+  const jobCreateMatch = path.match(/^\/jobs\/(\d+)\/annotations\?action=create$/);
+  if (jobCreateMatch) return { resource: 'jobAnnotationsCreate', jobId: Number(jobCreateMatch[1]) };
   const jobDeleteMatch = path.match(/^\/jobs\/(\d+)\/annotations\?action=delete$/);
   if (jobDeleteMatch) return { resource: 'jobAnnotationsDelete', jobId: Number(jobDeleteMatch[1]) };
   const jobMatch = path.match(/^\/jobs\/(\d+)(\/annotations)?$/);
@@ -466,6 +468,35 @@ export async function deleteCvatJobShapes(
   }
 
   return { backupPath: backup.path, deletedShapeIds: uniqueDeleteIds };
+}
+
+export type CvatCreateShapeInput = Omit<CvatShapePayload, 'id'>;
+
+/**
+ * Desktop-only creation of new Job Shapes (used for copying a box across frames).
+ */
+export async function createCvatJobShapes(
+  connection: CvatConnection,
+  jobId: number,
+  shapes: CvatCreateShapeInput[],
+): Promise<CvatShape[]> {
+  if (connection.mode !== 'electron') throw new Error('Tạo annotation CVAT chỉ được phép trên bản desktop.');
+  if (shapes.length === 0) return [];
+
+  const result = await cvatFetch<{ shapes?: CvatShape[] }>(connection, `/jobs/${jobId}/annotations?action=create`, {
+    method: 'PATCH',
+    body: {
+      shapes,
+      tracks: [],
+      tags: [],
+    },
+  });
+
+  const created = Array.isArray(result?.shapes) ? result.shapes : [];
+  if (created.length !== shapes.length) {
+    throw new Error(`CVAT chỉ tạo được ${created.length}/${shapes.length} box. Hãy tải lại Job để kiểm tra.`);
+  }
+  return created;
 }
 
 function proxyUrl(path: string): string {

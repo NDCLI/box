@@ -1,8 +1,8 @@
-import { loadCvatViewerPayload, type CvatConnection } from '../utils/cvatApi';
+import { createCvatJobShapes, loadCvatViewerPayload, type CvatConnection, type CvatCreateShapeInput } from '../utils/cvatApi';
 import { mapViewerPayload, sortByImageName, type ViewerPayload } from './metadata';
 import type { CVATDataset } from '../types';
 import { createImageQueue } from './queue';
-import type { ViewerSource, ViewerImage, ViewerAnnotation } from './types';
+import type { ViewerSource, ViewerImage, ViewerAnnotation, ViewerBox } from './types';
 import { openZip } from './solid/lib/zip-loader.js';
 import { parseAnnotations } from './solid/lib/annotations.js';
 
@@ -72,7 +72,40 @@ export async function createCvatSource(connection: CvatConnection, taskId: numbe
   const queue = createImageQueue();
   const liveRequests = new Map<string, AbortController>();
   let disposed = false;
+  const labelIdByName = new Map(payload.labels.map(label => [label.name, label.id]));
+  const copyBoxToFrames = jobId
+    ? async ({ box, targetImages }: { box: ViewerBox; targetImages: ViewerImage[] }) => {
+        const labelId = box.labelId ?? labelIdByName.get(box.label);
+        if (!Number.isInteger(labelId)) {
+          throw new Error(`Không tìm thấy Label ID cho nhãn "${box.label}".`);
+        }
+        const validTargets = targetImages.filter(img => Number.isInteger(img.frameId) && img.frameId! >= 0);
+        if (validTargets.length === 0) {
+          return { createdCount: 0, createdBoxesByKey: {} };
+        }
+        const shapes: CvatCreateShapeInput[] = validTargets.map(target => ({
+          label_id: labelId!,
+          frame: target.frameId!,
+          type: 'rectangle',
+          points: [box.xtl, box.ytl, box.xbr, box.ybr],
+          occluded: box.occluded ?? false,
+          z_order: box.zOrder ?? 0,
+          group: box.group ?? 0,
+          source: box.source ?? 'manual',
+          attributes: box.serverAttributes ?? [],
+        }));
+        const created = await createCvatJobShapes(connection, jobId, shapes);
+        payload.annotations.shapes = [...(payload.annotations.shapes ?? []), ...created];
+        const createdBoxesByKey: Record<string, ViewerBox> = {};
+        for (const target of validTargets) {
+          createdBoxesByKey[target.key] = { ...box, labelId: labelId! };
+        }
+        return { createdCount: created.length, createdBoxesByKey };
+      }
+    : undefined;
+
   return resume({ ...mapped, title: `${payload.task.name}${jobId ? ` — Job #${jobId}` : ` — Task #${taskId}`}`,
+    copyBoxToFrames,
     getImage: (key, options) => {
       if (disposed) return Promise.reject(new DOMException('Session closed', 'AbortError'));
       const requestId = crypto.randomUUID();

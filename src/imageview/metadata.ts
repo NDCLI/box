@@ -11,7 +11,19 @@ export interface ViewerMeta {
   chunks_updated_date?: string;
 }
 
-interface Shape { frame: number; type: string; points: number[]; label_id: number; outside?: boolean }
+interface Shape {
+  id?: number;
+  frame: number;
+  type: string;
+  points: number[];
+  label_id: number;
+  outside?: boolean;
+  occluded?: boolean;
+  z_order?: number;
+  group?: number;
+  source?: string;
+  attributes?: { spec_id: number; value: string }[];
+}
 export interface ViewerPayload {
   task: { id: number; name: string; size?: number; mode?: string; updated_date?: string };
   job?: { id: number; start_frame: number; stop_frame: number; updated_date?: string };
@@ -57,7 +69,19 @@ export function mapViewerPayload(payload: ViewerPayload) {
     const record = byFrame.get(shape.frame);
     if (!record || shape.type !== 'rectangle' || shape.outside || shape.points.length < 4 || !shape.points.every(Number.isFinite)) continue;
     const [xtl, ytl, xbr, ybr] = shape.points;
-    images[record.key].boxes.push({ label: labelNames.get(shape.label_id) ?? `label_${shape.label_id}`, xtl, ytl, xbr, ybr });
+    images[record.key].boxes.push({
+      label: labelNames.get(shape.label_id) ?? `label_${shape.label_id}`,
+      labelId: shape.label_id,
+      xtl,
+      ytl,
+      xbr,
+      ybr,
+      occluded: shape.occluded,
+      zOrder: shape.z_order,
+      group: shape.group,
+      source: shape.source,
+      serverAttributes: shape.attributes,
+    });
   }
   const warnings = [missingNames ? 'Một số frame không có tên trong metadata CVAT.' : '',
     annotations.tracks?.length ? 'Job có Track: viewer chỉ hiển thị Rectangle Shape, chưa nội suy Track.' : ''];

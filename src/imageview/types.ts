@@ -7,11 +7,35 @@ export interface ViewerImage {
   height: number;
 }
 
+export interface ViewerBox {
+  label: string;
+  labelId?: number;
+  xtl: number;
+  ytl: number;
+  xbr: number;
+  ybr: number;
+  occluded?: boolean;
+  zOrder?: number;
+  group?: number;
+  source?: string;
+  serverAttributes?: { spec_id: number; value: string }[];
+}
+
 export interface ViewerAnnotation {
   id: string | number;
   width: number;
   height: number;
-  boxes: { label: string; xtl: number; ytl: number; xbr: number; ybr: number }[];
+  boxes: ViewerBox[];
+}
+
+export interface CopyBoxToFramesRequest {
+  box: ViewerBox;
+  targetImages: ViewerImage[];
+}
+
+export interface CopyBoxToFramesResult {
+  createdCount: number;
+  createdBoxesByKey: Record<string, ViewerBox>;
 }
 
 export interface ViewerSource {
@@ -21,6 +45,7 @@ export interface ViewerSource {
   warning?: string;
   initialIndex?: number;
   onIndexChange?: (index: number) => void;
+  copyBoxToFrames?: (request: CopyBoxToFramesRequest) => Promise<CopyBoxToFramesResult>;
   getImage(key: string, options: { signal: AbortSignal; priority: boolean }): Promise<Blob>;
   dispose(): void;
 }

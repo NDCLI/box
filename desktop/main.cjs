@@ -107,6 +107,7 @@ function cvatPath({ resource, taskId, jobId, frameId }) {
   if (resource === 'job' && Number.isInteger(job) && job > 0) return `/jobs/${job}`;
   if (resource === 'jobMeta' && Number.isInteger(job) && job > 0) return `/jobs/${job}/data/meta`;
   if (resource === 'jobAnnotations' && Number.isInteger(job) && job > 0) return `/jobs/${job}/annotations`;
+  if (resource === 'jobAnnotationsCreate' && Number.isInteger(job) && job > 0) return `/jobs/${job}/annotations?action=create`;
   if (resource === 'jobAnnotationsDelete' && Number.isInteger(job) && job > 0) return `/jobs/${job}/annotations?action=delete`;
   if (resource === 'jobFrame' && Number.isInteger(job) && job > 0 && /^\d+$/.test(String(frameId))) return `/jobs/${job}/data?type=frame&number=${encodeURIComponent(frameId)}&quality=compressed`;
   if (!Number.isInteger(id) || id < 1) throw new Error('Task ID không hợp lệ.');
@@ -129,11 +130,11 @@ ipcMain.handle('cvat:request', async (_event, request) => {
   const resource = request.resource;
   const method = request.method || 'GET';
   if (!['GET', 'PATCH'].includes(method)) throw new Error('Phương thức CVAT không được phép.');
-  if (method === 'PATCH' && resource !== 'jobAnnotationsDelete') {
-    throw new Error('Chỉ cho phép PATCH xóa Shape trong Job.');
+  if (method === 'PATCH' && resource !== 'jobAnnotationsDelete' && resource !== 'jobAnnotationsCreate') {
+    throw new Error('Chỉ cho phép PATCH tạo hoặc xóa Shape trong Job.');
   }
-  if (method === 'GET' && resource === 'jobAnnotationsDelete') {
-    throw new Error('Endpoint xóa Shape chỉ nhận PATCH.');
+  if (method === 'GET' && (resource === 'jobAnnotationsDelete' || resource === 'jobAnnotationsCreate')) {
+    throw new Error('Endpoint tạo/xóa Shape chỉ nhận PATCH.');
   }
   if (method === 'GET' && (resource === 'frame' || resource === 'jobFrame')) {
     const cached = await imageView.frameForRequest(_event.sender.id, { ...request, token });
