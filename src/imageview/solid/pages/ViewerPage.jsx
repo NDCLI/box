@@ -477,6 +477,15 @@ export default function ViewerPage(props) {
 
       if (['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName) || target.isContentEditable) return
 
+      if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'v') {
+        if (canCopyBox() && copiedBox()) {
+          event.preventDefault()
+          event.stopPropagation()
+          void handlePasteBox()
+          return
+        }
+      }
+
       if (event.key === 'ArrowRight' || event.key === 'f' || event.key === 'F') {
         event.preventDefault()
         goToNextImage()
@@ -1022,7 +1031,7 @@ export default function ViewerPage(props) {
                         class="box-paste-btn"
                         disabled={copyBusy()}
                         onClick={handlePasteBox}
-                        title={`Dán "${copiedBox().label}" vào ảnh đang xem`}
+                        title={`Dán "${copiedBox().label}" vào ảnh đang xem (Ctrl+V)`}
                       >
                         {copyBusy() ? 'Đang dán…' : `Dán "${copiedBox().label}"`}
                       </button>
