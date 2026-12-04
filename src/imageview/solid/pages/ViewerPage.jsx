@@ -33,6 +33,7 @@ export default function ViewerPage(props) {
   const [skipDuplicateCopy, setSkipDuplicateCopy] = createSignal(true)
   const [copyBusy, setCopyBusy] = createSignal(false)
   const [copyNotice, setCopyNotice] = createSignal(null)
+  const [copiedBox, setCopiedBox] = createSignal(null)
   const [extractedUrls, setExtractedUrls] = createSignal({})
   const [displayedViewerIndex, setDisplayedViewerIndex] = createSignal(
     props.initialRouteState.index,
@@ -758,6 +759,59 @@ export default function ViewerPage(props) {
     setCopyDialogOpen((prev) => !prev)
   }
 
+  function handleRememberBox() {
+    const box = selectedBox()
+    if (!box || !canCopyBox()) return
+    setCopiedBox(box)
+    setCopyNotice({
+      type: 'info',
+      text: `Đã ghi nhớ "${box.label}". Chuyển tới ảnh cần dán rồi bấm "Dán box".`,
+    })
+  }
+
+  async function handlePasteBox() {
+    const box = copiedBox()
+    const target = activeImage()
+    if (!box || !target || !canCopyBox() || copyBusy()) return
+
+    const currentAnns = viewerAnnotations()
+    const ann = findAnnotationForImage(target, currentAnns)
+    if ((ann?.boxes || []).some((existing) => isSameBox(existing, box))) {
+      setCopyNotice({
+        type: 'info',
+        text: `Frame ${target.frameId ?? viewerIndex() + 1} đã có box giống hệt.`,
+      })
+      return
+    }
+
+    setCopyBusy(true)
+    setCopyNotice(null)
+    try {
+      const result = await props.source.copyBoxToFrames({ box, targetImages: [target] })
+      setViewerAnnotations((prev) => {
+        const nextImages = { ...prev.images }
+        for (const [key, createdBox] of Object.entries(result.createdBoxesByKey || {})) {
+          const existing = nextImages[key]
+          if (existing) {
+            nextImages[key] = { ...existing, boxes: [...existing.boxes, createdBox] }
+          }
+        }
+        return { ...prev, images: nextImages }
+      })
+      setCopyNotice({
+        type: 'success',
+        text: `Đã dán "${box.label}" vào Frame ${target.frameId ?? viewerIndex() + 1}.`,
+      })
+    } catch (err) {
+      setCopyNotice({
+        type: 'error',
+        text: err instanceof Error ? err.message : String(err),
+      })
+    } finally {
+      setCopyBusy(false)
+    }
+  }
+
   async function handleCopyBoxSubmit(event) {
     event.preventDefault()
     const box = selectedBox()
@@ -942,11 +996,47 @@ export default function ViewerPage(props) {
                           ? 'Click chọn 1 box trên ảnh trước khi copy'
                           : remainingFramesCount() <= 0
                             ? 'Đang ở frame cuối cùng trong danh sách'
-                            : 'Copy box đang chọn sang các frame kế tiếp'
+                            : 'Copy box đang chọn sang nhiều frame kế tiếp'
                       }
                     >
-                      Copy box
+                      Copy liên tiếp
                     </button>
+                    <button
+                      type="button"
+                      class="box-remember-btn"
+                      disabled={!selectedBox() || copyBusy()}
+                      onClick={handleRememberBox}
+                      title={
+                        !selectedBox()
+                          ? 'Click chọn 1 box trên ảnh để ghi nhớ'
+                          : 'Ghi nhớ box đang chọn để dán thủ công sang các ảnh bất kỳ'
+                      }
+                    >
+                      Ghi nhớ box
+                    </button>
+                  </Show>
+                  <Show when={canCopyBox() && copiedBox()}>
+                    <div class="box-paste-group">
+                      <button
+                        type="button"
+                        class="box-paste-btn"
+                        disabled={copyBusy()}
+                        onClick={handlePasteBox}
+                        title={`Dán "${copiedBox().label}" vào ảnh đang xem`}
+                      >
+                        {copyBusy() ? 'Đang dán…' : `Dán "${copiedBox().label}"`}
+                      </button>
+                      <button
+                        type="button"
+                        class="box-paste-clear"
+                        disabled={copyBusy()}
+                        onClick={() => setCopiedBox(null)}
+                        title="Bỏ ghi nhớ box"
+                        aria-label="Bỏ ghi nhớ box"
+                      >
+                        ×
+                      </button>
+                    </div>
                   </Show>
                 </div>
               </div>

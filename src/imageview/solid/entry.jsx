@@ -51,6 +51,15 @@ export function mountViewer(host, source, translate = text => text) {
     .viewer-toolbar .box-copy-btn:hover:not(:disabled) { background: rgba(16,185,129,0.28); color: #ffffff; }
     .viewer-toolbar .box-copy-btn.active { background: #10b981; border-color: #10b981; color: #ffffff; }
     .viewer-toolbar .box-copy-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+    .viewer-toolbar .box-remember-btn { height: 28px; padding: 2px 10px; font-size: 11px; font-weight: 600; border-radius: 6px; border: 1px solid rgba(59,130,246,0.45); background: rgba(59,130,246,0.14); color: #93c5fd; }
+    .viewer-toolbar .box-remember-btn:hover:not(:disabled) { background: rgba(59,130,246,0.28); color: #ffffff; }
+    .viewer-toolbar .box-remember-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+    .box-paste-group { display: inline-flex; align-items: center; border-radius: 6px; overflow: hidden; border: 1px solid rgba(245,158,11,0.5); background: rgba(245,158,11,0.16); }
+    .box-paste-btn { height: 26px; padding: 0 9px; font-size: 11px; font-weight: 600; border: none; background: transparent; color: #fcd34d; }
+    .box-paste-btn:hover:not(:disabled) { background: rgba(245,158,11,0.28); color: #ffffff; }
+    .box-paste-btn:disabled { opacity: 0.5; cursor: not-allowed; }
+    .box-paste-clear { height: 26px; width: 22px; font-size: 14px; line-height: 1; border: none; border-left: 1px solid rgba(245,158,11,0.35); background: transparent; color: #fcd34d; }
+    .box-paste-clear:hover:not(:disabled) { background: rgba(244,63,94,0.25); color: #fda4af; }
     .copy-box-popover { position: absolute; top: 44px; right: 12px; z-index: 40; width: 310px; padding: 12px; border-radius: 10px; border: 1px solid var(--border-strong, #33415c); background: var(--bg-surface-elevated, #171f2e); box-shadow: 0 12px 28px rgba(0,0,0,0.45); display: flex; flex-direction: column; gap: 10px; font-size: 12px; color: var(--text-primary, #f1f5f9); }
     .copy-box-header { display: flex; flex-direction: column; gap: 2px; }
     .copy-box-header strong { font-size: 12.5px; color: #ffffff; }
