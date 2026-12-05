@@ -257,11 +257,8 @@ async function checkForPortableUpdate(mode = 'automatic') {
     const asset = release.assets?.find(item => item.name === assetName);
     const checksum = release.assets?.find(item => item.name === `${asset?.name}.sha256`);
     if (!asset || !checksum || asset.size > 300 * 1024 * 1024) throw new Error('Bản phát hành chưa có đủ gói cập nhật và checksum.');
-    if (automatic || manual) {
-      for (const window of BrowserWindow.getAllWindows()) {
-        if (!window.isDestroyed()) window.webContents.send('app:update:available', { version: latest });
-      }
-      return { available: true, version: latest };
+    for (const window of BrowserWindow.getAllWindows()) {
+      if (!window.isDestroyed()) window.webContents.send('app:update:available', { version: latest });
     }
     const [binaryResponse, hashResponse] = await Promise.all([fetch(asset.browser_download_url), fetch(checksum.browser_download_url)]);
     if (!binaryResponse.ok || !hashResponse.ok) throw new Error('Không tải được bản cập nhật.');

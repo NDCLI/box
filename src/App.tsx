@@ -78,6 +78,8 @@ export default function App() {
 
   useEffect(() => window.cvatDesktop?.onUpdateAvailable?.(({ version }) => {
     setAvailableUpdate(version);
+    setInstallingUpdate(true);
+    setUpdateProgress({ percent: 0, phase: 'download' });
     setUpdateError('');
   }), []);
 
