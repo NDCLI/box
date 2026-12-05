@@ -90,6 +90,13 @@ export default function DuplicateList({
   const vi = locale === 'vi';
   const [viewMode, setViewMode] = useState<'table' | 'cards'>('table');
   const [quickViewBox, setQuickViewBox] = useState<QuickViewBox | null>(null);
+  const quickDragRef = useRef<{
+    startClientX: number;
+    startClientY: number;
+    startViewBox: QuickViewBox;
+    moved: boolean;
+  } | null>(null);
+  const [isQuickDragging, setIsQuickDragging] = useState(false);
   const quickReviewRef = useRef<HTMLDivElement | null>(null);
 
   const deleteBoxCount = new Set(
@@ -161,6 +168,62 @@ export default function DuplicateList({
     element.addEventListener('wheel', handleQuickReviewWheel, { passive: false });
     return () => element.removeEventListener('wheel', handleQuickReviewWheel);
   }, [quickReviewBounds, activeQuickViewBox]);
+
+  const isQuickZoomed = Boolean(
+    quickReviewBounds &&
+      activeQuickViewBox &&
+      (activeQuickViewBox.width < quickReviewBounds.width - 0.5 ||
+        activeQuickViewBox.height < quickReviewBounds.height - 0.5),
+  );
+
+  const handleQuickMouseDown = (event: React.MouseEvent<HTMLDivElement>) => {
+    if (event.button !== 0 || !quickReviewBounds || !activeQuickViewBox || !isQuickZoomed) return;
+    quickDragRef.current = {
+      startClientX: event.clientX,
+      startClientY: event.clientY,
+      startViewBox: activeQuickViewBox,
+      moved: false,
+    };
+    setIsQuickDragging(true);
+  };
+
+  const handleQuickMouseMove = (event: React.MouseEvent<HTMLDivElement>) => {
+    const drag = quickDragRef.current;
+    if (!drag || !quickReviewBounds) return;
+    const rect = quickReviewRef.current?.getBoundingClientRect();
+    if (!rect || rect.width <= 0 || rect.height <= 0) return;
+
+    const dxPx = event.clientX - drag.startClientX;
+    const dyPx = event.clientY - drag.startClientY;
+    if (!drag.moved && Math.hypot(dxPx, dyPx) > 3) {
+      drag.moved = true;
+    }
+    if (!drag.moved) return;
+
+    const dxWorld = (dxPx / rect.width) * drag.startViewBox.width;
+    const dyWorld = (dyPx / rect.height) * drag.startViewBox.height;
+
+    const maxX = quickReviewBounds.x + quickReviewBounds.width - drag.startViewBox.width;
+    const maxY = quickReviewBounds.y + quickReviewBounds.height - drag.startViewBox.height;
+    const nextX = Math.min(maxX, Math.max(quickReviewBounds.x, drag.startViewBox.x - dxWorld));
+    const nextY = Math.min(maxY, Math.max(quickReviewBounds.y, drag.startViewBox.y - dyWorld));
+
+    setQuickViewBox({
+      x: nextX,
+      y: nextY,
+      width: drag.startViewBox.width,
+      height: drag.startViewBox.height,
+    });
+  };
+
+  const handleQuickMouseUpOrLeave = () => {
+    if (!quickDragRef.current) return;
+    setIsQuickDragging(false);
+    // Keep moved flag briefly so click handler on child <g> can ignore drag-release clicks
+    setTimeout(() => {
+      quickDragRef.current = null;
+    }, 0);
+  };
 
   const handleRowKeyDown = (event: React.KeyboardEvent, index: number, group: DuplicateGroup) => {
     if (event.key === 'Enter') {
@@ -575,7 +638,7 @@ export default function DuplicateList({
                   })}
                 </div>
                 <span className="text-[11px] text-[var(--text-muted)]">
-                  Cuộn để zoom cạnh box · Chưa chọn = giữ · Đỏ = xóa
+                  Cuộn để zoom · Kéo để di chuyển · Chưa chọn = giữ · Đỏ = xóa
                 </span>
               </div>
             )}
@@ -583,8 +646,14 @@ export default function DuplicateList({
             {/* Interactive SVG Viewport */}
             <div
               ref={quickReviewRef}
-              className="relative h-[320px] w-full select-none bg-[var(--bg-viewport)]"
-              title="Cuộn chuột để zoom vào cạnh box"
+              onMouseDown={handleQuickMouseDown}
+              onMouseMove={handleQuickMouseMove}
+              onMouseUp={handleQuickMouseUpOrLeave}
+              onMouseLeave={handleQuickMouseUpOrLeave}
+              className={`relative h-[320px] w-full select-none bg-[var(--bg-viewport)] ${
+                isQuickZoomed ? (isQuickDragging ? 'cursor-grabbing' : 'cursor-grab') : ''
+              }`}
+              title="Cuộn chuột để zoom, kéo để di chuyển khi đang zoom"
             >
               {quickReviewImageSrc && activeQuickViewBox ? (
                 <svg
@@ -599,6 +668,7 @@ export default function DuplicateList({
                     width={quickReviewSourceWidth}
                     height={quickReviewSourceHeight}
                     preserveAspectRatio="none"
+                    style={{ imageRendering: 'pixelated' }}
                   />
                   {quickReviewGroup.boxes.map((box, boxIndex) => {
                     const markedDelete = selectionByBoxId[box.id] === 'delete';
@@ -610,6 +680,7 @@ export default function DuplicateList({
                         key={box.id}
                         className="cursor-pointer"
                         onClick={() => {
+                          if (quickDragRef.current?.moved) return;
                           if (canDelete && box.annotationKind !== 'track') {
                             onBoxSelection(box.id, markedDelete ? 'keep' : 'delete');
                           }
