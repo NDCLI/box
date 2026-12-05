@@ -170,11 +170,11 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [fp.dataset, toggleSidebar]);
 
-  const isDesktopJob = Boolean(cvatFrameSource?.jobId && fp.dataset?.source === 'cvat' && fp.dataset.cvatContext?.jobId);
+  const isDesktopJob = Boolean(cvatFrameSource?.taskId && fp.dataset?.source === 'cvat' && fp.dataset.cvatContext?.taskId);
 
   const handleDeleteGroups = useCallback((groups: DuplicateGroup[], source: 'list' | 'preview' = 'list') => {
-    if (!isDesktopJob || !cvatFrameSource?.jobId || !fp.dataset?.cvatContext) {
-      fp.setError('Xóa box chỉ dùng được khi mở một Job CVAT trên bản desktop.');
+    if (!isDesktopJob || !cvatFrameSource?.taskId || !fp.dataset?.cvatContext) {
+      fp.setError('Xóa box chỉ dùng được khi mở một Job hoặc Task CVAT trên bản desktop.');
       return;
     }
     const deleteBoxes = groups.flatMap(group => group.boxes.filter(box => detection.selectionByBoxId[box.id] === 'delete'));
@@ -200,6 +200,7 @@ export default function App() {
     const frames = [...new Set(groups.map(group => group.frameId))].sort((a, b) => Number(a) - Number(b));
     setPendingDelete({
       confirmation: {
+        taskId: cvatFrameSource.taskId,
         jobId: cvatFrameSource.jobId,
         frames,
         deleteCount: uniqueDelete.length,
@@ -212,7 +213,7 @@ export default function App() {
   }, [cvatFrameSource, detection.selectionByBoxId, fp, isDesktopJob]);
 
   const executeConfirmedDelete = useCallback(async () => {
-    if (!pendingDelete || !cvatFrameSource?.jobId) return;
+    if (!pendingDelete || !cvatFrameSource?.taskId) return;
     const { confirmation, deleteBoxes, keepBoxes } = pendingDelete;
     setIsDeletingShapes(true);
     fp.setError(null);
@@ -228,7 +229,9 @@ export default function App() {
       restorePreviewFrameRef.current = detection.selectedFrameData?.id ?? null;
       setPendingDelete(null);
       try {
-        const refreshed = await loadCvatJobDataset(cvatFrameSource.connection, cvatFrameSource.taskId, cvatFrameSource.jobId);
+        const refreshed = cvatFrameSource.jobId
+          ? await loadCvatJobDataset(cvatFrameSource.connection, cvatFrameSource.taskId, cvatFrameSource.jobId)
+          : await loadCvatTaskDataset(cvatFrameSource.connection, cvatFrameSource.taskId);
         fp.loadDataset(refreshed);
         fp.setSuccessMsg(`Đã xác minh xóa ${result.deletedShapeIds.length} Shape trên CVAT. Bản sao đã lưu tại ${result.backupPath}${confirmation.source === 'preview' ? ' (nhóm đang xem).' : '.'}`);
       } catch (refreshError) {

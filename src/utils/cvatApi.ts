@@ -391,18 +391,19 @@ function shapeMatches(expected: CvatShapePayload | undefined, actual: CvatShape 
   return Boolean(expected && actual && Number.isInteger(actual.id) && JSON.stringify(comparableShape(expected)) === JSON.stringify(comparableShape(actual as CvatShapePayload)));
 }
 
-async function getJobAnnotations(connection: CvatConnection, jobId: number): Promise<CvatAnnotations> {
-  return cvatFetch<CvatAnnotations>(connection, `/jobs/${jobId}/annotations`);
+async function getAnnotations(connection: CvatConnection, taskId: number, jobId?: number): Promise<CvatAnnotations> {
+  const path = jobId ? `/jobs/${jobId}/annotations` : `/tasks/${taskId}/annotations`;
+  return cvatFetch<CvatAnnotations>(connection, path);
 }
 
 /**
- * Desktop-only, optimistic-but-verified deletion of selected Job Shapes.
+ * Desktop-only, optimistic-but-verified deletion of selected Job or Task Shapes.
  * The server is re-read immediately before and after PATCH; no retry is made.
  */
 export async function deleteCvatJobShapes(
   connection: CvatConnection,
   taskId: number,
-  jobId: number,
+  jobId: number | undefined,
   deleteBoxes: CVATBox[],
   keepBoxes: CVATBox[],
 ): Promise<CvatDeleteResult> {
@@ -412,7 +413,7 @@ export async function deleteCvatJobShapes(
 
   const allBoxes = [...deleteBoxes, ...keepBoxes];
   if (allBoxes.some(box => box.annotationKind !== 'shape' || !Number.isInteger(box.serverShapeId) || !box.serverPayload)) {
-    throw new Error('Chỉ được xóa Shape có ID server từ một CVAT Job; Track và dữ liệu ZIP không được hỗ trợ.');
+    throw new Error('Chỉ được xóa Shape có ID server từ một CVAT Job hoặc Task; Track và dữ liệu ZIP không được hỗ trợ.');
   }
   const uniqueDeleteIds = [...new Set(deleteBoxes.map(box => box.serverShapeId!))];
   const uniqueKeepIds = [...new Set(keepBoxes.map(box => box.serverShapeId!))];
@@ -420,12 +421,12 @@ export async function deleteCvatJobShapes(
     throw new Error('Một Shape đang vừa được chọn giữ vừa được chọn xóa. Hãy kiểm tra lại lựa chọn.');
   }
 
-  const before = await getJobAnnotations(connection, jobId);
+  const before = await getAnnotations(connection, taskId, jobId);
   const beforeShapes = new Map((before.shapes ?? []).filter(shape => Number.isInteger(shape.id)).map(shape => [shape.id!, shape]));
   for (const box of allBoxes) {
     const current = beforeShapes.get(box.serverShapeId!);
     if (!current || !shapeMatches(box.serverPayload, current)) {
-      throw new Error(`Dữ liệu Shape #${box.serverShapeId} đã thay đổi trên CVAT. Hãy tải lại Job trước khi xóa.`);
+      throw new Error(`Dữ liệu Shape #${box.serverShapeId} đã thay đổi trên CVAT. Hãy tải lại trước khi xóa.`);
     }
   }
 
@@ -438,9 +439,10 @@ export async function deleteCvatJobShapes(
     keptShapes: keepBoxes.map(box => box.serverPayload),
   });
 
+  const patchPath = jobId ? `/jobs/${jobId}/annotations?action=delete` : `/tasks/${taskId}/annotations?action=delete`;
   let patchError: unknown = null;
   try {
-    await cvatFetch<unknown>(connection, `/jobs/${jobId}/annotations?action=delete`, {
+    await cvatFetch<unknown>(connection, patchPath, {
       method: 'PATCH',
       body: {
         shapes: deleteBoxes.map(box => box.serverPayload),
@@ -452,7 +454,7 @@ export async function deleteCvatJobShapes(
     patchError = error;
   }
 
-  const after = await getJobAnnotations(connection, jobId);
+  const after = await getAnnotations(connection, taskId, jobId);
   const afterShapes = new Map((after.shapes ?? []).filter(shape => Number.isInteger(shape.id)).map(shape => [shape.id!, shape]));
   const remainingDeletes = uniqueDeleteIds.filter(id => afterShapes.has(id));
   const missingKeepers = uniqueKeepIds.filter(id => !afterShapes.has(id));
@@ -473,17 +475,19 @@ export async function deleteCvatJobShapes(
 export type CvatCreateShapeInput = Omit<CvatShapePayload, 'id'>;
 
 /**
- * Desktop-only creation of new Job Shapes (used for copying a box across frames).
+ * Desktop-only creation of new Job or Task Shapes (used for copying a box across frames).
  */
 export async function createCvatJobShapes(
   connection: CvatConnection,
-  jobId: number,
+  taskId: number,
+  jobId: number | undefined,
   shapes: CvatCreateShapeInput[],
 ): Promise<CvatShape[]> {
   if (connection.mode !== 'electron') throw new Error('Tạo annotation CVAT chỉ được phép trên bản desktop.');
   if (shapes.length === 0) return [];
 
-  const result = await cvatFetch<{ shapes?: CvatShape[] }>(connection, `/jobs/${jobId}/annotations?action=create`, {
+  const path = jobId ? `/jobs/${jobId}/annotations?action=create` : `/tasks/${taskId}/annotations?action=create`;
+  const result = await cvatFetch<{ shapes?: CvatShape[] }>(connection, path, {
     method: 'PATCH',
     body: {
       shapes,
@@ -494,7 +498,7 @@ export async function createCvatJobShapes(
 
   const created = Array.isArray(result?.shapes) ? result.shapes : [];
   if (created.length !== shapes.length) {
-    throw new Error(`CVAT chỉ tạo được ${created.length}/${shapes.length} box. Hãy tải lại Job để kiểm tra.`);
+    throw new Error(`CVAT chỉ tạo được ${created.length}/${shapes.length} box. Hãy tải lại để kiểm tra.`);
   }
   return created;
 }

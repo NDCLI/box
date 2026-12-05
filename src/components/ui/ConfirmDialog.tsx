@@ -3,7 +3,8 @@ import { AlertTriangle, ShieldCheck, Trash2, X } from 'lucide-react';
 import type { Locale } from '../../i18n/LocaleProvider';
 
 export interface DeleteConfirmationState {
-  jobId: number;
+  taskId?: number;
+  jobId?: number;
   frames: string[];
   deleteCount: number;
   keepCount: number;
@@ -64,7 +65,9 @@ export default function ConfirmDialog({
           </span>
           <div className="min-w-0 flex-1">
             <h3 id="confirm-delete-title" className="text-sm font-semibold text-[var(--text-primary)]">
-              {vi ? `Xác nhận xóa Shape trên CVAT Job #${confirmation.jobId}` : `Confirm CVAT Shape deletion (Job #${confirmation.jobId})`}
+              {confirmation.jobId
+                ? (vi ? `Xác nhận xóa Shape trên CVAT Job #${confirmation.jobId}` : `Confirm CVAT Shape deletion (Job #${confirmation.jobId})`)
+                : (vi ? `Xác nhận xóa Shape trên CVAT Task #${confirmation.taskId}` : `Confirm CVAT Shape deletion (Task #${confirmation.taskId})`)}
             </h3>
             <p className="mt-1 text-xs text-[var(--text-secondary)]">
               {vi

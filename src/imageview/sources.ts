@@ -73,36 +73,34 @@ export async function createCvatSource(connection: CvatConnection, taskId: numbe
   const liveRequests = new Map<string, AbortController>();
   let disposed = false;
   const labelIdByName = new Map(payload.labels.map(label => [label.name, label.id]));
-  const copyBoxToFrames = jobId
-    ? async ({ box, targetImages }: { box: ViewerBox; targetImages: ViewerImage[] }) => {
-        const labelId = box.labelId ?? labelIdByName.get(box.label);
-        if (!Number.isInteger(labelId)) {
-          throw new Error(`Không tìm thấy Label ID cho nhãn "${box.label}".`);
-        }
-        const validTargets = targetImages.filter(img => Number.isInteger(img.frameId) && img.frameId! >= 0);
-        if (validTargets.length === 0) {
-          return { createdCount: 0, createdBoxesByKey: {} };
-        }
-        const shapes: CvatCreateShapeInput[] = validTargets.map(target => ({
-          label_id: labelId!,
-          frame: target.frameId!,
-          type: 'rectangle',
-          points: [box.xtl, box.ytl, box.xbr, box.ybr],
-          occluded: box.occluded ?? false,
-          z_order: box.zOrder ?? 0,
-          group: box.group ?? 0,
-          source: box.source ?? 'manual',
-          attributes: box.serverAttributes ?? [],
-        }));
-        const created = await createCvatJobShapes(connection, jobId, shapes);
-        payload.annotations.shapes = [...(payload.annotations.shapes ?? []), ...created];
-        const createdBoxesByKey: Record<string, ViewerBox> = {};
-        for (const target of validTargets) {
-          createdBoxesByKey[target.key] = { ...box, labelId: labelId! };
-        }
-        return { createdCount: created.length, createdBoxesByKey };
-      }
-    : undefined;
+  const copyBoxToFrames = async ({ box, targetImages }: { box: ViewerBox; targetImages: ViewerImage[] }) => {
+    const labelId = box.labelId ?? labelIdByName.get(box.label);
+    if (!Number.isInteger(labelId)) {
+      throw new Error(`Không tìm thấy Label ID cho nhãn "${box.label}".`);
+    }
+    const validTargets = targetImages.filter(img => Number.isInteger(img.frameId) && img.frameId! >= 0);
+    if (validTargets.length === 0) {
+      return { createdCount: 0, createdBoxesByKey: {} };
+    }
+    const shapes: CvatCreateShapeInput[] = validTargets.map(target => ({
+      label_id: labelId!,
+      frame: target.frameId!,
+      type: 'rectangle',
+      points: [box.xtl, box.ytl, box.xbr, box.ybr],
+      occluded: box.occluded ?? false,
+      z_order: box.zOrder ?? 0,
+      group: box.group ?? 0,
+      source: box.source ?? 'manual',
+      attributes: box.serverAttributes ?? [],
+    }));
+    const created = await createCvatJobShapes(connection, taskId, jobId, shapes);
+    payload.annotations.shapes = [...(payload.annotations.shapes ?? []), ...created];
+    const createdBoxesByKey: Record<string, ViewerBox> = {};
+    for (const target of validTargets) {
+      createdBoxesByKey[target.key] = { ...box, labelId: labelId! };
+    }
+    return { createdCount: created.length, createdBoxesByKey };
+  };
 
   return resume({ ...mapped, title: `${payload.task.name}${jobId ? ` — Job #${jobId}` : ` — Task #${taskId}`}`,
     copyBoxToFrames,
