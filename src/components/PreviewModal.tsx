@@ -298,7 +298,7 @@ export default function PreviewModal({
                             width={imageWidth}
                             height={imageHeight}
                             preserveAspectRatio="none"
-                            style={{ imageRendering: 'pixelated' }}
+                            style={{ imageRendering: 'auto' }}
                           />
                         ) : (
                           <rect width={imageWidth} height={imageHeight} fill="#090d16" />

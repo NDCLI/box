@@ -668,7 +668,7 @@ export default function DuplicateList({
                     width={quickReviewSourceWidth}
                     height={quickReviewSourceHeight}
                     preserveAspectRatio="none"
-                    style={{ imageRendering: 'pixelated' }}
+                    style={{ imageRendering: 'auto' }}
                   />
                   {quickReviewGroup.boxes.map((box, boxIndex) => {
                     const markedDelete = selectionByBoxId[box.id] === 'delete';

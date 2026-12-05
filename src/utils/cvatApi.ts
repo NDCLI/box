@@ -529,7 +529,7 @@ export async function loadCvatFrameImage(connection: CvatConnection, taskId: num
   const response = await fetch(
     connection.mode === 'vercel'
       ? `/api/cvat?resource=${jobId ? 'jobFrame' : 'frame'}&${jobId ? `jobId=${jobId}` : `taskId=${taskId}`}&frameId=${encodeURIComponent(frameId)}`
-      : `${apiBaseUrl(connection.serverUrl)}/${jobId ? `jobs/${jobId}` : `tasks/${taskId}`}/data?type=frame&number=${encodeURIComponent(frameId)}&quality=compressed`,
+      : `${apiBaseUrl(connection.serverUrl)}/${jobId ? `jobs/${jobId}` : `tasks/${taskId}`}/data?type=frame&number=${encodeURIComponent(frameId)}&quality=original`,
     {
       headers: {
         Accept: '*/*',
