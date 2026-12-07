@@ -1,8 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { createRequire } from 'node:module';
+import { readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const require = createRequire(import.meta.url);
 const { buildUpdaterScript, quotePS } = require('./updater-script.cjs');
+const desktopDir = dirname(fileURLToPath(import.meta.url));
+const repoRoot = resolve(desktopDir, '..');
 
 const baseOptions = {
   target: 'C:\\Users\\Test\\CVAT-Tools-1.2.15-portable-win-x64.exe',
@@ -65,5 +70,30 @@ describe('updater-script', () => {
     expect(script).toContain("Invoke-Retry { Copy-Item -Path (Join-Path $payload '*') -Destination $target -Recurse -Force }");
     expect(script).toContain("Invoke-Retry { Start-Process -FilePath (Join-Path $target 'CVAT Tools.exe') -WorkingDirectory $target -WindowStyle Normal }");
     expect(script).not.toContain('Wait-FileUnlocked $target 45');
+  });
+
+  it('bundles updater-script.cjs and all non-generated relative requires from desktop/main.cjs in electron-builder.yml', () => {
+    const builderConfig = readFileSync(resolve(repoRoot, 'electron-builder.yml'), 'utf8');
+    const filesSectionMatch = builderConfig.match(/^files:\r?\n((?:\s+-\s+.*\r?\n?)*)/m);
+    expect(filesSectionMatch).not.toBeNull();
+
+    const bundledFiles = filesSectionMatch![1]
+      .split(/\r?\n/)
+      .map((line) => line.replace(/^\s*-\s*/, '').trim())
+      .filter(Boolean);
+
+    expect(bundledFiles).toContain('desktop/updater-script.cjs');
+
+    const mainSource = readFileSync(resolve(desktopDir, 'main.cjs'), 'utf8');
+    const relativeRequires = Array.from(
+      mainSource.matchAll(/require\(\s*['"](\.\/[^'"]+)['"]\s*\)/g),
+      (match) => match[1],
+    ).filter((relPath) => !relPath.startsWith('./generated/'));
+
+    expect(relativeRequires.length).toBeGreaterThan(0);
+    for (const relPath of relativeRequires) {
+      const normalized = `desktop/${relPath.slice(2)}`;
+      expect(bundledFiles).toContain(normalized);
+    }
   });
 });
