@@ -21,7 +21,34 @@ const PREFETCH_OFFSETS = [
   ...Array.from({ length: PREFETCH_BACKWARD_COUNT }, (_, index) => -(index + 1)),
 ]
 const LAST_DRAW_LABEL_STORAGE_KEY = 'imageview-last-draw-label'
+const COLOR_SETTINGS_STORAGE_KEY = 'imageview-color-settings'
 const MAX_HISTORY_SIZE = 50
+const DEFAULT_COLOR_SETTINGS = { brightness: 100, contrast: 100, saturation: 100, gamma: 100 }
+const COLOR_SLIDERS = [
+  { key: 'brightness', label: 'Độ sáng', min: 25, max: 200, step: 5, format: (v) => `${v}%` },
+  { key: 'contrast', label: 'Tương phản', min: 25, max: 250, step: 5, format: (v) => `${v}%` },
+  { key: 'saturation', label: 'Bão hòa', min: 0, max: 200, step: 5, format: (v) => `${v}%` },
+  { key: 'gamma', label: 'Gamma', min: 25, max: 225, step: 5, format: (v) => (v / 100).toFixed(2) },
+]
+
+function loadSavedColorSettings() {
+  try {
+    const raw = localStorage.getItem(COLOR_SETTINGS_STORAGE_KEY)
+    if (!raw) return { ...DEFAULT_COLOR_SETTINGS }
+    const parsed = JSON.parse(raw)
+    const next = { ...DEFAULT_COLOR_SETTINGS }
+    for (const slider of COLOR_SLIDERS) {
+      const rawValue = parsed?.[slider.key]
+      if (typeof rawValue === 'number' && Number.isFinite(rawValue)) {
+        next[slider.key] = clamp(rawValue, slider.min, slider.max)
+      }
+    }
+    return next
+  } catch {
+    return { ...DEFAULT_COLOR_SETTINGS }
+  }
+}
+
 export default function ViewerPage(props) {
   const [viewerImages, setViewerImages] = createSignal(props.source.images)
   const [viewerIndex, setViewerIndex] = createSignal(props.initialRouteState.index)
@@ -31,6 +58,8 @@ export default function ViewerPage(props) {
   const [showBoxes, setShowBoxes] = createSignal(false)
   const [selectedBoxIndex, setSelectedBoxIndex] = createSignal(null)
   const [copyDialogOpen, setCopyDialogOpen] = createSignal(false)
+  const [colorPanelOpen, setColorPanelOpen] = createSignal(false)
+  const [colorSettings, setColorSettings] = createSignal(loadSavedColorSettings())
   const [copyFrameCount, setCopyFrameCount] = createSignal(5)
   const [skipDuplicateCopy, setSkipDuplicateCopy] = createSignal(true)
   const [mutationCount, setMutationCount] = createSignal(0)
@@ -172,6 +201,7 @@ export default function ViewerPage(props) {
   let viewerDrag = null
   let viewerTouch = null
   let activeDrawCleanup = null
+  let suppressNextContextMenu = false
   let mutationQueue = Promise.resolve()
   let lastFitScale = 1
   let disposed = false
@@ -424,7 +454,14 @@ export default function ViewerPage(props) {
     const host = viewerStage?.getRootNode()?.host
     const pane = host?.closest('.imageview-pane')
     const paneObserver = pane ? new MutationObserver(() => {
-      if (!pane.hidden) refreshVisibleImage()
+      if (pane.hidden) {
+        cancelActiveDraw()
+        setCursorImagePos(null)
+        setSpacePanning(false)
+        suppressNextContextMenu = false
+      } else {
+        refreshVisibleImage()
+      }
     }) : null
     paneObserver?.observe(pane, { attributes: true, attributeFilter: ['hidden'] })
     const onVisibilityChange = () => { if (!document.hidden) refreshVisibleImage() }
@@ -462,6 +499,16 @@ export default function ViewerPage(props) {
     const newTx = { scale: newScale, panX: newPanX, panY: newPanY }
     const constrainedTx = constrainViewerPan(newTx, viewerStage)
     setViewerTx(constrainedTx)
+
+    if (drawMode()) {
+      const pt = toImageCoords(event.clientX, event.clientY)
+      if (pt) {
+        setCursorImagePos(pt)
+        if (drawDraft()) {
+          setDrawDraft((prev) => (prev ? { ...prev, currentX: pt.x, currentY: pt.y } : null))
+        }
+      }
+    }
   }
 
   // Ref callback to cleanly handle mount/unmount event bindings
@@ -496,7 +543,18 @@ export default function ViewerPage(props) {
         return
       }
 
-      if (['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName) || target.isContentEditable) return
+      const isInputTarget = ['INPUT', 'TEXTAREA', 'SELECT'].includes(target?.tagName) || target?.isContentEditable
+
+      if (event.key === 'Escape' && target !== searchInput && (copyDialogOpen() || colorPanelOpen())) {
+        event.preventDefault()
+        if (isInputTarget && typeof target?.blur === 'function') target.blur()
+        if (copyDialogOpen()) setCopyDialogOpen(false)
+        else setColorPanelOpen(false)
+        viewerStage?.focus()
+        return
+      }
+
+      if (isInputTarget) return
 
       if (event.code === 'Space' && drawMode()) {
         event.preventDefault()
@@ -538,11 +596,6 @@ export default function ViewerPage(props) {
       }
 
       if (event.key === 'Escape') {
-        if (copyDialogOpen()) {
-          event.preventDefault()
-          setCopyDialogOpen(false)
-          return
-        }
         if (drawDraft()) {
           event.preventDefault()
           cancelActiveDraw()
@@ -626,54 +679,55 @@ export default function ViewerPage(props) {
   function handleViewerMouseDown(event) {
     viewerStage?.focus()
     if (searchInput) searchInput.blur()
+    suppressNextContextMenu = false
+
+    if (drawMode() && event.button === 2 && drawDraft()) {
+      event.preventDefault()
+      suppressNextContextMenu = true
+      cancelActiveDraw()
+      return
+    }
 
     if (drawMode() && canDrawBox() && event.button === 0 && !spacePanning()) {
       event.preventDefault()
-      const start = toImageCoords(event.clientX, event.clientY)
-      if (!start) return
+      const pt = toImageCoords(event.clientX, event.clientY)
+      if (!pt) return
       setSelectedBoxIndex(null)
       setCopyDialogOpen(false)
-      cancelActiveDraw()
-      const clientStartX = event.clientX
-      const clientStartY = event.clientY
-      setDrawDraft({
-        startX: start.x,
-        startY: start.y,
-        currentX: start.x,
-        currentY: start.y,
-        clientStartX,
-        clientStartY,
-      })
 
-      const onWindowMouseMove = (moveEvent) => {
-        const pt = toImageCoords(moveEvent.clientX, moveEvent.clientY)
-        if (!pt) return
-        setCursorImagePos(pt)
-        setDrawDraft((prev) => (prev ? { ...prev, currentX: pt.x, currentY: pt.y } : null))
-      }
-
-      const onWindowMouseUp = (upEvent) => {
-        const pt = toImageCoords(upEvent.clientX, upEvent.clientY)
-        const draft = untrack(drawDraft)
+      const existingDraft = untrack(drawDraft)
+      if (!existingDraft) {
         cancelActiveDraw()
-        if (!draft) return
-        const finalX = pt ? pt.x : draft.currentX
-        const finalY = pt ? pt.y : draft.currentY
-        const screenDist = Math.hypot(upEvent.clientX - draft.clientStartX, upEvent.clientY - draft.clientStartY)
-        if (screenDist < 4) return
-        commitDrawnBox({
-          ...draft,
-          currentX: finalX,
-          currentY: finalY,
+        setDrawDraft({
+          startX: pt.x,
+          startY: pt.y,
+          currentX: pt.x,
+          currentY: pt.y,
         })
+
+        const onWindowMouseMove = (moveEvent) => {
+          const nextPt = toImageCoords(moveEvent.clientX, moveEvent.clientY)
+          if (!nextPt) return
+          setCursorImagePos(nextPt)
+          setDrawDraft((prev) => (prev ? { ...prev, currentX: nextPt.x, currentY: nextPt.y } : null))
+        }
+
+        window.addEventListener('mousemove', onWindowMouseMove)
+        activeDrawCleanup = () => {
+          window.removeEventListener('mousemove', onWindowMouseMove)
+        }
+        return
       }
 
-      window.addEventListener('mousemove', onWindowMouseMove)
-      window.addEventListener('mouseup', onWindowMouseUp)
-      activeDrawCleanup = () => {
-        window.removeEventListener('mousemove', onWindowMouseMove)
-        window.removeEventListener('mouseup', onWindowMouseUp)
-      }
+      cancelActiveDraw()
+      const width = Math.abs(pt.x - existingDraft.startX)
+      const height = Math.abs(pt.y - existingDraft.startY)
+      if (width < 1 || height < 1) return
+      commitDrawnBox({
+        ...existingDraft,
+        currentX: pt.x,
+        currentY: pt.y,
+      })
       return
     }
 
@@ -1060,6 +1114,49 @@ export default function ViewerPage(props) {
     return viewerImages().slice(viewerIndex() + 1, viewerIndex() + 1 + count)
   })
 
+  const isColorAdjusted = createMemo(() => {
+    const s = colorSettings()
+    return s.brightness !== 100 || s.contrast !== 100 || s.saturation !== 100 || s.gamma !== 100
+  })
+
+  const gammaExponent = createMemo(() => 100 / Math.max(25, colorSettings().gamma))
+
+  const imageFilterStyle = createMemo(() => {
+    const { brightness, contrast, saturation, gamma } = colorSettings()
+    const parts = []
+    if (gamma !== 100) parts.push('url(#viewer-color-gamma)')
+    if (brightness !== 100) parts.push(`brightness(${brightness}%)`)
+    if (contrast !== 100) parts.push(`contrast(${contrast}%)`)
+    if (saturation !== 100) parts.push(`saturate(${saturation}%)`)
+    return parts.length > 0 ? parts.join(' ') : 'none'
+  })
+
+  function updateColorSetting(key, value) {
+    setColorSettings((prev) => {
+      const next = { ...prev, [key]: value }
+      try {
+        localStorage.setItem(COLOR_SETTINGS_STORAGE_KEY, JSON.stringify(next))
+      } catch { /* Storage is optional. */ }
+      return next
+    })
+  }
+
+  function resetColorSettings() {
+    const next = { ...DEFAULT_COLOR_SETTINGS }
+    setColorSettings(next)
+    try {
+      localStorage.setItem(COLOR_SETTINGS_STORAGE_KEY, JSON.stringify(next))
+    } catch { /* Storage is optional. */ }
+  }
+
+  function toggleColorPanel() {
+    setColorPanelOpen((prev) => {
+      const next = !prev
+      if (next) setCopyDialogOpen(false)
+      return next
+    })
+  }
+
   function openCopyDialog() {
     if (!selectedBox() || remainingFramesCount() <= 0 || editBusy()) return
     const max = remainingFramesCount()
@@ -1067,6 +1164,7 @@ export default function ViewerPage(props) {
       setCopyFrameCount(Math.min(5, max))
     }
     setCopyNotice(null)
+    setColorPanelOpen(false)
     setCopyDialogOpen((prev) => !prev)
   }
 
@@ -1512,6 +1610,19 @@ export default function ViewerPage(props) {
                   </button>
                   <button
                     type="button"
+                    class={`box-color-btn ${colorPanelOpen() ? 'active' : ''} ${isColorAdjusted() ? 'is-adjusted' : ''}`}
+                    onClick={toggleColorPanel}
+                    title="Chỉnh độ sáng và độ tương phản ảnh"
+                    aria-pressed={colorPanelOpen()}
+                  >
+                    <svg class="box-color-icon" viewBox="0 0 16 16" width="13" height="13" fill="none" aria-hidden="true">
+                      <circle cx="8" cy="8" r="3.2" stroke="currentColor" stroke-width="1.5" />
+                      <path d="M8 1.5v1.6M8 12.9v1.6M1.5 8h1.6M12.9 8h1.6M3.4 3.4l1.1 1.1M11.5 11.5l1.1 1.1M12.6 3.4l-1.1 1.1M4.5 11.5l-1.1 1.1" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
+                    </svg>
+                    <span>Ánh sáng</span>
+                  </button>
+                  <button
+                    type="button"
                     class={`box-toggle-btn ${showBoxes() ? 'active' : ''}`}
                     onClick={() => setShowBoxes(!showBoxes())}
                     title={showBoxes() ? 'Ẩn các box annotation' : 'Hiện các box annotation'}
@@ -1701,7 +1812,12 @@ export default function ViewerPage(props) {
                           </Show>
                         }
                       >
-                        <span>Kéo chuột để vẽ · Giữ Space kéo ảnh · Esc thoát</span>
+                        <Show
+                          when={drawDraft()}
+                          fallback={<span>Click điểm đầu để vẽ · Giữ Space kéo ảnh · Esc thoát</span>}
+                        >
+                          <span>Di chuyển chuột và click điểm cuối · Chuột phải hoặc Esc hủy</span>
+                        </Show>
                       </Show>
                     </Show>
                   </div>
@@ -1709,6 +1825,60 @@ export default function ViewerPage(props) {
               </Show>
 
               <div class="viewer-stage-wrap">
+                <Show when={colorPanelOpen()}>
+                  <div class="color-settings-popover" role="dialog" aria-label="Chỉnh màu & ánh sáng">
+                    <div class="color-settings-header">
+                      <strong>Chỉnh màu & ánh sáng</strong>
+                      <div class="color-settings-header-actions">
+                        <button
+                          type="button"
+                          class="color-settings-reset"
+                          disabled={!isColorAdjusted()}
+                          onClick={resetColorSettings}
+                          title="Đặt lại mặc định"
+                        >
+                          Đặt lại
+                        </button>
+                        <button
+                          type="button"
+                          class="color-settings-close"
+                          onClick={() => setColorPanelOpen(false)}
+                          aria-label="Đóng"
+                          title="Đóng (Esc)"
+                        >
+                          ×
+                        </button>
+                      </div>
+                    </div>
+                    <div class="color-settings-list">
+                      <For each={COLOR_SLIDERS}>
+                        {(slider) => {
+                          const value = () => colorSettings()[slider.key]
+                          const pct = () => ((value() - slider.min) / (slider.max - slider.min)) * 100
+                          return (
+                            <label class="color-slider-row">
+                              <span class="color-slider-label">{slider.label}</span>
+                              <input
+                                type="range"
+                                class="color-slider-input"
+                                min={slider.min}
+                                max={slider.max}
+                                step={slider.step}
+                                value={value()}
+                                style={{ '--slider-pct': `${pct()}%` }}
+                                onInput={(e) => updateColorSetting(slider.key, Number(e.currentTarget.value))}
+                                onDblClick={() => updateColorSetting(slider.key, DEFAULT_COLOR_SETTINGS[slider.key])}
+                                title="Kéo để chỉnh (Double click để đặt lại)"
+                              />
+                              <span class="color-slider-value">{slider.format(value())}</span>
+                            </label>
+                          )
+                        }}
+                      </For>
+                    </div>
+                  </div>
+                </Show>
+
                 <Show when={copyDialogOpen() && selectedBox()}>
                   <form class="copy-box-popover" onSubmit={handleCopyBoxSubmit}>
                     <div class="copy-box-header">
@@ -1800,6 +1970,13 @@ export default function ViewerPage(props) {
                   onMouseMove={handleViewerMouseMove}
                   onMouseUp={handleViewerMouseUp}
                   onMouseLeave={handleViewerMouseLeave}
+                  onContextMenu={(e) => {
+                    if (drawDraft() || suppressNextContextMenu) {
+                      e.preventDefault()
+                      suppressNextContextMenu = false
+                      cancelActiveDraw()
+                    }
+                  }}
                   onDblClick={handleViewerDoubleClick}
                   onTouchStart={handleViewerTouchStart}
                   onTouchMove={handleViewerTouchMove}
@@ -1840,6 +2017,7 @@ export default function ViewerPage(props) {
                       'z-index': activeBuffer() === 1 ? 2 : 1,
                       'pointer-events': activeBuffer() === 1 ? 'auto' : 'none',
                       display: image1Url() ? 'block' : 'none',
+                      filter: imageFilterStyle(),
                     }}
                   />
                   <img
@@ -1864,6 +2042,7 @@ export default function ViewerPage(props) {
                       'z-index': activeBuffer() === 2 ? 2 : 1,
                       'pointer-events': activeBuffer() === 2 ? 'auto' : 'none',
                       display: image2Url() ? 'block' : 'none',
+                      filter: imageFilterStyle(),
                     }}
                   />
                   <Show when={showBoxes()}>
@@ -2058,6 +2237,25 @@ export default function ViewerPage(props) {
                 </Show>
               </div>
               </div>
+
+              <Show when={colorSettings().gamma !== 100}>
+                <svg
+                  width="0"
+                  height="0"
+                  style={{ position: 'absolute', width: 0, height: 0, 'pointer-events': 'none' }}
+                  aria-hidden="true"
+                >
+                  <defs>
+                    <filter id="viewer-color-gamma" color-interpolation-filters="sRGB">
+                      <feComponentTransfer>
+                        <feFuncR type="gamma" amplitude="1" exponent={gammaExponent()} offset="0" />
+                        <feFuncG type="gamma" amplitude="1" exponent={gammaExponent()} offset="0" />
+                        <feFuncB type="gamma" amplitude="1" exponent={gammaExponent()} offset="0" />
+                      </feComponentTransfer>
+                    </filter>
+                  </defs>
+                </svg>
+              </Show>
 
               <div class="viewer-meta">
                 <div class="viewer-meta-content">

@@ -59,6 +59,9 @@ describe('LocaleProvider', () => {
   it('translates ImageView draw, delete, and undo/redo labels and notices', () => {
     expect(translate('Vẽ box', 'en')).toBe('Draw Box');
     expect(translate('Xóa box', 'en')).toBe('Delete box');
+    expect(translate('Ánh sáng', 'en')).toBe('Color');
+    expect(translate('Chỉnh màu & ánh sáng', 'en')).toBe('Color settings');
+    expect(translate('Tương phản', 'en')).toBe('Contrast');
     expect(translate('Đã tạo box "car" trên Frame 5.', 'en')).toBe('Created "car" box on Frame 5.');
     expect(translate('Đã xóa "car" trên Frame 5.', 'en')).toBe('Deleted "car" on Frame 5.');
     expect(translate('Đã hoàn tác: vẽ "car" (Frame 5).', 'en')).toBe('Undid: draw "car" (Frame 5).');

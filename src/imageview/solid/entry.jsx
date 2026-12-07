@@ -47,6 +47,12 @@ export function mountViewer(host, source, translate = text => text) {
     .viewer-search-input:focus { border-color: var(--border-focus, #3b82f6); background: var(--bg-input, #0d131f); box-shadow: 0 0 0 3px var(--accent-subtle, rgba(59,130,246,0.14)); }
     .viewer-toolbar .box-toggle-btn { height: 28px; padding: 2px 10px; font-size: 11px; font-weight: 600; border-radius: 6px; border: 1px solid var(--border-strong, #33415c); background: var(--bg-surface, #121824); color: var(--text-primary, #f1f5f9); }
     .viewer-toolbar .box-toggle-btn.active { border-color: var(--accent-primary, #3b82f6); background: var(--accent-primary, #3b82f6); color: #ffffff; }
+    .viewer-toolbar .box-color-btn { position: relative; display: inline-flex; align-items: center; gap: 5px; height: 28px; padding: 2px 9px; font-size: 11px; font-weight: 600; border-radius: 6px; border: 1px solid var(--border-strong, #33415c); background: var(--bg-surface, #121824); color: var(--text-primary, #f1f5f9); }
+    .viewer-toolbar .box-color-btn:hover { border-color: var(--accent-border, rgba(59,130,246,0.45)); background: var(--accent-subtle, rgba(59,130,246,0.14)); color: var(--accent-text, #93c5fd); }
+    .viewer-toolbar .box-color-btn.active { border-color: var(--accent-primary, #3b82f6); background: var(--accent-primary, #3b82f6); color: #ffffff; }
+    .viewer-toolbar .box-color-btn.is-adjusted:not(.active) { border-color: var(--accent-border, rgba(59,130,246,0.55)); color: var(--accent-text, #93c5fd); }
+    .viewer-toolbar .box-color-btn.is-adjusted::after { content: ""; width: 6px; height: 6px; border-radius: 999px; background: var(--status-warning, #f59e0b); flex-shrink: 0; }
+    .box-color-icon { flex-shrink: 0; }
     .viewer-toolbar .box-draw-btn { height: 28px; padding: 2px 10px; font-size: 11px; font-weight: 600; border-radius: 6px; border: 1px solid var(--status-warning-border, rgba(245,158,11,0.45)); background: var(--status-warning-subtle, rgba(245,158,11,0.14)); color: var(--status-warning-text, #fcd34d); }
     .viewer-toolbar .box-draw-btn:hover { background: var(--status-warning, #f59e0b); border-color: var(--status-warning, #f59e0b); color: #ffffff; }
     .viewer-toolbar .box-draw-btn.active { border-color: var(--status-warning, #f59e0b); background: var(--status-warning, #f59e0b); color: #ffffff; }
@@ -103,6 +109,24 @@ export function mountViewer(host, source, translate = text => text) {
     .copy-box-notice-info { background: var(--accent-subtle, rgba(59,130,246,0.18)); border: 1px solid var(--accent-border, rgba(59,130,246,0.45)); color: var(--accent-text, #93c5fd); }
     .copy-box-notice-error { background: var(--status-danger-subtle, rgba(244,63,94,0.18)); border: 1px solid var(--status-danger-border, rgba(244,63,94,0.45)); color: var(--status-danger-text, #fda4af); }
     .copy-box-notice-close { background: none; border: none; color: inherit; font-size: 15px; line-height: 1; padding: 0 2px; cursor: pointer; }
+    .color-settings-popover { position: absolute; top: 10px; right: 12px; z-index: 41; width: 274px; padding: 11px 13px; border-radius: 10px; border: 1px solid var(--border-strong, #33415c); background: var(--bg-surface-elevated, #171f2e); box-shadow: var(--shadow-popover, 0 12px 28px rgba(0,0,0,0.45)); display: flex; flex-direction: column; gap: 10px; font-size: 12px; color: var(--text-primary, #f1f5f9); }
+    .color-settings-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .color-settings-header strong { font-size: 12.5px; font-weight: 600; color: var(--text-primary, #ffffff); }
+    .color-settings-header-actions { display: inline-flex; align-items: center; gap: 6px; }
+    .color-settings-reset { height: 22px; padding: 0 8px; border-radius: 5px; border: 1px solid var(--border-strong, #33415c); background: var(--bg-surface, #121824); color: var(--text-secondary, #94a3b8); font-size: 11px; font-weight: 600; }
+    .color-settings-reset:hover:not(:disabled) { border-color: var(--accent-border, rgba(59,130,246,0.45)); color: var(--accent-text, #93c5fd); }
+    .color-settings-reset:disabled { opacity: 0.4; cursor: not-allowed; }
+    .color-settings-close { width: 22px; height: 22px; display: inline-flex; align-items: center; justify-content: center; border: none; border-radius: 5px; background: transparent; color: var(--text-secondary, #94a3b8); font-size: 16px; line-height: 1; }
+    .color-settings-close:hover { background: var(--bg-surface-hover, rgba(255,255,255,0.08)); color: var(--text-primary, #ffffff); }
+    .color-settings-list { display: flex; flex-direction: column; gap: 9px; }
+    .color-slider-row { display: grid; grid-template-columns: 76px minmax(0, 1fr) 40px; align-items: center; gap: 8px; font-size: 11.5px; color: var(--text-secondary, #94a3b8); }
+    .color-slider-label { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .color-slider-value { text-align: right; font-family: var(--font-mono, monospace); font-size: 11px; color: var(--text-primary, #f1f5f9); font-variant-numeric: tabular-nums; }
+    .color-slider-input { -webkit-appearance: none; appearance: none; width: 100%; height: 4px; border-radius: 999px; background: linear-gradient(to right, var(--accent-primary, #3b82f6) 0%, var(--accent-primary, #3b82f6) var(--slider-pct, 50%), var(--border-strong, #33415c) var(--slider-pct, 50%), var(--border-strong, #33415c) 100%); outline: none; cursor: pointer; }
+    .color-slider-input:focus-visible { outline: 2px solid var(--border-focus, #3b82f6); outline-offset: 4px; }
+    .color-slider-input::-webkit-slider-thumb { -webkit-appearance: none; appearance: none; width: 13px; height: 13px; border-radius: 999px; background: #ffffff; border: 2px solid var(--accent-primary, #3b82f6); box-shadow: 0 1px 3px rgba(0,0,0,0.35); cursor: pointer; transition: transform 120ms ease; }
+    .color-slider-input::-webkit-slider-thumb:hover { transform: scale(1.12); }
+    .color-slider-input::-moz-range-thumb { width: 13px; height: 13px; border-radius: 999px; background: #ffffff; border: 2px solid var(--accent-primary, #3b82f6); box-shadow: 0 1px 3px rgba(0,0,0,0.35); cursor: pointer; }
   `
   const element = document.createElement('div')
   element.style.height = '100%'

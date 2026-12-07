@@ -44,6 +44,8 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
   });
 
   afterEach(() => {
+    (host.shadowRoot?.activeElement as HTMLElement | null)?.blur?.();
+    (document.activeElement as HTMLElement | null)?.blur?.();
     handle?.dispose();
     pane.remove();
     localStorage.clear();
@@ -51,7 +53,7 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
     vi.restoreAllMocks();
   });
 
-  function createMockSource() {
+  function createMockSource(frameCount = 1) {
     const createBox = vi.fn(async ({ label, labelId, xtl, ytl, xbr, ybr }) => ({
       box: {
         serverShapeId: 101,
@@ -83,17 +85,23 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
       }),
     }));
 
-    const source: ViewerSource = {
-      title: 'Test Job',
-      images: [{ id: '0', key: '0', name: '000.png', frameId: 0, width: 200, height: 200 }],
-      annotations: {
-        labels: { car: '#ff0000', person: '#00ff00' },
-        images: {
-          '0': {
-            id: 0,
-            width: 200,
-            height: 200,
-            boxes: [{
+    const images = Array.from({ length: frameCount }, (_, idx) => ({
+      id: String(idx),
+      key: String(idx),
+      name: `${String(idx).padStart(3, '0')}.png`,
+      frameId: idx,
+      width: 200,
+      height: 200,
+    }));
+
+    const annotationImages = Object.fromEntries(images.map((img, idx) => [
+      img.key,
+      {
+        id: idx,
+        width: 200,
+        height: 200,
+        boxes: idx === 0
+          ? [{
               serverShapeId: 50,
               label: 'car',
               labelId: 1,
@@ -102,9 +110,17 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
               xbr: 50,
               ybr: 50,
               serverPayload: { id: 50, label_id: 1, frame: 0, type: 'rectangle', points: [10, 10, 50, 50] },
-            }],
-          },
-        },
+            }]
+          : [],
+      },
+    ]));
+
+    const source: ViewerSource = {
+      title: 'Test Job',
+      images,
+      annotations: {
+        labels: { car: '#ff0000', person: '#00ff00' },
+        images: annotationImages,
       },
       labelOptions: [
         { id: 1, name: 'car', color: '#ff0000' },
@@ -119,6 +135,14 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
     };
 
     return { source, createBox, deleteBoxes, restoreBoxes };
+  }
+
+  function mockStageBounds(shadow: ShadowRoot) {
+    const stage = shadow.querySelector('.viewer-stage') as HTMLDivElement;
+    vi.spyOn(stage, 'getBoundingClientRect').mockReturnValue({
+      left: 0, top: 0, right: 200, bottom: 200, width: 200, height: 200, x: 0, y: 0, toJSON: () => ({}),
+    });
+    return stage;
   }
 
   it('draws a box with the selected label, supports undo/redo, and deletes selected boxes immediately', async () => {
@@ -146,10 +170,17 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
     await flush();
     expect(localStorage.getItem('imageview-last-draw-label')).toBe('person');
 
-    // Drag to draw a box from (20, 30) to (120, 140)
+    // CVAT-style 2-click draw: click start (20, 30), move cursor to (120, 140), click end (120, 140)
     stage.dispatchEvent(new MouseEvent('mousedown', { button: 0, clientX: 20, clientY: 30, bubbles: true, composed: true }));
+    stage.dispatchEvent(new MouseEvent('mouseup', { button: 0, clientX: 20, clientY: 30, bubbles: true, composed: true }));
+    expect(createBox).not.toHaveBeenCalled();
+
     window.dispatchEvent(new MouseEvent('mousemove', { clientX: 120, clientY: 140, bubbles: true, composed: true }));
-    window.dispatchEvent(new MouseEvent('mouseup', { clientX: 120, clientY: 140, bubbles: true, composed: true }));
+    await flush();
+    expect(shadow.querySelectorAll('svg rect').length).toBe(2); // existing + live preview draft
+
+    stage.dispatchEvent(new MouseEvent('mousedown', { button: 0, clientX: 120, clientY: 140, bubbles: true, composed: true }));
+    stage.dispatchEvent(new MouseEvent('mouseup', { button: 0, clientX: 120, clientY: 140, bubbles: true, composed: true }));
     await flush();
 
     expect(createBox).toHaveBeenCalledTimes(1);
@@ -223,5 +254,294 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'b', bubbles: true, composed: true }));
     await flush();
     expect(drawBtn.getAttribute('aria-pressed')).toBe('true');
+
+    // Start 2-click draft then cancel with Esc without creating
+    stage.dispatchEvent(new MouseEvent('mousedown', { button: 0, clientX: 10, clientY: 10, bubbles: true, composed: true }));
+    window.dispatchEvent(new MouseEvent('mousemove', { clientX: 60, clientY: 60, bubbles: true, composed: true }));
+    await flush();
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, composed: true }));
+    await flush();
+    expect(createBox).toHaveBeenCalledTimes(1);
+    expect(drawBtn.getAttribute('aria-pressed')).toBe('true');
+
+    // Open Color settings popover and adjust sliders without stealing stage layout space
+    const colorBtn = shadow.querySelector('.box-color-btn') as HTMLButtonElement;
+    expect(colorBtn).not.toBeNull();
+    colorBtn.click();
+    await flush();
+    const colorPopover = shadow.querySelector('.color-settings-popover');
+    expect(colorPopover).not.toBeNull();
+
+    const sliders = shadow.querySelectorAll('.color-slider-input') as NodeListOf<HTMLInputElement>;
+    expect(sliders.length).toBe(4);
+    sliders[0].value = '140';
+    sliders[0].dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+    sliders[1].value = '175';
+    sliders[1].dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+    sliders[3].value = '150';
+    sliders[3].dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+    await flush();
+
+    const imgEl = shadow.querySelector('.viewer-image') as HTMLImageElement;
+    expect(imgEl.style.filter).toContain('url(#viewer-color-gamma)');
+    expect(imgEl.style.filter).toContain('brightness(140%)');
+    expect(imgEl.style.filter).toContain('contrast(175%)');
+    expect(shadow.querySelector('#viewer-color-gamma')).not.toBeNull();
+    expect(JSON.parse(localStorage.getItem('imageview-color-settings') || '{}')).toMatchObject({
+      brightness: 140,
+      contrast: 175,
+      gamma: 150,
+    });
+
+    const resetColorBtn = shadow.querySelector('.color-settings-reset') as HTMLButtonElement;
+    resetColorBtn.click();
+    await flush();
+    expect(imgEl.style.filter).toBe('none');
+  });
+
+  it('closes color and copy popovers on Esc while inputs are focused and keeps searchInput Esc behavior', async () => {
+    const { source } = createMockSource(2);
+    handle = mountViewer(host, source);
+    await flush();
+
+    const shadow = host.shadowRoot!;
+    const stage = mockStageBounds(shadow);
+    const colorBtn = shadow.querySelector('.box-color-btn') as HTMLButtonElement;
+    colorBtn.click();
+    await flush();
+
+    const slider = shadow.querySelector('.color-slider-input') as HTMLInputElement;
+    slider.focus();
+    expect(shadow.activeElement).toBe(slider);
+
+    slider.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, composed: true }));
+    await flush();
+    expect(shadow.querySelector('.color-settings-popover')).toBeNull();
+    expect(shadow.activeElement).toBe(stage);
+
+    colorBtn.click();
+    await flush();
+    const searchInput = shadow.querySelector('.viewer-search-input') as HTMLInputElement;
+    searchInput.focus();
+    expect(shadow.activeElement).toBe(searchInput);
+
+    searchInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, composed: true }));
+    await flush();
+    expect(shadow.activeElement).not.toBe(searchInput);
+    expect(shadow.querySelector('.color-settings-popover')).not.toBeNull();
+
+    (shadow.querySelector('.color-settings-close') as HTMLButtonElement).click();
+    (shadow.querySelector('.box-toggle-btn') as HTMLButtonElement).click();
+    await flush();
+
+    (shadow.querySelector('svg rect') as SVGRectElement).dispatchEvent(
+      new MouseEvent('click', { bubbles: true, composed: true }),
+    );
+    await flush();
+    (shadow.querySelector('.box-copy-btn') as HTMLButtonElement).click();
+    await flush();
+
+    const copyInput = shadow.querySelector('#copy-frame-count') as HTMLInputElement;
+    copyInput.focus();
+    expect(shadow.activeElement).toBe(copyInput);
+
+    copyInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, composed: true }));
+    await flush();
+    expect(shadow.querySelector('.copy-box-popover')).toBeNull();
+    expect(shadow.activeElement).toBe(stage);
+  });
+
+  it('cancels active 2-click draw draft on right-click and calls preventDefault on contextmenu', async () => {
+    const { source, createBox } = createMockSource();
+    handle = mountViewer(host, source);
+    await flush();
+
+    const shadow = host.shadowRoot!;
+    const stage = mockStageBounds(shadow);
+    const drawBtn = shadow.querySelector('.box-draw-btn') as HTMLButtonElement;
+    drawBtn.click();
+    await flush();
+
+    stage.dispatchEvent(new MouseEvent('mousedown', { button: 0, clientX: 20, clientY: 30, bubbles: true, composed: true }));
+    stage.dispatchEvent(new MouseEvent('mouseup', { button: 0, clientX: 20, clientY: 30, bubbles: true, composed: true }));
+    window.dispatchEvent(new MouseEvent('mousemove', { clientX: 100, clientY: 120, bubbles: true, composed: true }));
+    await flush();
+    expect(shadow.querySelectorAll('svg rect').length).toBe(2);
+
+    stage.dispatchEvent(new MouseEvent('mousedown', { button: 2, clientX: 100, clientY: 120, bubbles: true, composed: true }));
+    stage.dispatchEvent(new MouseEvent('mouseup', { button: 2, clientX: 100, clientY: 120, bubbles: true, composed: true }));
+    await flush();
+
+    expect(createBox).not.toHaveBeenCalled();
+    expect(shadow.querySelectorAll('svg rect').length).toBe(1);
+    expect(drawBtn.getAttribute('aria-pressed')).toBe('true');
+
+    const draftContextMenu = new MouseEvent('contextmenu', { bubbles: true, cancelable: true, composed: true });
+    stage.dispatchEvent(draftContextMenu);
+    expect(draftContextMenu.defaultPrevented).toBe(true);
+
+    stage.dispatchEvent(new MouseEvent('mousedown', { button: 2, clientX: 100, clientY: 120, bubbles: true, composed: true }));
+    const normalContextMenu = new MouseEvent('contextmenu', { bubbles: true, cancelable: true, composed: true });
+    stage.dispatchEvent(normalContextMenu);
+    expect(normalContextMenu.defaultPrevented).toBe(false);
+  });
+
+  it('preserves active 2-click draw draft across wheel zoom and Space+drag pan', async () => {
+    const { source, createBox } = createMockSource();
+    handle = mountViewer(host, source);
+    await flush();
+
+    const shadow = host.shadowRoot!;
+    const stage = mockStageBounds(shadow);
+    (shadow.querySelector('.box-draw-btn') as HTMLButtonElement).click();
+    await flush();
+
+    stage.dispatchEvent(new MouseEvent('mousedown', { button: 0, clientX: 20, clientY: 30, bubbles: true, composed: true }));
+    stage.dispatchEvent(new MouseEvent('mouseup', { button: 0, clientX: 20, clientY: 30, bubbles: true, composed: true }));
+    window.dispatchEvent(new MouseEvent('mousemove', { clientX: 100, clientY: 100, bubbles: true, composed: true }));
+    await flush();
+    expect(shadow.querySelectorAll('svg rect').length).toBe(2);
+
+    const wheelEvent = new WheelEvent('wheel', {
+      deltaY: -100, clientX: 50, clientY: 50, bubbles: true, cancelable: true, composed: true,
+    });
+    stage.dispatchEvent(wheelEvent);
+    await flush();
+    expect(wheelEvent.defaultPrevented).toBe(true);
+    expect(createBox).not.toHaveBeenCalled();
+    expect(shadow.querySelectorAll('svg rect').length).toBe(2);
+    expect((shadow.querySelector('.viewer-zoom-value') as HTMLButtonElement).textContent).toBe('110%');
+
+    window.dispatchEvent(new KeyboardEvent('keydown', { code: 'Space', key: ' ', bubbles: true, composed: true }));
+    await flush();
+    expect(stage.style.cursor).toBe('grab');
+
+    stage.dispatchEvent(new MouseEvent('mousedown', { button: 0, clientX: 80, clientY: 80, bubbles: true, composed: true }));
+    stage.dispatchEvent(new MouseEvent('mousemove', { clientX: 102, clientY: 91, bubbles: true, composed: true }));
+    stage.dispatchEvent(new MouseEvent('mouseup', { button: 0, clientX: 102, clientY: 91, bubbles: true, composed: true }));
+    window.dispatchEvent(new KeyboardEvent('keyup', { code: 'Space', key: ' ', bubbles: true, composed: true }));
+    await flush();
+
+    expect(createBox).not.toHaveBeenCalled();
+    expect(shadow.querySelectorAll('svg rect').length).toBe(2);
+    const container = shadow.querySelector('.viewer-image-container') as HTMLDivElement;
+    const transformMatch = container.style.transform.match(
+      /translate\(([-0-9.]+)px,\s*([-0-9.]+)px\)\s*scale\(([-0-9.]+)\)/,
+    );
+    expect(transformMatch).not.toBeNull();
+    expect(Number(transformMatch![1])).toBeCloseTo(17, 5);
+    expect(Number(transformMatch![2])).toBeCloseTo(6, 5);
+    expect(Number(transformMatch![3])).toBeCloseTo(1.1, 5);
+
+    stage.dispatchEvent(new MouseEvent('mousedown', { button: 0, clientX: 127, clientY: 138, bubbles: true, composed: true }));
+    stage.dispatchEvent(new MouseEvent('mouseup', { button: 0, clientX: 127, clientY: 138, bubbles: true, composed: true }));
+    await flush();
+
+    expect(createBox).toHaveBeenCalledTimes(1);
+    expect(createBox).toHaveBeenCalledWith(expect.objectContaining({
+      xtl: 20,
+      ytl: 30,
+      xbr: 100,
+      ybr: 120,
+    }));
+  });
+
+  it('cleans up active draw draft, listeners, and space-pan state when pane becomes hidden', async () => {
+    const { source, createBox } = createMockSource();
+    handle = mountViewer(host, source);
+    await flush();
+
+    const shadow = host.shadowRoot!;
+    const stage = mockStageBounds(shadow);
+    (shadow.querySelector('.box-draw-btn') as HTMLButtonElement).click();
+    await flush();
+
+    stage.dispatchEvent(new MouseEvent('mousedown', { button: 0, clientX: 20, clientY: 30, bubbles: true, composed: true }));
+    stage.dispatchEvent(new MouseEvent('mouseup', { button: 0, clientX: 20, clientY: 30, bubbles: true, composed: true }));
+    window.dispatchEvent(new MouseEvent('mousemove', { clientX: 80, clientY: 90, bubbles: true, composed: true }));
+    window.dispatchEvent(new KeyboardEvent('keydown', { code: 'Space', key: ' ', bubbles: true, composed: true }));
+    await flush();
+    expect(shadow.querySelectorAll('svg rect').length).toBe(2);
+    expect(stage.style.cursor).toBe('grab');
+
+    const removeSpy = vi.spyOn(window, 'removeEventListener');
+    pane.hidden = true;
+    await flush();
+
+    expect(removeSpy).toHaveBeenCalledWith('mousemove', expect.any(Function));
+    expect(shadow.querySelectorAll('svg rect').length).toBe(1);
+    expect(createBox).not.toHaveBeenCalled();
+
+    window.dispatchEvent(new MouseEvent('mousemove', { clientX: 150, clientY: 150, bubbles: true, composed: true }));
+    pane.hidden = false;
+    await flush();
+    expect(shadow.querySelectorAll('svg rect').length).toBe(1);
+    expect(stage.style.cursor).toBe('crosshair');
+  });
+
+  it('persists saturation=0, falls back on malformed null/empty values, and resets on slider dblclick', async () => {
+    const { source } = createMockSource();
+    handle = mountViewer(host, source);
+    await flush();
+
+    let shadow = host.shadowRoot!;
+    (shadow.querySelector('.box-color-btn') as HTMLButtonElement).click();
+    await flush();
+
+    let sliders = shadow.querySelectorAll('.color-slider-input') as NodeListOf<HTMLInputElement>;
+    sliders[0].value = '140';
+    sliders[0].dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+    sliders[2].value = '0';
+    sliders[2].dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+    await flush();
+
+    let imgEl = shadow.querySelector('.viewer-image') as HTMLImageElement;
+    expect(imgEl.style.filter).toContain('brightness(140%)');
+    expect(imgEl.style.filter).toContain('saturate(0%)');
+    expect(JSON.parse(localStorage.getItem('imageview-color-settings') || '{}')).toEqual({
+      brightness: 140,
+      contrast: 100,
+      saturation: 0,
+      gamma: 100,
+    });
+
+    handle.dispose();
+    handle = mountViewer(host, source);
+    await flush();
+
+    shadow = host.shadowRoot!;
+    imgEl = shadow.querySelector('.viewer-image') as HTMLImageElement;
+    expect(imgEl.style.filter).toContain('brightness(140%)');
+    expect(imgEl.style.filter).toContain('saturate(0%)');
+
+    (shadow.querySelector('.box-color-btn') as HTMLButtonElement).click();
+    await flush();
+    sliders = shadow.querySelectorAll('.color-slider-input') as NodeListOf<HTMLInputElement>;
+    expect(sliders[2].value).toBe('0');
+
+    sliders[2].dispatchEvent(new MouseEvent('dblclick', { bubbles: true, composed: true }));
+    await flush();
+    expect(sliders[2].value).toBe('100');
+    expect(sliders[0].value).toBe('140');
+    expect(imgEl.style.filter).toBe('brightness(140%)');
+
+    handle.dispose();
+    localStorage.setItem(
+      'imageview-color-settings',
+      JSON.stringify({ brightness: null, contrast: '', saturation: false, gamma: 150 }),
+    );
+    handle = mountViewer(host, source);
+    await flush();
+
+    shadow = host.shadowRoot!;
+    imgEl = shadow.querySelector('.viewer-image') as HTMLImageElement;
+    expect(imgEl.style.filter).toMatch(/^url\((["']?)#viewer-color-gamma\1\)$/);
+    (shadow.querySelector('.box-color-btn') as HTMLButtonElement).click();
+    await flush();
+    sliders = shadow.querySelectorAll('.color-slider-input') as NodeListOf<HTMLInputElement>;
+    expect(sliders[0].value).toBe('100');
+    expect(sliders[1].value).toBe('100');
+    expect(sliders[2].value).toBe('100');
+    expect(sliders[3].value).toBe('150');
   });
 });
