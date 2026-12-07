@@ -1,10 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createCvatSource, cvatSessionRequest } from './sources';
-import { createCvatJobShapes, deleteCvatJobShapes, loadCvatViewerPayload } from '../utils/cvatApi';
+import { createCvatJobShapes, deleteCvatJobShapes, loadCvatViewerPayload, updateCvatJobShapes } from '../utils/cvatApi';
 import type { ViewerPayload } from './metadata';
 vi.mock('../utils/cvatApi', () => ({
   loadCvatViewerPayload: vi.fn(),
   createCvatJobShapes: vi.fn(),
+  updateCvatJobShapes: vi.fn(),
   deleteCvatJobShapes: vi.fn(),
 }));
 afterEach(() => { delete window.cvatDesktop; localStorage.clear(); vi.clearAllMocks(); });
@@ -86,6 +87,37 @@ describe('shared ImageView source', () => {
     const restored = await source.restoreBoxes!({ items: [{ image: targetImage, box: created.box }] });
     expect(restored.restored[0].box.serverShapeId).toBe(13);
     expect(payload.annotations.shapes).toHaveLength(2);
+
+    const updatedShape = {
+      id: 11,
+      frame: 0,
+      type: 'rectangle',
+      label_id: 3,
+      points: [5, 6, 80, 90],
+      occluded: false,
+      z_order: 0,
+      group: 0,
+      source: 'manual',
+      attributes: [],
+    };
+    vi.mocked(updateCvatJobShapes).mockResolvedValueOnce([updatedShape]);
+    const updated = await source.updateBox!({
+      image: targetImage,
+      box: existingBox,
+      xtl: 5,
+      ytl: 6,
+      xbr: 80,
+      ybr: 90,
+    });
+    expect(updateCvatJobShapes).toHaveBeenCalledWith(
+      expect.objectContaining({ mode: 'electron' }),
+      10,
+      20,
+      [expect.objectContaining({ id: 11, frame: 0, label_id: 3, type: 'rectangle', points: [5, 6, 80, 90] })],
+    );
+    expect(updated.box.xtl).toBe(5);
+    expect(updated.box.xbr).toBe(80);
+    expect(payload.annotations.shapes?.find(s => s.id === 11)?.points).toEqual([5, 6, 80, 90]);
     source.dispose();
   });
 });

@@ -2,9 +2,11 @@ import {
   createCvatJobShapes,
   deleteCvatJobShapes,
   loadCvatViewerPayload,
+  updateCvatJobShapes,
   type CvatConnection,
   type CvatCreateShapeInput,
   type CvatShape,
+  type CvatUpdateShapeInput,
 } from '../utils/cvatApi';
 import { mapViewerPayload, sortByImageName, type ViewerPayload } from './metadata';
 import type { CVATBox, CVATDataset } from '../types';
@@ -16,6 +18,8 @@ import type {
   ViewerBox,
   CreateBoxRequest,
   CreateBoxResult,
+  UpdateBoxRequest,
+  UpdateBoxResult,
   RestoreBoxesRequest,
   RestoreBoxesResult,
   DeleteBoxesRequest,
@@ -206,6 +210,42 @@ export async function createCvatSource(
     return { box: shapeToViewerBox(created[0], label) };
   };
 
+  const updateBox = async ({ image, box, xtl, ytl, xbr, ybr }: UpdateBoxRequest): Promise<UpdateBoxResult> => {
+    if (!Number.isInteger(image.frameId) || image.frameId! < 0) {
+      throw new Error(`Frame "${image.name}" không có Frame ID CVAT hợp lệ.`);
+    }
+    const shapeId = box.serverShapeId ?? box.serverPayload?.id;
+    if (!Number.isInteger(shapeId) || shapeId! < 1) {
+      throw new Error('Box chưa có Shape ID CVAT hợp lệ để cập nhật.');
+    }
+    const labelId = box.labelId ?? box.serverPayload?.label_id ?? labelIdByName.get(box.label);
+    if (!Number.isInteger(labelId)) {
+      throw new Error(`Không tìm thấy Label ID cho nhãn "${box.label}".`);
+    }
+    if (![xtl, ytl, xbr, ybr].every(Number.isFinite) || xbr <= xtl || ybr <= ytl) {
+      throw new Error('Tọa độ box cập nhật không hợp lệ.');
+    }
+    const shapeInput: CvatUpdateShapeInput = {
+      id: shapeId!,
+      label_id: labelId!,
+      frame: image.frameId!,
+      type: 'rectangle',
+      points: [xtl, ytl, xbr, ybr],
+      occluded: box.occluded ?? box.serverPayload?.occluded ?? false,
+      z_order: box.zOrder ?? box.serverPayload?.z_order ?? 0,
+      group: box.group ?? box.serverPayload?.group ?? 0,
+      source: box.source ?? box.serverPayload?.source ?? 'manual',
+      attributes: box.serverAttributes ?? box.serverPayload?.attributes ?? [],
+    };
+    const updated = await updateCvatJobShapes(connection, taskId, jobId, [shapeInput]);
+    const updatedShape = updated[0];
+    payload.annotations.shapes = (payload.annotations.shapes ?? []).map(shape =>
+      shape.id === shapeId ? updatedShape : shape,
+    );
+    onAnnotationsChanged?.(payload);
+    return { box: shapeToViewerBox(updatedShape, box.label) };
+  };
+
   const restoreBoxes = async ({ items }: RestoreBoxesRequest): Promise<RestoreBoxesResult> => {
     if (items.length === 0) return { restored: [] };
     const shapes: CvatCreateShapeInput[] = items.map(({ image, box }) => {
@@ -262,6 +302,7 @@ export async function createCvatSource(
   return resume({ ...mapped, title: `${payload.task.name}${jobId ? ` — Job #${jobId}` : ` — Task #${taskId}`}`,
     copyBoxToFrames,
     createBox,
+    updateBox,
     restoreBoxes,
     deleteBoxes,
     getImage: (key, options) => {

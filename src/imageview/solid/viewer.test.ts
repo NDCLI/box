@@ -66,6 +66,23 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
         serverPayload: { id: 101, label_id: labelId, frame: 0, type: 'rectangle', points: [xtl, ytl, xbr, ybr] },
       },
     }));
+    const updateBox = vi.fn(async ({ image, box, xtl, ytl, xbr, ybr }) => ({
+      box: {
+        ...box,
+        xtl,
+        ytl,
+        xbr,
+        ybr,
+        serverPayload: {
+          ...(box.serverPayload ?? {}),
+          id: box.serverShapeId ?? 50,
+          label_id: box.labelId ?? 1,
+          frame: image.frameId ?? 0,
+          type: 'rectangle',
+          points: [xtl, ytl, xbr, ybr],
+        },
+      },
+    }));
     const deleteBoxes = vi.fn(async ({ items }) => ({
       deletedShapeIds: items.map((item: { box: { serverShapeId?: number } }) => item.box.serverShapeId ?? 0),
       backupPath: 'C:/backup.json',
@@ -128,13 +145,14 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
       ],
       copyBoxToFrames: vi.fn(),
       createBox,
+      updateBox,
       deleteBoxes,
       restoreBoxes,
       getImage: vi.fn(() => createDeferred<Blob>().promise),
       dispose: vi.fn(),
     };
 
-    return { source, createBox, deleteBoxes, restoreBoxes };
+    return { source, createBox, updateBox, deleteBoxes, restoreBoxes };
   }
 
   function mockStageBounds(shadow: ShadowRoot) {
@@ -697,5 +715,89 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
     const label = svg.querySelector('text') as SVGTextElement;
     expect(Number(label.getAttribute('x'))).toBeCloseTo(panX + 10 * (scale * 0.5), 5);
     expect(Number(label.getAttribute('y'))).toBeCloseTo(panY + 10 * (scale * 0.5) - 3, 5);
+  });
+
+  it('renders 8 resize handles on selection, resizes with live preview and bounds clamping, supports Esc cancel and Ctrl+Z/Ctrl+Y', async () => {
+    const { source, updateBox } = createMockSource();
+    handle = mountViewer(host, source);
+    await flush();
+
+    const shadow = host.shadowRoot!;
+    mockStageBounds(shadow);
+
+    // Show boxes
+    const toggleBtn = shadow.querySelector('.box-toggle-btn') as HTMLButtonElement;
+    toggleBtn.click();
+    await flush();
+
+    // No handles before selecting a box
+    expect(shadow.querySelectorAll('svg rect.resize-handle').length).toBe(0);
+
+    // Select the box (10, 10, 50, 50)
+    const boxRect = shadow.querySelector('svg rect') as SVGRectElement;
+    boxRect.dispatchEvent(new MouseEvent('click', { bubbles: true, composed: true }));
+    await flush();
+
+    const handles = shadow.querySelectorAll('svg rect.resize-handle');
+    expect(handles.length).toBe(8);
+    expect(Array.from(handles).map((el) => el.getAttribute('data-handle'))).toEqual([
+      'nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w',
+    ]);
+
+    // 1. Start dragging SE handle and cancel with Esc -> updateBox NOT called
+    const seHandle = shadow.querySelector('svg rect.resize-handle[data-handle="se"]') as SVGRectElement;
+    seHandle.dispatchEvent(new MouseEvent('mousedown', { button: 0, clientX: 50, clientY: 50, bubbles: true, composed: true }));
+    await flush();
+
+    window.dispatchEvent(new MouseEvent('mousemove', { clientX: 120, clientY: 130, bubbles: true }));
+    await flush();
+    expect(shadow.textContent).toContain('car · 110×120');
+
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, composed: true }));
+    await flush();
+    expect(updateBox).not.toHaveBeenCalled();
+
+    // 2. Drag SE handle beyond image bounds (250, 260) -> clamps to (200, 200) and commits on mouseup
+    seHandle.dispatchEvent(new MouseEvent('mousedown', { button: 0, clientX: 50, clientY: 50, bubbles: true, composed: true }));
+    await flush();
+    window.dispatchEvent(new MouseEvent('mousemove', { clientX: 250, clientY: 260, bubbles: true }));
+    await flush();
+    window.dispatchEvent(new MouseEvent('mouseup', { button: 0, clientX: 250, clientY: 260, bubbles: true }));
+    await flush();
+
+    expect(updateBox).toHaveBeenCalledTimes(1);
+    expect(updateBox.mock.calls[0][0]).toMatchObject({
+      xtl: 10,
+      ytl: 10,
+      xbr: 200,
+      ybr: 200,
+    });
+    const updatedRect = shadow.querySelector('svg rect') as SVGRectElement;
+    expect(updatedRect.getAttribute('width')).toBe('190');
+    expect(updatedRect.getAttribute('height')).toBe('190');
+
+    // 3. Undo with Ctrl+Z -> reverts to (10, 10, 50, 50)
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', ctrlKey: true, bubbles: true, composed: true }));
+    await flush();
+    expect(updateBox).toHaveBeenCalledTimes(2);
+    expect(updateBox.mock.calls[1][0]).toMatchObject({
+      xtl: 10,
+      ytl: 10,
+      xbr: 50,
+      ybr: 50,
+    });
+    expect((shadow.querySelector('svg rect') as SVGRectElement).getAttribute('width')).toBe('40');
+
+    // 4. Redo with Ctrl+Y -> re-applies (10, 10, 200, 200)
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'y', ctrlKey: true, bubbles: true, composed: true }));
+    await flush();
+    expect(updateBox).toHaveBeenCalledTimes(3);
+    expect(updateBox.mock.calls[2][0]).toMatchObject({
+      xtl: 10,
+      ytl: 10,
+      xbr: 200,
+      ybr: 200,
+    });
+    expect((shadow.querySelector('svg rect') as SVGRectElement).getAttribute('width')).toBe('190');
   });
 });

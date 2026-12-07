@@ -68,6 +68,7 @@ export default function ViewerPage(props) {
   const [drawMode, setDrawMode] = createSignal(false)
   const [selectedDrawLabel, setSelectedDrawLabel] = createSignal('')
   const [drawDraft, setDrawDraft] = createSignal(null)
+  const [resizeDraft, setResizeDraft] = createSignal(null)
   const [cursorImagePos, setCursorImagePos] = createSignal(null)
   const [spacePanning, setSpacePanning] = createSignal(false)
   const [pendingBoxesByKey, setPendingBoxesByKey] = createSignal({})
@@ -201,6 +202,7 @@ export default function ViewerPage(props) {
   let viewerDrag = null
   let viewerTouch = null
   let activeDrawCleanup = null
+  let activeResizeCleanup = null
   let suppressNextContextMenu = false
   let mutationQueue = Promise.resolve()
   let lastFitScale = 1
@@ -212,6 +214,14 @@ export default function ViewerPage(props) {
       activeDrawCleanup = null
     }
     setDrawDraft(null)
+  }
+
+  function cancelActiveResize() {
+    if (activeResizeCleanup) {
+      activeResizeCleanup()
+      activeResizeCleanup = null
+    }
+    setResizeDraft(null)
   }
 
   const activeImage = () => {
@@ -232,6 +242,7 @@ export default function ViewerPage(props) {
   onCleanup(() => {
     disposed = true
     cancelActiveDraw()
+    cancelActiveResize()
     for (const request of requests.values()) request.controller.abort()
     requests.clear()
     Object.values(extractedUrls()).forEach(releaseUrl)
@@ -456,6 +467,7 @@ export default function ViewerPage(props) {
     const paneObserver = pane ? new MutationObserver(() => {
       if (pane.hidden) {
         cancelActiveDraw()
+        cancelActiveResize()
         setCursorImagePos(null)
         setSpacePanning(false)
         suppressNextContextMenu = false
@@ -596,6 +608,11 @@ export default function ViewerPage(props) {
       }
 
       if (event.key === 'Escape') {
+        if (resizeDraft()) {
+          event.preventDefault()
+          cancelActiveResize()
+          return
+        }
         if (drawDraft()) {
           event.preventDefault()
           cancelActiveDraw()
@@ -680,6 +697,13 @@ export default function ViewerPage(props) {
     viewerStage?.focus()
     if (searchInput) searchInput.blur()
     suppressNextContextMenu = false
+
+    if (event.button === 2 && resizeDraft()) {
+      event.preventDefault()
+      suppressNextContextMenu = true
+      cancelActiveResize()
+      return
+    }
 
     if (drawMode() && event.button === 2 && drawDraft()) {
       event.preventDefault()
@@ -962,10 +986,21 @@ export default function ViewerPage(props) {
   const labelOptions = createMemo(() => props.source.labelOptions ?? [])
   const canCopyBox = () => typeof props.source.copyBoxToFrames === 'function'
   const canDrawBox = () => typeof props.source.createBox === 'function' && labelOptions().length > 0
+  const canResizeBox = () => typeof props.source.updateBox === 'function'
   const canDeleteBox = () => typeof props.source.deleteBoxes === 'function'
   const canRestoreBoxes = () => typeof props.source.restoreBoxes === 'function'
-  const canEditAnnotations = () => canCopyBox() || canDrawBox() || canDeleteBox()
+  const canEditAnnotations = () => canCopyBox() || canDrawBox() || canDeleteBox() || canResizeBox()
   const editBusy = () => mutationCount() > 0
+  const canUndoAction = () => {
+    const action = undoStack()[undoStack().length - 1]
+    if (!action) return false
+    return action.kind === 'update' ? canResizeBox() : (canDeleteBox() && canRestoreBoxes())
+  }
+  const canRedoAction = () => {
+    const action = redoStack()[redoStack().length - 1]
+    if (!action) return false
+    return action.kind === 'update' ? canResizeBox() : (canDeleteBox() && canRestoreBoxes())
+  }
 
   createEffect(() => {
     const options = labelOptions()
@@ -1011,6 +1046,7 @@ export default function ViewerPage(props) {
     setSelectedBoxIndex(null)
     setCopyDialogOpen(false)
     cancelActiveDraw()
+    cancelActiveResize()
     setCursorImagePos(null)
   })
 
@@ -1020,6 +1056,7 @@ export default function ViewerPage(props) {
       setCopyDialogOpen(false)
       setDrawMode(false)
       cancelActiveDraw()
+      cancelActiveResize()
       setCursorImagePos(null)
     }
   })
@@ -1032,6 +1069,7 @@ export default function ViewerPage(props) {
       setShowBoxes(true)
       setSelectedBoxIndex(null)
       setCopyDialogOpen(false)
+      cancelActiveResize()
     } else {
       cancelActiveDraw()
       setCursorImagePos(null)
@@ -1090,6 +1128,168 @@ export default function ViewerPage(props) {
       }
       return { ...prev, images: nextImages }
     })
+  }
+
+  function replaceBoxInAnnotations(key, targetBox, nextBox) {
+    if (!key) return
+    setViewerAnnotations((prev) => {
+      const existing = prev.images[key]
+      if (!existing) return prev
+      const targetId = targetBox.serverShapeId
+      let replaced = false
+      const nextBoxes = existing.boxes.map((candidate) => {
+        if (replaced) return candidate
+        const match =
+          candidate === targetBox ||
+          (Number.isInteger(targetId) && candidate.serverShapeId === targetId)
+        if (!match) return candidate
+        replaced = true
+        return nextBox
+      })
+      if (!replaced) return prev
+      return {
+        ...prev,
+        images: {
+          ...prev.images,
+          [key]: { ...existing, boxes: nextBoxes },
+        },
+      }
+    })
+  }
+
+  const RESIZE_HANDLES = [
+    { id: 'nw', cursor: 'nwse-resize', xSide: 'left', ySide: 'top' },
+    { id: 'n', cursor: 'ns-resize', xSide: 'mid', ySide: 'top' },
+    { id: 'ne', cursor: 'nesw-resize', xSide: 'right', ySide: 'top' },
+    { id: 'e', cursor: 'ew-resize', xSide: 'right', ySide: 'mid' },
+    { id: 'se', cursor: 'nwse-resize', xSide: 'right', ySide: 'bottom' },
+    { id: 's', cursor: 'ns-resize', xSide: 'mid', ySide: 'bottom' },
+    { id: 'sw', cursor: 'nesw-resize', xSide: 'left', ySide: 'bottom' },
+    { id: 'w', cursor: 'ew-resize', xSide: 'left', ySide: 'mid' },
+  ]
+
+  function computeResizedBounds(originalBox, handle, pt, maxW, maxH) {
+    const minSize = 1
+    const roundCoord = (v) => Math.round(v * 100) / 100
+    const boundX = maxW > 0 ? clamp(pt.x, 0, maxW) : pt.x
+    const boundY = maxH > 0 ? clamp(pt.y, 0, maxH) : pt.y
+    let xtl = originalBox.xtl
+    let ytl = originalBox.ytl
+    let xbr = originalBox.xbr
+    let ybr = originalBox.ybr
+
+    if (handle.includes('w')) xtl = Math.min(boundX, xbr - minSize)
+    if (handle.includes('e')) xbr = Math.max(boundX, xtl + minSize)
+    if (handle.includes('n')) ytl = Math.min(boundY, ybr - minSize)
+    if (handle.includes('s')) ybr = Math.max(boundY, ytl + minSize)
+
+    return {
+      xtl: roundCoord(xtl),
+      ytl: roundCoord(ytl),
+      xbr: roundCoord(xbr),
+      ybr: roundCoord(ybr),
+    }
+  }
+
+  async function commitResizedBox(draft) {
+    if (!canResizeBox() || !draft?.image) return
+    setCopyNotice(null)
+    try {
+      await enqueueMutation(async () => {
+        const result = await props.source.updateBox({
+          image: draft.image,
+          box: draft.originalBox,
+          xtl: draft.xtl,
+          ytl: draft.ytl,
+          xbr: draft.xbr,
+          ybr: draft.ybr,
+        })
+        replaceBoxInAnnotations(draft.imageKey, draft.originalBox, result.box)
+        pushHistory({
+          kind: 'update',
+          label: `Đổi kích thước box "${draft.originalBox.label}"`,
+          image: draft.image,
+          imageKey: draft.imageKey,
+          beforeBox: draft.originalBox,
+          afterBox: result.box,
+          navigateIndex: draft.navigateIndex,
+        })
+        setCopyNotice({
+          type: 'info',
+          text: `Đã cập nhật kích thước box "${draft.originalBox.label}".`,
+        })
+      })
+    } catch (err) {
+      setCopyNotice({
+        type: 'error',
+        text: err instanceof Error ? err.message : String(err),
+      })
+    }
+  }
+
+  function startBoxResize(event, handleId) {
+    if (event.button !== 0 || !showBoxes() || !canResizeBox() || drawMode() || editBusy()) return
+    const img = displayedImage()
+    const ann = currentAnnotation()
+    const box = selectedBox()
+    const boxIndex = selectedBoxIndex()
+    if (!img || !box || boxIndex == null) return
+
+    event.stopPropagation()
+    event.preventDefault()
+
+    const imageKey = resolveAnnotationKey(img, viewerAnnotations()) ?? img.key
+    const maxW = ann && ann.width ? ann.width : (img.width || 0)
+    const maxH = ann && ann.height ? ann.height : (img.height || 0)
+
+    cancelActiveResize()
+    setResizeDraft({
+      image: img,
+      imageKey,
+      boxIndex,
+      originalBox: box,
+      handle: handleId,
+      xtl: box.xtl,
+      ytl: box.ytl,
+      xbr: box.xbr,
+      ybr: box.ybr,
+      navigateIndex: viewerIndex(),
+    })
+
+    const onWindowMouseMove = (moveEvent) => {
+      const pt = toImageCoords(moveEvent.clientX, moveEvent.clientY)
+      if (!pt) return
+      setResizeDraft((prev) => (
+        prev
+          ? { ...prev, ...computeResizedBounds(prev.originalBox, prev.handle, pt, maxW, maxH) }
+          : null
+      ))
+    }
+
+    const onWindowMouseUp = (upEvent) => {
+      if (upEvent.button === 2) {
+        cancelActiveResize()
+        return
+      }
+      if (upEvent.button !== 0) return
+      const draft = untrack(resizeDraft)
+      cancelActiveResize()
+      if (!draft) return
+      const changed =
+        Math.abs(draft.xtl - draft.originalBox.xtl) >= 0.01 ||
+        Math.abs(draft.ytl - draft.originalBox.ytl) >= 0.01 ||
+        Math.abs(draft.xbr - draft.originalBox.xbr) >= 0.01 ||
+        Math.abs(draft.ybr - draft.originalBox.ybr) >= 0.01
+      if (!changed) return
+      void commitResizedBox(draft)
+    }
+
+    window.addEventListener('mousemove', onWindowMouseMove)
+    window.addEventListener('mouseup', onWindowMouseUp)
+    activeResizeCleanup = () => {
+      window.removeEventListener('mousemove', onWindowMouseMove)
+      window.removeEventListener('mouseup', onWindowMouseUp)
+    }
   }
 
   function removeBoxesFromAnnotations(entries) {
@@ -1352,8 +1552,9 @@ export default function ViewerPage(props) {
   async function runHistoryStep(direction) {
     const isUndo = direction === 'undo'
     const stack = isUndo ? undoStack() : redoStack()
-    if (stack.length === 0 || editBusy() || !canDeleteBox() || !canRestoreBoxes()) return
+    if (stack.length === 0 || editBusy()) return
     const action = stack[stack.length - 1]
+    if (action.kind === 'update' ? !canResizeBox() : (!canDeleteBox() || !canRestoreBoxes())) return
     setCopyNotice(null)
 
     const shouldDelete = isUndo ? action.kind === 'create' : action.kind === 'delete'
@@ -1362,7 +1563,22 @@ export default function ViewerPage(props) {
       await enqueueMutation(async () => {
         const currentAnns = viewerAnnotations()
         let nextAction = action
-        if (shouldDelete) {
+        if (action.kind === 'update') {
+          const currentBox = isUndo ? action.afterBox : action.beforeBox
+          const targetBox = isUndo ? action.beforeBox : action.afterBox
+          const result = await props.source.updateBox({
+            image: action.image,
+            box: currentBox,
+            xtl: targetBox.xtl,
+            ytl: targetBox.ytl,
+            xbr: targetBox.xbr,
+            ybr: targetBox.ybr,
+          })
+          replaceBoxInAnnotations(action.imageKey, currentBox, result.box)
+          nextAction = isUndo
+            ? { ...action, beforeBox: result.box, afterBox: currentBox }
+            : { ...action, beforeBox: currentBox, afterBox: result.box }
+        } else if (shouldDelete) {
           const keepBoxes = collectKeepBoxes(action.items, currentAnns)
           await props.source.deleteBoxes({
             items: action.items.map((item) => ({ image: item.image, box: item.box })),
@@ -1671,7 +1887,7 @@ export default function ViewerPage(props) {
                       <button
                         type="button"
                         class="box-history-btn"
-                        disabled={undoStack().length === 0 || editBusy() || !canDeleteBox() || !canRestoreBoxes()}
+                        disabled={editBusy() || !canUndoAction()}
                         onClick={() => void handleUndo()}
                         title={
                           undoStack().length > 0
@@ -1685,7 +1901,7 @@ export default function ViewerPage(props) {
                       <button
                         type="button"
                         class="box-history-btn"
-                        disabled={redoStack().length === 0 || editBusy() || !canDeleteBox() || !canRestoreBoxes()}
+                        disabled={editBusy() || !canRedoAction()}
                         onClick={() => void handleRedo()}
                         title={
                           redoStack().length > 0
@@ -1996,10 +2212,11 @@ export default function ViewerPage(props) {
                   onMouseUp={handleViewerMouseUp}
                   onMouseLeave={handleViewerMouseLeave}
                   onContextMenu={(e) => {
-                    if (drawDraft() || suppressNextContextMenu) {
+                    if (drawDraft() || resizeDraft() || suppressNextContextMenu) {
                       e.preventDefault()
                       suppressNextContextMenu = false
                       cancelActiveDraw()
+                      cancelActiveResize()
                     }
                   }}
                   onDblClick={handleViewerDoubleClick}
@@ -2206,8 +2423,24 @@ export default function ViewerPage(props) {
                           )
                         }}
                       </Show>
+                      <Show when={resizeDraft()}>
+                        {(draft) => (
+                          <rect
+                            x={draft().xtl}
+                            y={draft().ytl}
+                            width={draft().xbr - draft().xtl}
+                            height={draft().ybr - draft().ytl}
+                            fill="rgba(59, 130, 246, 0.18)"
+                            stroke={getLabelColor(draft().originalBox.label)}
+                            stroke-width={2}
+                            vector-effect="non-scaling-stroke"
+                            stroke-dasharray="6 3"
+                            style={{ 'pointer-events': 'none' }}
+                          />
+                        )}
+                      </Show>
                     </g>
-                    <g style={{ 'pointer-events': 'none' }}>
+                    <g>
                       <For each={currentBoxes()}>
                         {(box) => (
                           <AnnotationLabel
@@ -2243,6 +2476,61 @@ export default function ViewerPage(props) {
                               color={color()}
                               text={`${label()} · ${Math.round(w())}×${Math.round(h())}`}
                             />
+                          )
+                        }}
+                      </Show>
+                      <Show when={resizeDraft()}>
+                        {(draft) => (
+                          <AnnotationLabel
+                            x={draft().xtl}
+                            y={draft().ytl}
+                            color={getLabelColor(draft().originalBox.label)}
+                            text={`${draft().originalBox.label} · ${Math.round(draft().xbr - draft().xtl)}×${Math.round(draft().ybr - draft().ytl)}`}
+                          />
+                        )}
+                      </Show>
+                      <Show when={showBoxes() && canEditAnnotations() && !drawMode() && selectedBox()}>
+                        {(box) => {
+                          const activeBounds = () => {
+                            const draft = resizeDraft()
+                            if (draft && draft.boxIndex === selectedBoxIndex()) return draft
+                            return box()
+                          }
+                          return (
+                            <For each={RESIZE_HANDLES}>
+                              {(handle) => {
+                                const coords = () => {
+                                  const { panX, panY, scaleX, scaleY } = annotationMetrics()
+                                  const b = activeBounds()
+                                  const sx1 = panX + b.xtl * scaleX
+                                  const sy1 = panY + b.ytl * scaleY
+                                  const sx2 = panX + b.xbr * scaleX
+                                  const sy2 = panY + b.ybr * scaleY
+                                  const hx = handle.xSide === 'left' ? sx1 : handle.xSide === 'right' ? sx2 : (sx1 + sx2) / 2
+                                  const hy = handle.ySide === 'top' ? sy1 : handle.ySide === 'bottom' ? sy2 : (sy1 + sy2) / 2
+                                  return { hx, hy }
+                                }
+                                return (
+                                  <rect
+                                    class="resize-handle"
+                                    data-handle={handle.id}
+                                    x={coords().hx - 4}
+                                    y={coords().hy - 4}
+                                    width={8}
+                                    height={8}
+                                    fill="#ffffff"
+                                    stroke={getLabelColor(box().label)}
+                                    stroke-width={1.5}
+                                    style={{
+                                      'pointer-events': canResizeBox() ? 'auto' : 'none',
+                                      cursor: handle.cursor,
+                                    }}
+                                    onMouseDown={(e) => startBoxResize(e, handle.id)}
+                                    onClick={(e) => e.stopPropagation()}
+                                  />
+                                )
+                              }}
+                            </For>
                           )
                         }}
                       </Show>

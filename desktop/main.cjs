@@ -6,6 +6,7 @@ const os = require('node:os');
 const crypto = require('node:crypto');
 const { spawn } = require('node:child_process');
 const { safeStorage } = require('electron');
+const { buildUpdaterScript } = require('./updater-script.cjs');
 const imageView = require('./imageview-service.cjs').registerImageView({ ipcMain, app, path, tokenForServer });
 
 const APP_ID = 'com.ndcli.cvatboxcounter';
@@ -108,6 +109,7 @@ function cvatPath({ resource, taskId, jobId, frameId }) {
   if (resource === 'jobMeta' && Number.isInteger(job) && job > 0) return `/jobs/${job}/data/meta`;
   if (resource === 'jobAnnotations' && Number.isInteger(job) && job > 0) return `/jobs/${job}/annotations`;
   if (resource === 'jobAnnotationsCreate' && Number.isInteger(job) && job > 0) return `/jobs/${job}/annotations?action=create`;
+  if (resource === 'jobAnnotationsUpdate' && Number.isInteger(job) && job > 0) return `/jobs/${job}/annotations?action=update`;
   if (resource === 'jobAnnotationsDelete' && Number.isInteger(job) && job > 0) return `/jobs/${job}/annotations?action=delete`;
   if (resource === 'jobFrame' && Number.isInteger(job) && job > 0 && /^\d+$/.test(String(frameId))) return `/jobs/${job}/data?type=frame&number=${encodeURIComponent(frameId)}&quality=compressed`;
   if (!Number.isInteger(id) || id < 1) throw new Error('Task ID không hợp lệ.');
@@ -115,6 +117,7 @@ function cvatPath({ resource, taskId, jobId, frameId }) {
   if (resource === 'meta') return `/tasks/${id}/data/meta`;
   if (resource === 'annotations') return `/tasks/${id}/annotations`;
   if (resource === 'taskAnnotationsCreate') return `/tasks/${id}/annotations?action=create`;
+  if (resource === 'taskAnnotationsUpdate') return `/tasks/${id}/annotations?action=update`;
   if (resource === 'taskAnnotationsDelete') return `/tasks/${id}/annotations?action=delete`;
   if (resource === 'frame' && /^\d+$/.test(String(frameId))) {
     return `/tasks/${id}/data?type=frame&number=${encodeURIComponent(frameId)}&quality=compressed`;
@@ -131,13 +134,20 @@ ipcMain.handle('cvat:request', async (_event, request) => {
 
   const resource = request.resource;
   const method = request.method || 'GET';
-  const mutationResources = ['jobAnnotationsDelete', 'jobAnnotationsCreate', 'taskAnnotationsDelete', 'taskAnnotationsCreate'];
+  const mutationResources = [
+    'jobAnnotationsDelete',
+    'jobAnnotationsCreate',
+    'jobAnnotationsUpdate',
+    'taskAnnotationsDelete',
+    'taskAnnotationsCreate',
+    'taskAnnotationsUpdate',
+  ];
   if (!['GET', 'PATCH'].includes(method)) throw new Error('Phương thức CVAT không được phép.');
   if (method === 'PATCH' && !mutationResources.includes(resource)) {
-    throw new Error('Chỉ cho phép PATCH tạo hoặc xóa Shape trong Job hoặc Task.');
+    throw new Error('Chỉ cho phép PATCH tạo, cập nhật hoặc xóa Shape trong Job hoặc Task.');
   }
   if (method === 'GET' && mutationResources.includes(resource)) {
-    throw new Error('Endpoint tạo/xóa Shape chỉ nhận PATCH.');
+    throw new Error('Endpoint tạo/cập nhật/xóa Shape chỉ nhận PATCH.');
   }
   if (method === 'GET' && (resource === 'frame' || resource === 'jobFrame')) {
     const cached = await imageView.frameForRequest(_event.sender.id, { ...request, token });
@@ -297,7 +307,6 @@ async function checkForPortableUpdate(mode = 'automatic') {
     stagedDirectory = await fs.mkdtemp(path.join(updateDirectory, 'patch-'));
     const staged = path.join(stagedDirectory, assetName);
     await fs.writeFile(staged, binary);
-    const quotePS = value => "'" + value.replace(/'/g, "''") + "'";
     const executableName = path.basename(process.execPath);
     const helperDirectory = path.join(app.getPath('userData'), 'updates');
     await fs.mkdir(helperDirectory, { recursive: true });
@@ -306,80 +315,26 @@ async function checkForPortableUpdate(mode = 'automatic') {
     batchPath = helperPath.replace(/\.ps1$/, '.cmd');
     const backup = path.join(stagedDirectory, `${path.basename(target)}.backup`);
     const stagedAndTargetShareVolume = path.parse(path.resolve(stagedDirectory)).root.toLowerCase() === path.parse(path.resolve(target)).root.toLowerCase();
-    const script = `$ErrorActionPreference='Stop'
-$target=${quotePS(target)}
-$staged=${quotePS(staged)}
-$stagingDirectory=${quotePS(stagedDirectory)}
-$updateDirectory=${quotePS(updateDirectory)}
-$temporaryAppDirectory=${quotePS(temporaryAppDirectory)}
-$helperScript=${quotePS(helperPath)}
-$helperBatch=${quotePS(batchPath)}
-$backup=${quotePS(backup)}
-$expectedHash=${quotePS(expectedHash)}
-$payload=$staged
-$log=${quotePS(path.join(helperDirectory, 'last-update.log'))}
-$statusFile=${quotePS(statusPath)}
-function Write-UpdateStatus($state, $message) {
-  @{ state=$state; message=$message; fromVersion=${quotePS(app.getVersion())}; toVersion=${quotePS(latest)}; time=(Get-Date).ToString('o') } | ConvertTo-Json | Set-Content -LiteralPath $statusFile -Encoding UTF8
-}
-function Get-Sha256([string]$file) {
-  $algorithm=[System.Security.Cryptography.SHA256]::Create()
-  try {
-    $stream=[System.IO.File]::OpenRead($file)
-    try { [BitConverter]::ToString($algorithm.ComputeHash($stream)).Replace('-', '').ToLowerInvariant() }
-    finally { $stream.Dispose() }
-  } finally { $algorithm.Dispose() }
-}
-try {
-  Write-UpdateStatus 'applying' 'Đang giải nén và cài bản vá.'
-  ${isPortable ? '' : `
-  $payload=Join-Path (Split-Path $staged -Parent) 'unpacked'
-  Expand-Archive -LiteralPath $staged -DestinationPath $payload
-  if (!(Test-Path -LiteralPath (Join-Path $payload 'resources\\app.asar')) -or !(Test-Path -LiteralPath (Join-Path $payload ${quotePS(executableName)}))) { throw 'ZIP không chứa app hợp lệ.' }
-  `}
-  while (Get-Process -Id ${process.pid} -ErrorAction SilentlyContinue) { Start-Sleep -Milliseconds 500 }
-  Start-Sleep -Seconds 2
-  ${isPortable ? `Copy-Item -LiteralPath $target -Destination $backup
-  $originalHash=Get-Sha256 $target
-  $backupHash=Get-Sha256 $backup
-  if ($originalHash -ne $backupHash) { throw 'Không tạo được bản dự phòng trong thư mục Temp.' }
-  Remove-Item -LiteralPath $target -Force
-  try {
-    if (${stagedAndTargetShareVolume ? '$true' : '$false'}) { Move-Item -LiteralPath $staged -Destination $target }
-    else {
-      Copy-Item -LiteralPath $staged -Destination $target
-      $actualHash=Get-Sha256 $target
-      if ($actualHash -ne $expectedHash) { throw 'Checksum của file sau khi chép không khớp.' }
-    }
-    $updatedProcess=Start-Process -FilePath $target -WorkingDirectory (Split-Path $target -Parent) -WindowStyle Normal -PassThru
-    Start-Sleep -Seconds 3
-    if ($updatedProcess.HasExited) { throw 'Phiên bản mới thoát ngay sau khi khởi động.' }
-    Remove-Item -LiteralPath $backup -Force
-  } catch {
-    if (Test-Path -LiteralPath $backup) {
-      Remove-Item -LiteralPath $target -Force -ErrorAction SilentlyContinue
-      Move-Item -LiteralPath $backup -Destination $target -Force
-    }
-    throw
-  }` : `Copy-Item -Path (Join-Path $payload '*') -Destination $target -Recurse -Force
-  Start-Process -FilePath (Join-Path $target ${quotePS(executableName)}) -WorkingDirectory $target -WindowStyle Normal`}
-  ${isPortable ? '' : `Remove-Item -LiteralPath (Join-Path $target 'CVAT Box Counter & Duplicate Inspector.exe') -Force -ErrorAction SilentlyContinue`}
-  'Update completed' | Set-Content -LiteralPath $log
-  Write-UpdateStatus 'success' 'Đã thay app và khởi động phiên bản mới.'
-} catch {
-  $_ | Out-String | Set-Content -LiteralPath $log
-  Write-UpdateStatus 'failed' $_.Exception.Message
-  throw
-} finally {
-  Remove-Item -LiteralPath $stagingDirectory -Recurse -Force -ErrorAction SilentlyContinue
-  Remove-Item -LiteralPath $helperScript -Force -ErrorAction SilentlyContinue
-  Remove-Item -LiteralPath $helperBatch -Force -ErrorAction SilentlyContinue
-  foreach ($directory in @($updateDirectory, $temporaryAppDirectory)) {
-    if ((Test-Path -LiteralPath $directory -PathType Container) -and (Get-ChildItem -LiteralPath $directory -Force -ErrorAction SilentlyContinue | Measure-Object).Count -eq 0) {
-      Remove-Item -LiteralPath $directory -Force -ErrorAction SilentlyContinue
-    }
-  }
-}`;
+    const script = buildUpdaterScript({
+      target,
+      staged,
+      stagedDirectory,
+      updateDirectory,
+      temporaryAppDirectory,
+      helperPath,
+      batchPath,
+      backup,
+      expectedHash,
+      logPath: path.join(helperDirectory, 'last-update.log'),
+      statusPath,
+      fromVersion: app.getVersion(),
+      toVersion: latest,
+      executableName,
+      pid: process.pid,
+      ppid: process.ppid,
+      isPortable,
+      stagedAndTargetShareVolume,
+    });
     await fs.writeFile(helperPath, '\uFEFF' + script, 'utf8');
     await fs.writeFile(statusPath, JSON.stringify({ state: 'scheduled', fromVersion: app.getVersion(), toVersion: latest, message: 'Đã tải bản vá; đang khởi động trình cập nhật.' }));
     const launchLog = path.join(helperDirectory, 'helper-launch.log');
@@ -397,7 +352,19 @@ try {
     }
     if (!helperStarted) throw new Error(`Không khởi động được trình cập nhật. Nhật ký: ${launchLog}`);
     reportProgress(100, 'restart');
-    app.quit();
+    setTimeout(() => {
+      for (const window of BrowserWindow.getAllWindows()) {
+        if (!window.isDestroyed()) window.destroy();
+      }
+      app.quit();
+      setTimeout(() => app.exit(0), 800).unref();
+    }, 150).unref();
+    return {
+      available: true,
+      updating: true,
+      version: latest,
+      message: `Đang tải và cài đặt phiên bản ${latest}, ứng dụng sẽ tự khởi động lại…`,
+    };
   } catch (error) {
     if (!helperLaunched) {
       for (const filename of [stagedDirectory, helperPath, batchPath]) {

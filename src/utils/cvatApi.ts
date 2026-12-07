@@ -18,7 +18,7 @@ export interface ElectronCvatConnection extends Omit<DirectCvatConnection, 'mode
 
 export type CvatConnection = DirectCvatConnection | VercelCvatConnection | ElectronCvatConnection;
 
-type CvatResource = 'meta' | 'tasks' | 'task' | 'annotations' | 'taskAnnotationsCreate' | 'taskAnnotationsDelete' | 'frame' | 'jobs' | 'job' | 'jobMeta' | 'jobAnnotations' | 'jobAnnotationsCreate' | 'jobAnnotationsDelete' | 'jobFrame' | 'labels';
+type CvatResource = 'meta' | 'tasks' | 'task' | 'annotations' | 'taskAnnotationsCreate' | 'taskAnnotationsUpdate' | 'taskAnnotationsDelete' | 'frame' | 'jobs' | 'job' | 'jobMeta' | 'jobAnnotations' | 'jobAnnotationsCreate' | 'jobAnnotationsUpdate' | 'jobAnnotationsDelete' | 'jobFrame' | 'labels';
 
 interface DesktopCvatResponse {
   status: number;
@@ -175,6 +175,8 @@ function requestFromPath(path: string): { resource: Exclude<CvatResource, 'frame
   if (labelsMatch) return { resource: 'labels', taskId: Number(labelsMatch[1]) };
   const jobCreateMatch = path.match(/^\/jobs\/(\d+)\/annotations\?action=create$/);
   if (jobCreateMatch) return { resource: 'jobAnnotationsCreate', jobId: Number(jobCreateMatch[1]) };
+  const jobUpdateMatch = path.match(/^\/jobs\/(\d+)\/annotations\?action=update$/);
+  if (jobUpdateMatch) return { resource: 'jobAnnotationsUpdate', jobId: Number(jobUpdateMatch[1]) };
   const jobDeleteMatch = path.match(/^\/jobs\/(\d+)\/annotations\?action=delete$/);
   if (jobDeleteMatch) return { resource: 'jobAnnotationsDelete', jobId: Number(jobDeleteMatch[1]) };
   const jobMatch = path.match(/^\/jobs\/(\d+)(\/annotations)?$/);
@@ -183,6 +185,8 @@ function requestFromPath(path: string): { resource: Exclude<CvatResource, 'frame
   if (metaMatch) return { resource: 'meta', taskId: Number(metaMatch[1]) };
   const taskCreateMatch = path.match(/^\/tasks\/(\d+)\/annotations\?action=create$/);
   if (taskCreateMatch) return { resource: 'taskAnnotationsCreate', taskId: Number(taskCreateMatch[1]) };
+  const taskUpdateMatch = path.match(/^\/tasks\/(\d+)\/annotations\?action=update$/);
+  if (taskUpdateMatch) return { resource: 'taskAnnotationsUpdate', taskId: Number(taskUpdateMatch[1]) };
   const taskDeleteMatch = path.match(/^\/tasks\/(\d+)\/annotations\?action=delete$/);
   if (taskDeleteMatch) return { resource: 'taskAnnotationsDelete', taskId: Number(taskDeleteMatch[1]) };
   const match = path.match(/^\/tasks\/(\d+)(\/annotations)?$/);
@@ -525,6 +529,37 @@ export async function createCvatJobShapes(
     throw new Error(`CVAT chỉ tạo được ${created.length}/${shapes.length} box. Hãy tải lại để kiểm tra.`);
   }
   return created;
+}
+
+export type CvatUpdateShapeInput = CvatShapePayload;
+
+/**
+ * Desktop-only update of existing Job or Task Shapes (used for resizing a box).
+ */
+export async function updateCvatJobShapes(
+  connection: CvatConnection,
+  taskId: number,
+  jobId: number | undefined,
+  shapes: CvatUpdateShapeInput[],
+): Promise<CvatShape[]> {
+  if (connection.mode !== 'electron') throw new Error('Cập nhật annotation CVAT chỉ được phép trên bản desktop.');
+  if (shapes.length === 0) return [];
+
+  const path = jobId ? `/jobs/${jobId}/annotations?action=update` : `/tasks/${taskId}/annotations?action=update`;
+  const result = await cvatFetch<{ shapes?: CvatShape[] }>(connection, path, {
+    method: 'PATCH',
+    body: {
+      shapes,
+      tracks: [],
+      tags: [],
+    },
+  });
+
+  const updated = Array.isArray(result?.shapes) ? result.shapes : [];
+  if (updated.length !== shapes.length) {
+    throw new Error(`CVAT chỉ cập nhật được ${updated.length}/${shapes.length} box. Hãy tải lại để kiểm tra.`);
+  }
+  return updated;
 }
 
 function proxyUrl(path: string): string {

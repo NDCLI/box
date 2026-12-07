@@ -11,24 +11,59 @@ export default function SettingsPanel() {
   const vi = locale === 'vi';
   const [checking, setChecking] = useState(false);
   const [message, setMessage] = useState('');
+  const [updateProgress, setUpdateProgress] = useState<{
+    percent: number;
+    phase: 'download' | 'prepare' | 'restart';
+  } | null>(null);
   const [info, setInfo] = useState<Awaited<ReturnType<NonNullable<NonNullable<Window['cvatDesktop']>['getAppInfo']>>> | null>(null);
 
   useEffect(() => {
     void window.cvatDesktop?.getAppInfo?.().then(setInfo).catch(() => {});
+    const unsubscribe = window.cvatDesktop?.onUpdateProgress?.((progress) => {
+      setUpdateProgress(progress);
+    });
+    return () => {
+      unsubscribe?.();
+    };
   }, []);
 
   const check = async () => {
     setChecking(true);
     setMessage('');
+    setUpdateProgress(null);
     try {
       const result = await window.cvatDesktop?.checkForUpdates?.();
-      setMessage(result?.available ? '' : result?.message || 'Hãy mở bản Portable Windows để kiểm tra cập nhật.');
+      const updating = Boolean((result as { updating?: boolean } | undefined)?.updating);
+      if (result?.available || updating) {
+        setMessage(
+          result?.message ||
+            (vi
+              ? 'Đang tải và cài đặt bản cập nhật, ứng dụng sẽ tự khởi động lại…'
+              : 'Downloading and installing update, the app will restart…'),
+        );
+      } else {
+        setMessage(
+          result?.message ||
+            (vi
+              ? 'Hãy mở bản Portable Windows để kiểm tra cập nhật.'
+              : 'Open the Windows Portable app to check for updates.'),
+        );
+      }
     } catch (error) {
+      setUpdateProgress(null);
       setMessage(error instanceof Error ? error.message : 'Không kiểm tra được cập nhật.');
     } finally {
       setChecking(false);
     }
   };
+
+  const progressLabel = updateProgress
+    ? updateProgress.phase === 'download'
+      ? (vi ? `Đang tải bản cập nhật (${updateProgress.percent}%)…` : `Downloading update (${updateProgress.percent}%)…`)
+      : updateProgress.phase === 'prepare'
+        ? (vi ? 'Đang xác minh và chuẩn bị cài đặt…' : 'Verifying and preparing update…')
+        : (vi ? 'Đang khởi động lại ứng dụng…' : 'Restarting application…')
+    : null;
 
   const themeOptions: { id: ThemePreference; label: string; icon: typeof Moon }[] = [
     { id: 'dark', label: vi ? 'Tối (Dark)' : 'Dark', icon: Moon },
@@ -138,22 +173,38 @@ export default function SettingsPanel() {
             )}
           </div>
 
-          <div className="flex flex-wrap items-center gap-3 border-t border-[var(--border-subtle)] pt-3">
-            <button
-              type="button"
-              disabled={checking}
-              onClick={() => void check()}
-              className="dt-btn dt-btn-primary"
-            >
-              <Download className="h-3.5 w-3.5" />
-              {checking
-                ? (vi ? 'Đang kiểm tra cập nhật…' : 'Checking for updates…')
-                : (vi ? 'Kiểm tra cập nhật' : 'Check for updates')}
-            </button>
-            {message && (
-              <p role="status" className="text-xs text-[var(--text-secondary)]">
-                {message}
-              </p>
+          <div className="flex flex-col gap-2.5 border-t border-[var(--border-subtle)] pt-3">
+            <div className="flex flex-wrap items-center gap-3">
+              <button
+                type="button"
+                disabled={checking}
+                onClick={() => void check()}
+                className="dt-btn dt-btn-primary"
+              >
+                <Download className="h-3.5 w-3.5" />
+                {checking
+                  ? (vi ? 'Đang kiểm tra cập nhật…' : 'Checking for updates…')
+                  : (vi ? 'Kiểm tra cập nhật' : 'Check for updates')}
+              </button>
+              {message && (
+                <p role="status" className="text-xs text-[var(--text-secondary)]">
+                  {message}
+                </p>
+              )}
+            </div>
+            {updateProgress && progressLabel && (
+              <div className="space-y-1.5" aria-live="polite">
+                <div className="flex items-center justify-between text-[11px] text-[var(--text-secondary)]">
+                  <span>{progressLabel}</span>
+                  <span className="dt-mono">{Math.min(100, Math.max(0, updateProgress.percent))}%</span>
+                </div>
+                <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--bg-surface-elevated)]">
+                  <div
+                    className="h-full rounded-full bg-[var(--accent-primary)] transition-all duration-200"
+                    style={{ width: `${Math.min(100, Math.max(0, updateProgress.percent))}%` }}
+                  />
+                </div>
+              </div>
             )}
           </div>
         </div>

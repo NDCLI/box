@@ -62,6 +62,19 @@ export interface CreateBoxResult {
   box: ViewerBox;
 }
 
+export interface UpdateBoxRequest {
+  image: ViewerImage;
+  box: ViewerBox;
+  xtl: number;
+  ytl: number;
+  xbr: number;
+  ybr: number;
+}
+
+export interface UpdateBoxResult {
+  box: ViewerBox;
+}
+
 export interface RestoreBoxesRequest {
   items: { image: ViewerImage; box: ViewerBox }[];
 }
@@ -90,6 +103,7 @@ export interface ViewerSource {
   onIndexChange?: (index: number) => void;
   copyBoxToFrames?: (request: CopyBoxToFramesRequest) => Promise<CopyBoxToFramesResult>;
   createBox?: (request: CreateBoxRequest) => Promise<CreateBoxResult>;
+  updateBox?: (request: UpdateBoxRequest) => Promise<UpdateBoxResult>;
   restoreBoxes?: (request: RestoreBoxesRequest) => Promise<RestoreBoxesResult>;
   deleteBoxes?: (request: DeleteBoxesRequest) => Promise<DeleteBoxesResult>;
   getImage(key: string, options: { signal: AbortSignal; priority: boolean }): Promise<Blob>;
