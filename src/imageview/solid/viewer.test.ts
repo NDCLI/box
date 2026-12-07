@@ -210,7 +210,7 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
       xbr: 120,
       ybr: 140,
     }));
-    expect(shadow.querySelectorAll('svg rect').length).toBe(2);
+    expect(shadow.querySelectorAll('svg rect').length).toBe(11); // 2 boxes + 1 selection dashed rect + 8 resize handles
 
     // Undo draw via Ctrl+Z -> deletes the drawn box (#101)
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', ctrlKey: true, bubbles: true, composed: true }));
@@ -799,5 +799,57 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
       ybr: 200,
     });
     expect((shadow.querySelector('svg rect') as SVGRectElement).getAttribute('width')).toBe('190');
+  });
+
+  it('auto-selects newly drawn box and allows resizing via handles while remaining in drawMode', async () => {
+    const { source, createBox, updateBox } = createMockSource();
+    handle = mountViewer(host, source);
+    await flush();
+
+    const shadow = host.shadowRoot!;
+    const stage = mockStageBounds(shadow);
+
+    // Activate Draw Box mode
+    const drawBtn = shadow.querySelector('.box-draw-btn') as HTMLButtonElement;
+    drawBtn.click();
+    await flush();
+    expect(drawBtn.getAttribute('aria-pressed')).toBe('true');
+
+    // Draw a box from (20, 30) to (100, 110)
+    stage.dispatchEvent(new MouseEvent('mousedown', { button: 0, clientX: 20, clientY: 30, bubbles: true, composed: true }));
+    stage.dispatchEvent(new MouseEvent('mouseup', { button: 0, clientX: 20, clientY: 30, bubbles: true, composed: true }));
+    window.dispatchEvent(new MouseEvent('mousemove', { clientX: 100, clientY: 110, bubbles: true, composed: true }));
+    await flush();
+    stage.dispatchEvent(new MouseEvent('mousedown', { button: 0, clientX: 100, clientY: 110, bubbles: true, composed: true }));
+    stage.dispatchEvent(new MouseEvent('mouseup', { button: 0, clientX: 100, clientY: 110, bubbles: true, composed: true }));
+    await flush();
+
+    expect(createBox).toHaveBeenCalledTimes(1);
+    expect(drawBtn.getAttribute('aria-pressed')).toBe('true');
+
+    // 8 resize handles appear immediately while still in drawMode
+    const handles = shadow.querySelectorAll('svg rect.resize-handle');
+    expect(handles.length).toBe(8);
+
+    // Drag SE handle from (100, 110) to (150, 160) while still in drawMode
+    const seHandle = shadow.querySelector('svg rect.resize-handle[data-handle="se"]') as SVGRectElement;
+    seHandle.dispatchEvent(new MouseEvent('mousedown', { button: 0, clientX: 100, clientY: 110, bubbles: true, composed: true }));
+    await flush();
+    window.dispatchEvent(new MouseEvent('mousemove', { clientX: 150, clientY: 160, bubbles: true }));
+    await flush();
+    window.dispatchEvent(new MouseEvent('mouseup', { button: 0, clientX: 150, clientY: 160, bubbles: true }));
+    await flush();
+
+    expect(updateBox).toHaveBeenCalledTimes(1);
+    expect(updateBox.mock.calls[0][0]).toMatchObject({
+      xtl: 20,
+      ytl: 30,
+      xbr: 150,
+      ybr: 160,
+    });
+    expect(drawBtn.getAttribute('aria-pressed')).toBe('true');
+    const drawnRect = shadow.querySelectorAll('svg rect')[1] as SVGRectElement;
+    expect(drawnRect.getAttribute('width')).toBe('130');
+    expect(drawnRect.getAttribute('height')).toBe('130');
   });
 });

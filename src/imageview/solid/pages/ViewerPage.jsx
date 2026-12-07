@@ -1067,7 +1067,6 @@ export default function ViewerPage(props) {
     setDrawMode(next)
     if (next) {
       setShowBoxes(true)
-      setSelectedBoxIndex(null)
       setCopyDialogOpen(false)
       cancelActiveResize()
     } else {
@@ -1228,7 +1227,7 @@ export default function ViewerPage(props) {
   }
 
   function startBoxResize(event, handleId) {
-    if (event.button !== 0 || !showBoxes() || !canResizeBox() || drawMode() || editBusy()) return
+    if (event.button !== 0 || !showBoxes() || !canResizeBox() || drawDraft() || spacePanning() || editBusy()) return
     const img = displayedImage()
     const ann = currentAnnotation()
     const box = selectedBox()
@@ -1444,6 +1443,15 @@ export default function ViewerPage(props) {
           ybr,
         })
         appendBoxesToAnnotations([{ key: targetKey, box: result.box }])
+        const currentImg = displayedImage()
+        const currentKey = resolveAnnotationKey(currentImg, viewerAnnotations()) ?? currentImg?.key
+        if (currentKey === targetKey && !drawDraft()) {
+          const boxes = findAnnotationForImage(currentImg, viewerAnnotations())?.boxes ?? []
+          const newIndex = boxes.lastIndexOf(result.box)
+          if (newIndex >= 0) {
+            setSelectedBoxIndex(newIndex)
+          }
+        }
         pushHistory({
           kind: 'create',
           label: `vẽ "${labelOpt.name}" (Frame ${target.frameId ?? targetIndex + 1})`,
@@ -2489,7 +2497,7 @@ export default function ViewerPage(props) {
                           />
                         )}
                       </Show>
-                      <Show when={showBoxes() && canEditAnnotations() && !drawMode() && selectedBox()}>
+                      <Show when={showBoxes() && canEditAnnotations() && !drawDraft() && !spacePanning() && selectedBox()}>
                         {(box) => {
                           const activeBounds = () => {
                             const draft = resizeDraft()
