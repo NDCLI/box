@@ -913,21 +913,46 @@ export default function ViewerPage(props) {
     return foundKey ? currentAnnotations.images[foundKey] : null
   })
 
-  const getAnnotationViewBox = (img) => {
+  const annotationMetrics = createMemo(() => {
+    const { scale, panX, panY } = viewerTx()
+    const img = displayedImage()
     const ann = currentAnnotation()
-    if (ann && ann.width && ann.height) {
-      return `0 0 ${ann.width} ${ann.height}`
-    }
-    return img && img.width && img.height ? `0 0 ${img.width} ${img.height}` : undefined
+    const viewW = ann && ann.width ? ann.width : (img?.width || 0)
+    const viewH = ann && ann.height ? ann.height : (img?.height || 0)
+    const containerW = img?.width || viewW
+    const containerH = img?.height || viewH
+    const scaleX = viewW > 0 && containerW > 0 ? scale * (containerW / viewW) : scale
+    const scaleY = viewH > 0 && containerH > 0 ? scale * (containerH / viewH) : scale
+    return { scale, panX, panY, scaleX, scaleY }
+  })
+
+  const annotationTransform = () => {
+    const { panX, panY, scaleX, scaleY } = annotationMetrics()
+    return `translate(${panX}, ${panY}) scale(${scaleX}, ${scaleY})`
   }
 
-  const getBoxes = () => {
-    const ann = currentAnnotation()
-    return {
-      boxes: ann?.boxes || [],
-      labels: viewerAnnotations().labels,
-    }
-  }
+  const AnnotationLabel = (labelProps) => (
+    <text
+      x={annotationMetrics().panX + labelProps.x * annotationMetrics().scaleX}
+      y={annotationMetrics().panY + labelProps.y * annotationMetrics().scaleY - 3}
+      fill="#ffffff"
+      style={{
+        'font-size': '12px',
+        'font-weight': 'bold',
+        'paint-order': 'stroke',
+        stroke: labelProps.color,
+        'stroke-width': '3px',
+        'dominant-baseline': 'text-after-edge',
+        'pointer-events': 'none',
+      }}
+    >
+      {labelProps.text}
+    </text>
+  )
+
+  const currentBoxes = () => currentAnnotation()?.boxes || []
+
+  const getLabelColor = (label) => viewerAnnotations().labels[label] || '#ff0000'
 
   const getAnnotationIdText = () => {
     const ann = currentAnnotation()
@@ -977,7 +1002,7 @@ export default function ViewerPage(props) {
 
   const selectedBox = createMemo(() => {
     const idx = selectedBoxIndex()
-    const boxes = getBoxes().boxes
+    const boxes = currentBoxes()
     return idx != null && idx >= 0 && idx < boxes.length ? boxes[idx] : null
   })
 
@@ -2045,115 +2070,82 @@ export default function ViewerPage(props) {
                       filter: imageFilterStyle(),
                     }}
                   />
-                  <Show when={showBoxes()}>
-                    <svg
-                      class="viewer-annotations"
-                      viewBox={getAnnotationViewBox(displayedImage())}
-                      style={{
-                        position: 'absolute',
-                        'z-index': 3,
-                        top: 0,
-                        left: 0,
-                        width: '100%',
-                        height: '100%',
-                        'pointer-events': 'none',
-                      }}
-                    >
-                      {(() => {
-                        const data = getBoxes()
-                        return (
-                          <For each={data.boxes}>
-                            {(box, index) => {
-                              const labelColor = data.labels[box.label] || '#ff0000'
-                              const isSelected = () => selectedBoxIndex() === index()
-                              return (
-                                <g>
-                                  <rect
-                                    x={box.xtl}
-                                    y={box.ytl}
-                                    width={box.xbr - box.xtl}
-                                    height={box.ybr - box.ytl}
-                                    fill={isSelected() ? 'rgba(59, 130, 246, 0.18)' : 'transparent'}
-                                    stroke={labelColor}
-                                    stroke-width={(isSelected() ? 3.5 : 2) / viewerTx().scale}
-                                    style={{
-                                      'pointer-events': (canEditAnnotations() && !drawMode()) ? 'auto' : 'none',
-                                      cursor: (canEditAnnotations() && !drawMode()) ? 'pointer' : 'default',
-                                    }}
-                                    onMouseDown={(e) => {
-                                      if (canEditAnnotations() && !drawMode()) e.stopPropagation()
-                                    }}
-                                    onClick={(e) => {
-                                      if (!canEditAnnotations() || drawMode()) return
-                                      e.stopPropagation()
-                                      setSelectedBoxIndex(isSelected() ? null : index())
-                                      setCopyNotice(null)
-                                    }}
-                                  />
-                                  <Show when={isSelected()}>
-                                    <rect
-                                      x={box.xtl}
-                                      y={box.ytl}
-                                      width={box.xbr - box.xtl}
-                                      height={box.ybr - box.ytl}
-                                      fill="none"
-                                      stroke="#ffffff"
-                                      stroke-width={2 / viewerTx().scale}
-                                      stroke-dasharray={`${6 / viewerTx().scale} ${4 / viewerTx().scale}`}
-                                      style={{ 'pointer-events': 'none' }}
-                                    />
-                                  </Show>
-                                  <text
-                                    x={box.xtl}
-                                    y={box.ytl - 2 / viewerTx().scale}
-                                    fill="#ffffff"
-                                    style={{
-                                      'font-size': `${12 / viewerTx().scale}px`,
-                                      'font-weight': 'bold',
-                                      'paint-order': 'stroke',
-                                      stroke: labelColor,
-                                      'stroke-width': `${3 / viewerTx().scale}px`,
-                                      'dominant-baseline': 'text-after-edge',
-                                      'pointer-events': 'none',
-                                    }}
-                                  >
-                                    {box.label}
-                                  </text>
-                                </g>
-                              )
-                            }}
-                          </For>
-                        )
-                      })()}
+                </div>
+                <Show when={showBoxes()}>
+                  <svg
+                    class="viewer-annotations"
+                    style={{
+                      position: 'absolute',
+                      inset: 0,
+                      width: '100%',
+                      height: '100%',
+                      'z-index': 3,
+                      'pointer-events': 'none',
+                      filter: 'drop-shadow(0 0 1px rgba(0, 0, 0, 0.85))',
+                    }}
+                  >
+                    <g transform={annotationTransform()}>
+                      <For each={currentBoxes()}>
+                        {(box, index) => {
+                          const labelColor = () => getLabelColor(box.label)
+                          const isSelected = () => selectedBoxIndex() === index()
+                          return (
+                            <>
+                              <rect
+                                x={box.xtl}
+                                y={box.ytl}
+                                width={box.xbr - box.xtl}
+                                height={box.ybr - box.ytl}
+                                fill={isSelected() ? 'rgba(59, 130, 246, 0.18)' : 'transparent'}
+                                stroke={labelColor()}
+                                stroke-width={isSelected() ? 3 : 2}
+                                vector-effect="non-scaling-stroke"
+                                style={{
+                                  'pointer-events': (canEditAnnotations() && !drawMode()) ? 'auto' : 'none',
+                                  cursor: (canEditAnnotations() && !drawMode()) ? 'pointer' : 'default',
+                                }}
+                                onMouseDown={(e) => {
+                                  if (canEditAnnotations() && !drawMode()) e.stopPropagation()
+                                }}
+                                onClick={(e) => {
+                                  if (!canEditAnnotations() || drawMode()) return
+                                  e.stopPropagation()
+                                  setSelectedBoxIndex(isSelected() ? null : index())
+                                  setCopyNotice(null)
+                                }}
+                              />
+                              <Show when={isSelected()}>
+                                <rect
+                                  x={box.xtl}
+                                  y={box.ytl}
+                                  width={box.xbr - box.xtl}
+                                  height={box.ybr - box.ytl}
+                                  fill="none"
+                                  stroke="#ffffff"
+                                  stroke-width={2}
+                                  vector-effect="non-scaling-stroke"
+                                  stroke-dasharray="6 4"
+                                  style={{ 'pointer-events': 'none' }}
+                                />
+                              </Show>
+                            </>
+                          )
+                        }}
+                      </For>
                       <For each={currentPendingBoxes()}>
                         {(pending) => (
-                          <g style={{ 'pointer-events': 'none' }}>
-                            <rect
-                              x={pending.xtl}
-                              y={pending.ytl}
-                              width={pending.xbr - pending.xtl}
-                              height={pending.ybr - pending.ytl}
-                              fill="rgba(59, 130, 246, 0.16)"
-                              stroke={pending.color}
-                              stroke-width={2 / viewerTx().scale}
-                              stroke-dasharray={`${5 / viewerTx().scale} ${3 / viewerTx().scale}`}
-                            />
-                            <text
-                              x={pending.xtl}
-                              y={pending.ytl - 2 / viewerTx().scale}
-                              fill="#ffffff"
-                              style={{
-                                'font-size': `${11 / viewerTx().scale}px`,
-                                'font-weight': 'bold',
-                                'paint-order': 'stroke',
-                                stroke: pending.color,
-                                'stroke-width': `${3 / viewerTx().scale}px`,
-                                'dominant-baseline': 'text-after-edge',
-                              }}
-                            >
-                              {pending.label}…
-                            </text>
-                          </g>
+                          <rect
+                            x={pending.xtl}
+                            y={pending.ytl}
+                            width={pending.xbr - pending.xtl}
+                            height={pending.ybr - pending.ytl}
+                            fill="rgba(59, 130, 246, 0.16)"
+                            stroke={pending.color}
+                            stroke-width={2}
+                            vector-effect="non-scaling-stroke"
+                            stroke-dasharray="5 3"
+                            style={{ 'pointer-events': 'none' }}
+                          />
                         )}
                       </For>
                       <Show when={drawMode() && !spacePanning() && cursorImagePos() && !drawDraft()}>
@@ -2164,15 +2156,17 @@ export default function ViewerPage(props) {
                           const maxW = (ann && ann.width) ? ann.width : (img?.width || 0)
                           const maxH = (ann && ann.height) ? ann.height : (img?.height || 0)
                           return (
-                            <g style={{ 'pointer-events': 'none' }}>
+                            <>
                               <line
                                 x1={0}
                                 y1={pos.y}
                                 x2={maxW}
                                 y2={pos.y}
                                 stroke="rgba(255, 255, 255, 0.35)"
-                                stroke-width={1 / viewerTx().scale}
-                                stroke-dasharray={`${4 / viewerTx().scale} ${4 / viewerTx().scale}`}
+                                stroke-width={1}
+                                vector-effect="non-scaling-stroke"
+                                stroke-dasharray="4 4"
+                                style={{ 'pointer-events': 'none' }}
                               />
                               <line
                                 x1={pos.x}
@@ -2180,10 +2174,12 @@ export default function ViewerPage(props) {
                                 x2={pos.x}
                                 y2={maxH}
                                 stroke="rgba(255, 255, 255, 0.35)"
-                                stroke-width={1 / viewerTx().scale}
-                                stroke-dasharray={`${4 / viewerTx().scale} ${4 / viewerTx().scale}`}
+                                stroke-width={1}
+                                vector-effect="non-scaling-stroke"
+                                stroke-dasharray="4 4"
+                                style={{ 'pointer-events': 'none' }}
                               />
-                            </g>
+                            </>
                           )
                         })()}
                       </Show>
@@ -2194,41 +2190,65 @@ export default function ViewerPage(props) {
                           const w = () => Math.abs(draft().currentX - draft().startX)
                           const h = () => Math.abs(draft().currentY - draft().startY)
                           const color = () => activeLabelOption()?.color || '#3b82f6'
-                          const label = () => activeLabelOption()?.name || ''
                           return (
-                            <g style={{ 'pointer-events': 'none' }}>
-                              <rect
-                                x={xtl()}
-                                y={ytl()}
-                                width={w()}
-                                height={h()}
-                                fill="rgba(59, 130, 246, 0.18)"
-                                stroke={color()}
-                                stroke-width={2.5 / viewerTx().scale}
-                                stroke-dasharray={`${6 / viewerTx().scale} ${3 / viewerTx().scale}`}
-                              />
-                              <text
-                                x={xtl()}
-                                y={ytl() - 2 / viewerTx().scale}
-                                fill="#ffffff"
-                                style={{
-                                  'font-size': `${12 / viewerTx().scale}px`,
-                                  'font-weight': 'bold',
-                                  'paint-order': 'stroke',
-                                  stroke: color(),
-                                  'stroke-width': `${3 / viewerTx().scale}px`,
-                                  'dominant-baseline': 'text-after-edge',
-                                }}
-                              >
-                                {label()} · {Math.round(w())}×{Math.round(h())}
-                              </text>
-                            </g>
+                            <rect
+                              x={xtl()}
+                              y={ytl()}
+                              width={w()}
+                              height={h()}
+                              fill="rgba(59, 130, 246, 0.18)"
+                              stroke={color()}
+                              stroke-width={2}
+                              vector-effect="non-scaling-stroke"
+                              stroke-dasharray="6 3"
+                              style={{ 'pointer-events': 'none' }}
+                            />
                           )
                         }}
                       </Show>
-                    </svg>
-                  </Show>
-                </div>
+                    </g>
+                    <g style={{ 'pointer-events': 'none' }}>
+                      <For each={currentBoxes()}>
+                        {(box) => (
+                          <AnnotationLabel
+                            x={box.xtl}
+                            y={box.ytl}
+                            color={getLabelColor(box.label)}
+                            text={box.label}
+                          />
+                        )}
+                      </For>
+                      <For each={currentPendingBoxes()}>
+                        {(pending) => (
+                          <AnnotationLabel
+                            x={pending.xtl}
+                            y={pending.ytl}
+                            color={pending.color}
+                            text={`${pending.label}…`}
+                          />
+                        )}
+                      </For>
+                      <Show when={drawDraft()}>
+                        {(draft) => {
+                          const xtl = () => Math.min(draft().startX, draft().currentX)
+                          const ytl = () => Math.min(draft().startY, draft().currentY)
+                          const w = () => Math.abs(draft().currentX - draft().startX)
+                          const h = () => Math.abs(draft().currentY - draft().startY)
+                          const color = () => activeLabelOption()?.color || '#3b82f6'
+                          const label = () => activeLabelOption()?.name || ''
+                          return (
+                            <AnnotationLabel
+                              x={xtl()}
+                              y={ytl()}
+                              color={color()}
+                              text={`${label()} · ${Math.round(w())}×${Math.round(h())}`}
+                            />
+                          )
+                        }}
+                      </Show>
+                    </g>
+                  </svg>
+                </Show>
                 <Show when={imageLoadState() === 'loading'}>
                   <div class="viewer-loading" role="status" aria-live="polite">
                     <span class="loading-spinner loading-spinner-small" aria-hidden="true" />

@@ -544,4 +544,158 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
     expect(sliders[2].value).toBe('100');
     expect(sliders[3].value).toBe('150');
   });
+
+  it('renders crisp non-scaling-stroke borders and 12px screen-space labels outside .viewer-image-container at high zoom', async () => {
+    const { source } = createMockSource();
+    handle = mountViewer(host, source);
+    await flush();
+
+    const shadow = host.shadowRoot!;
+    const stage = mockStageBounds(shadow);
+    const container = shadow.querySelector('.viewer-image-container') as HTMLDivElement;
+
+    (shadow.querySelector('.box-toggle-btn') as HTMLButtonElement).click();
+    await flush();
+
+    // Zoom in 25 steps (1.1^25 ≈ 10.835 -> 1083% zoom) around (100, 100)
+    for (let i = 0; i < 25; i++) {
+      stage.dispatchEvent(new WheelEvent('wheel', {
+        deltaY: -100, clientX: 100, clientY: 100, bubbles: true, cancelable: true, composed: true,
+      }));
+    }
+    await flush();
+
+    expect((shadow.querySelector('.viewer-zoom-value') as HTMLButtonElement).textContent).toBe('1083%');
+
+    const containerMatch = container.style.transform.match(
+      /translate\(([-0-9.]+)px,\s*([-0-9.]+)px\)\s*scale\(([-0-9.]+)\)/,
+    );
+    expect(containerMatch).not.toBeNull();
+    const panX = Number(containerMatch![1]);
+    const panY = Number(containerMatch![2]);
+    const scale = Number(containerMatch![3]);
+    expect(scale).toBeGreaterThan(10);
+
+    const svg = shadow.querySelector('svg.viewer-annotations') as SVGSVGElement;
+    expect(svg).not.toBeNull();
+    expect(svg.parentElement).toBe(stage);
+    expect(container.contains(svg)).toBe(false);
+    expect(svg.getAttribute('viewBox')).toBeNull();
+    expect(svg.style.transform).toBe('');
+    expect(svg.style.position).toBe('absolute');
+    expect(svg.style.zIndex).toBe('3');
+    expect(svg.style.pointerEvents).toBe('none');
+    expect(svg.style.filter).toContain('drop-shadow');
+
+    const groups = Array.from(svg.children).filter((el) => el.tagName.toLowerCase() === 'g');
+    expect(groups.length).toBe(2);
+    const geomGroup = groups[0] as SVGGElement;
+    const labelGroup = groups[1] as SVGGElement;
+    expect(labelGroup.getAttribute('transform')).toBeNull();
+
+    const gMatch = (geomGroup.getAttribute('transform') || '').match(
+      /translate\(([-0-9.]+),\s*([-0-9.]+)\)\s*scale\(([-0-9.]+),\s*([-0-9.]+)\)/,
+    );
+    expect(gMatch).not.toBeNull();
+    expect(Number(gMatch![1])).toBeCloseTo(panX, 5);
+    expect(Number(gMatch![2])).toBeCloseTo(panY, 5);
+    expect(Number(gMatch![3])).toBeCloseTo(scale, 5);
+    expect(Number(gMatch![4])).toBeCloseTo(scale, 5);
+
+    const boxRect = geomGroup.querySelector('rect') as SVGRectElement;
+    expect(boxRect.getAttribute('x')).toBe('10');
+    expect(boxRect.getAttribute('y')).toBe('10');
+    expect(boxRect.getAttribute('width')).toBe('40');
+    expect(boxRect.getAttribute('height')).toBe('40');
+    expect(boxRect.getAttribute('vector-effect')).toBe('non-scaling-stroke');
+    expect(boxRect.getAttribute('stroke-width')).toBe('2');
+
+    const boxLabel = labelGroup.querySelector('text') as SVGTextElement;
+    expect(boxLabel.textContent).toBe('car');
+    expect(boxLabel.style.fontSize).toBe('12px');
+    expect(boxLabel.style.strokeWidth).toBe('3px');
+    expect(Number(boxLabel.getAttribute('x'))).toBeCloseTo(panX + 10 * scale, 5);
+    expect(Number(boxLabel.getAttribute('y'))).toBeCloseTo(panY + 10 * scale - 3, 5);
+
+    // Selecting the box updates stroke-width to 3 and keeps dashed overlay crisp in screen pixels
+    boxRect.dispatchEvent(new MouseEvent('click', { bubbles: true, composed: true }));
+    await flush();
+
+    const rectsAfterSelect = geomGroup.querySelectorAll('rect');
+    expect(rectsAfterSelect.length).toBe(2);
+    expect(rectsAfterSelect[0].getAttribute('stroke-width')).toBe('3');
+    expect(rectsAfterSelect[0].getAttribute('vector-effect')).toBe('non-scaling-stroke');
+    expect(rectsAfterSelect[1].getAttribute('vector-effect')).toBe('non-scaling-stroke');
+    expect(rectsAfterSelect[1].getAttribute('stroke-width')).toBe('2');
+    expect(rectsAfterSelect[1].getAttribute('stroke-dasharray')).toBe('6 4');
+
+    // Crosshair lines and drawDraft also stay in geomGroup with non-scaling-stroke
+    (shadow.querySelector('.box-draw-btn') as HTMLButtonElement).click();
+    await flush();
+    stage.dispatchEvent(new MouseEvent('mousemove', { clientX: 110, clientY: 120, bubbles: true, composed: true }));
+    await flush();
+
+    const crosshairs = geomGroup.querySelectorAll('line');
+    expect(crosshairs.length).toBe(2);
+    expect(crosshairs[0].getAttribute('vector-effect')).toBe('non-scaling-stroke');
+    expect(crosshairs[0].getAttribute('stroke-width')).toBe('1');
+    expect(crosshairs[1].getAttribute('vector-effect')).toBe('non-scaling-stroke');
+    expect(crosshairs[1].getAttribute('stroke-width')).toBe('1');
+
+    stage.dispatchEvent(new MouseEvent('mousedown', { button: 0, clientX: 110, clientY: 120, bubbles: true, composed: true }));
+    stage.dispatchEvent(new MouseEvent('mouseup', { button: 0, clientX: 110, clientY: 120, bubbles: true, composed: true }));
+    window.dispatchEvent(new MouseEvent('mousemove', { clientX: 164, clientY: 174, bubbles: true, composed: true }));
+    await flush();
+
+    const draftRect = geomGroup.querySelectorAll('rect')[1] as SVGRectElement;
+    expect(draftRect.getAttribute('vector-effect')).toBe('non-scaling-stroke');
+    expect(draftRect.getAttribute('stroke-width')).toBe('2');
+    expect(draftRect.getAttribute('stroke-dasharray')).toBe('6 3');
+    const draftLabel = labelGroup.querySelectorAll('text')[1] as SVGTextElement;
+    expect(draftLabel.style.fontSize).toBe('12px');
+    expect(draftLabel.style.strokeWidth).toBe('3px');
+  });
+
+  it('scales annotation <g> by containerW/viewW and containerH/viewH when preview size differs from annotation size', async () => {
+    const { source } = createMockSource();
+    source.images[0].width = 100;
+    source.images[0].height = 100;
+    handle = mountViewer(host, source);
+    await flush();
+
+    const shadow = host.shadowRoot!;
+    const stage = mockStageBounds(shadow);
+    (shadow.querySelector('.box-toggle-btn') as HTMLButtonElement).click();
+    await flush();
+
+    for (let i = 0; i < 25; i++) {
+      stage.dispatchEvent(new WheelEvent('wheel', {
+        deltaY: -100, clientX: 100, clientY: 100, bubbles: true, cancelable: true, composed: true,
+      }));
+    }
+    await flush();
+
+    const container = shadow.querySelector('.viewer-image-container') as HTMLDivElement;
+    const containerMatch = container.style.transform.match(
+      /translate\(([-0-9.]+)px,\s*([-0-9.]+)px\)\s*scale\(([-0-9.]+)\)/,
+    );
+    const panX = Number(containerMatch![1]);
+    const panY = Number(containerMatch![2]);
+    const scale = Number(containerMatch![3]);
+
+    const svg = shadow.querySelector('svg.viewer-annotations') as SVGSVGElement;
+    const geomGroup = Array.from(svg.children).find((el) => el.tagName.toLowerCase() === 'g') as SVGGElement;
+    const gMatch = (geomGroup.getAttribute('transform') || '').match(
+      /translate\(([-0-9.]+),\s*([-0-9.]+)\)\s*scale\(([-0-9.]+),\s*([-0-9.]+)\)/,
+    );
+    expect(gMatch).not.toBeNull();
+    expect(Number(gMatch![1])).toBeCloseTo(panX, 5);
+    expect(Number(gMatch![2])).toBeCloseTo(panY, 5);
+    expect(Number(gMatch![3])).toBeCloseTo(scale * 0.5, 5);
+    expect(Number(gMatch![4])).toBeCloseTo(scale * 0.5, 5);
+
+    const label = svg.querySelector('text') as SVGTextElement;
+    expect(Number(label.getAttribute('x'))).toBeCloseTo(panX + 10 * (scale * 0.5), 5);
+    expect(Number(label.getAttribute('y'))).toBeCloseTo(panY + 10 * (scale * 0.5) - 3, 5);
+  });
 });
