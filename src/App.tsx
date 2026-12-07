@@ -22,7 +22,7 @@ const ImageViewProject = lazy(() => import('./components/ImageViewProject'));
 
 // Utils
 import { removeDuplicatesFromXML, generateCSVReport } from './utils/parser';
-import { deleteCvatJobShapes, loadCvatJobDataset, loadCvatTaskDataset } from './utils/cvatApi';
+import { deleteCvatJobShapes, loadCvatJobDataset, loadCvatTaskDataset, rebuildCvatDatasetFromPayload } from './utils/cvatApi';
 import type { CVATBox, DuplicateGroup } from './types';
 import { useLocale } from './i18n/LocaleProvider';
 import { AnprProject } from './components/AnprProject';
@@ -73,6 +73,7 @@ export default function App() {
   const [isRefreshingJob, setIsRefreshingJob] = useState(false);
   const [pendingDelete, setPendingDelete] = useState<PendingDeletePayload | null>(null);
   const [isDeletingShapes, setIsDeletingShapes] = useState(false);
+  const [sourceRevision, setSourceRevision] = useState(0);
   const refreshRequest = useRef(0);
   const restorePreviewFrameRef = useRef<string | null>(null);
 
@@ -106,11 +107,18 @@ export default function App() {
   // ── File processing hook ──
   const fp = useFileProcessor({
     onDatasetParsed: (parsed) => {
+      setSourceRevision((rev) => rev + 1);
       detection.setSelectedLabels(parsed.labels);
       if (!restorePreviewFrameRef.current) detection.setSelectedGroupId(null);
       detection.setCurrentPage(1);
     },
   });
+  const datasetRef = useRef(fp.dataset);
+  datasetRef.current = fp.dataset;
+  const fileRef = useRef(fp.file);
+  fileRef.current = fp.file;
+  const syncDatasetRef = useRef(fp.syncDataset);
+  syncDatasetRef.current = fp.syncDataset;
 
   // ── Duplicate detection hook ──
   const jobImageCache = useJobImageCache(fp.dataset, cvatFrameSource);
@@ -353,12 +361,22 @@ export default function App() {
   void handleDownloadCSVReport;
 
   const createSharedViewerSource = useCallback(async () => {
-    if (cvatFrameSource && fp.dataset?.source === 'cvat') {
-      return createCvatSource(cvatFrameSource.connection, cvatFrameSource.taskId, cvatFrameSource.jobId, fp.dataset.viewerPayload);
+    const activeDataset = datasetRef.current;
+    const activeFile = fileRef.current;
+    if (cvatFrameSource && activeDataset?.source === 'cvat') {
+      return createCvatSource(
+        cvatFrameSource.connection,
+        cvatFrameSource.taskId,
+        cvatFrameSource.jobId,
+        activeDataset.viewerPayload,
+        (updatedPayload) => {
+          syncDatasetRef.current((prev) => (prev ? rebuildCvatDatasetFromPayload(prev, updatedPayload) : prev));
+        },
+      );
     }
-    if (fp.file?.name.toLowerCase().endsWith('.zip')) return createZipSource(fp.file, fp.dataset || undefined);
+    if (activeFile?.name.toLowerCase().endsWith('.zip')) return createZipSource(activeFile, activeDataset || undefined);
     throw new Error(locale === 'vi' ? 'File XML chỉ có annotation, không chứa ảnh. Hãy chọn nguồn CVAT hoặc ZIP có ảnh tại Trang chính.' : 'XML contains annotations only. Choose CVAT or a ZIP with images on Home.');
-  }, [cvatFrameSource, fp.dataset, fp.file, locale]);
+  }, [cvatFrameSource, sourceRevision, locale]);
 
   // Preview modal prev/next navigation across filtered duplicate groups
   const selectedGroupIndex = detection.selectedGroup

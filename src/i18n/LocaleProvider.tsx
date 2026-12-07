@@ -168,8 +168,59 @@ const english: Record<string, string> = {
   'Thiếu URL CVAT hoặc token.': 'CVAT URL or token is missing.',
   'Phương thức CVAT không được phép.': 'The CVAT method is not allowed.',
   'Chỉ cho phép PATCH xóa Shape trong Job.': 'Only PATCH deletion of Job Shapes is allowed.',
+  'Chỉ cho phép PATCH tạo hoặc xóa Shape trong Job hoặc Task.': 'Only PATCH creation or deletion of Job or Task Shapes is allowed.',
   'Endpoint xóa Shape chỉ nhận PATCH.': 'The Shape deletion endpoint accepts only PATCH.',
+  'Endpoint tạo/xóa Shape chỉ nhận PATCH.': 'The Shape create/delete endpoint accepts only PATCH.',
   'Dữ liệu backup không hợp lệ.': 'Invalid backup data.',
+  'Vẽ box': 'Draw Box',
+  'Đang vẽ': 'Drawing',
+  'Thoát chế độ vẽ box (Esc)': 'Exit draw mode (Esc)',
+  'Vẽ box mới (B)': 'Draw new box (B)',
+  'Hoàn tác và làm lại': 'Undo and redo',
+  'Hoàn tác (Ctrl+Z)': 'Undo (Ctrl+Z)',
+  'Hoàn tác': 'Undo',
+  'Làm lại (Ctrl+Y)': 'Redo (Ctrl+Y)',
+  'Làm lại': 'Redo',
+  'Công cụ chỉnh sửa box': 'Box editing tools',
+  'Chế độ chuột': 'Pointer mode',
+  'Chọn': 'Select',
+  'Chế độ chọn box & kéo ảnh (Esc)': 'Select boxes & pan image (Esc)',
+  'Chế độ vẽ box mới (B)': 'Draw new box mode (B)',
+  'Nhãn sẽ dùng khi vẽ box mới': 'Label used when drawing a new box',
+  'Nhãn vẽ:': 'Draw label:',
+  'Chọn nhãn vẽ box': 'Choose draw box label',
+  'Copy liên tiếp': 'Copy consecutive',
+  'Ghi nhớ box': 'Remember box',
+  'Xóa box': 'Delete box',
+  'Click chọn 1 box trên ảnh để xóa (Delete)': 'Click a box on the image to delete it (Delete)',
+  'Xóa box đang chọn trên CVAT (Delete)': 'Delete selected box in CVAT (Delete)',
+  'Đang xử lý…': 'Processing…',
+  'Đang đồng bộ CVAT…': 'Syncing CVAT…',
+  'Click box để chọn · B vẽ · Del xóa · Ctrl+Z hoàn tác': 'Click box to select · B draw · Del delete · Ctrl+Z undo',
+  'Kéo chuột để vẽ · Giữ Space kéo ảnh · Esc thoát': 'Drag to draw · Hold Space to pan · Esc exit',
+  'Click chọn 1 box trên ảnh trước khi copy': 'Click a box on the image before copying',
+  'Đang ở frame cuối cùng trong danh sách': 'Already at the last frame in the list',
+  'Copy box đang chọn sang nhiều frame kế tiếp': 'Copy selected box to consecutive next frames',
+  'Click chọn 1 box trên ảnh để ghi nhớ': 'Click a box on the image to remember it',
+  'Ghi nhớ box đang chọn để dán thủ công sang các ảnh bất kỳ': 'Remember selected box to paste manually onto any frame',
+  'Bỏ ghi nhớ box': 'Clear remembered box',
+  'Ẩn các box annotation': 'Hide annotation boxes',
+  'Hiện các box annotation': 'Show annotation boxes',
+  'Ảnh trước': 'Previous image',
+  'Ảnh trước (←)': 'Previous image (←)',
+  'Ảnh tiếp theo': 'Next image',
+  'Ảnh tiếp theo (→)': 'Next image (→)',
+  'Thu nhỏ': 'Zoom out',
+  'Phóng to': 'Zoom in',
+  'Đưa ảnh về vừa khung': 'Fit image to view',
+  'Vừa khung (double click trên ảnh)': 'Fit to view (double click on image)',
+  'Đóng thông báo': 'Close notice',
+  'Số frame kế tiếp:': 'Next frames:',
+  'Bỏ qua frame đã có box giống hệt': 'Skip frames that already have an identical box',
+  'Hủy': 'Cancel',
+  'Box này chưa có ID server từ CVAT, hãy tải lại trước khi xóa.': 'This box does not have a CVAT server ID yet; reload before deleting.',
+  'Frame hiện tại không có Frame ID CVAT hợp lệ.': 'The current frame does not have a valid CVAT Frame ID.',
+  'Tọa độ box vừa vẽ không hợp lệ.': 'Drawn box coordinates are invalid.',
 };
 
 const vietnamese: Record<string, string> = {
@@ -182,8 +233,46 @@ const vietnamese: Record<string, string> = {
   'Built using React 19 + TypeScript + zip.js + Tailwind CSS': 'Xây dựng bằng React 19 + TypeScript + zip.js + Tailwind CSS',
 };
 
+function translateHistoryActionLabel(label: string): string {
+  return label
+    .replace(/^vẽ "/, 'draw "')
+    .replace(/^xóa "/, 'delete "')
+    .replace(/^dán "/, 'paste "')
+    .replace(/^copy "/, 'copy "')
+    .replace(/\((\d+) frame\)$/, '($1 frames)');
+}
+
 function translateDynamic(source: string): string {
   if (english[source]) return english[source];
+  const historyTooltipMatch = source.match(/^(Hoàn tác|Làm lại): (.+) \((Ctrl\+[ZY])\)$/);
+  if (historyTooltipMatch) {
+    const verb = historyTooltipMatch[1] === 'Hoàn tác' ? 'Undo' : 'Redo';
+    return `${verb}: ${translateHistoryActionLabel(historyTooltipMatch[2])} (${historyTooltipMatch[3]})`;
+  }
+  const historyNoticeMatch = source.match(/^Đã (hoàn tác|làm lại): (.+)\.$/);
+  if (historyNoticeMatch) {
+    const verb = historyNoticeMatch[1] === 'hoàn tác' ? 'Undid' : 'Redid';
+    return `${verb}: ${translateHistoryActionLabel(historyNoticeMatch[2])}.`;
+  }
+  const createdBoxMatch = source.match(/^Đã tạo box "(.+)" trên Frame (.+)\.$/);
+  if (createdBoxMatch) return `Created "${createdBoxMatch[1]}" box on Frame ${createdBoxMatch[2]}.`;
+  const deletedBoxMatch = source.match(/^Đã xóa "(.+)" trên Frame (.+)\.$/);
+  if (deletedBoxMatch) return `Deleted "${deletedBoxMatch[1]}" on Frame ${deletedBoxMatch[2]}.`;
+  const pasteTitleMatch = source.match(/^Dán "(.+)" vào ảnh đang xem \(Ctrl\+V\)$/);
+  if (pasteTitleMatch) return `Paste "${pasteTitleMatch[1]}" into current image (Ctrl+V)`;
+  const pasteBtnMatch = source.match(/^Dán "(.+)"$/);
+  if (pasteBtnMatch) return `Paste "${pasteBtnMatch[1]}"`;
+  const rememberedMatch = source.match(/^Đã ghi nhớ "(.+)"\. Chuyển tới ảnh cần dán rồi bấm "Dán box"\.$/);
+  if (rememberedMatch) return `Remembered "${rememberedMatch[1]}". Go to target frame and press Paste.`;
+  const pastedMatch = source.match(/^Đã dán "(.+)" vào Frame (.+)\.$/);
+  if (pastedMatch) return `Pasted "${pastedMatch[1]}" into Frame ${pastedMatch[2]}.`;
+  const copiedSkipMatch = source.match(/^Đã copy "(.+)" sang (\d+) frame \(bỏ qua (\d+) frame đã có\)\.$/);
+  if (copiedSkipMatch) return `Copied "${copiedSkipMatch[1]}" to ${copiedSkipMatch[2]} frames (skipped ${copiedSkipMatch[3]} existing).`;
+  const copiedMatch = source.match(/^Đã copy "(.+)" sang (\d+) frame kế tiếp\.$/);
+  if (copiedMatch) return `Copied "${copiedMatch[1]}" to next ${copiedMatch[2]} frames.`;
+  const labelMissingMatch = source.match(/^Không tìm thấy Label ID cho nhãn "(.+)"\.$/);
+  if (labelMissingMatch) return `Label ID not found for "${labelMissingMatch[1]}".`;
+
   const translated = Object.entries(english)
     .sort(([a], [b]) => b.length - a.length)
     .reduce((value, [vietnamese, valueInEnglish]) => value.replaceAll(vietnamese, valueInEnglish), source);

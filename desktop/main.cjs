@@ -114,6 +114,8 @@ function cvatPath({ resource, taskId, jobId, frameId }) {
   if (resource === 'task') return `/tasks/${id}`;
   if (resource === 'meta') return `/tasks/${id}/data/meta`;
   if (resource === 'annotations') return `/tasks/${id}/annotations`;
+  if (resource === 'taskAnnotationsCreate') return `/tasks/${id}/annotations?action=create`;
+  if (resource === 'taskAnnotationsDelete') return `/tasks/${id}/annotations?action=delete`;
   if (resource === 'frame' && /^\d+$/.test(String(frameId))) {
     return `/tasks/${id}/data?type=frame&number=${encodeURIComponent(frameId)}&quality=compressed`;
   }
@@ -129,11 +131,12 @@ ipcMain.handle('cvat:request', async (_event, request) => {
 
   const resource = request.resource;
   const method = request.method || 'GET';
+  const mutationResources = ['jobAnnotationsDelete', 'jobAnnotationsCreate', 'taskAnnotationsDelete', 'taskAnnotationsCreate'];
   if (!['GET', 'PATCH'].includes(method)) throw new Error('Phương thức CVAT không được phép.');
-  if (method === 'PATCH' && resource !== 'jobAnnotationsDelete' && resource !== 'jobAnnotationsCreate') {
-    throw new Error('Chỉ cho phép PATCH tạo hoặc xóa Shape trong Job.');
+  if (method === 'PATCH' && !mutationResources.includes(resource)) {
+    throw new Error('Chỉ cho phép PATCH tạo hoặc xóa Shape trong Job hoặc Task.');
   }
-  if (method === 'GET' && (resource === 'jobAnnotationsDelete' || resource === 'jobAnnotationsCreate')) {
+  if (method === 'GET' && mutationResources.includes(resource)) {
     throw new Error('Endpoint tạo/xóa Shape chỉ nhận PATCH.');
   }
   if (method === 'GET' && (resource === 'frame' || resource === 'jobFrame')) {
@@ -166,7 +169,9 @@ ipcMain.handle('cvat:request', async (_event, request) => {
 });
 
 ipcMain.handle('cvat:backup:save', async (_event, payload) => {
-  if (!payload || typeof payload !== 'object' || !Number.isInteger(payload.jobId)) {
+  const hasJobId = Number.isInteger(payload?.jobId);
+  const hasTaskId = Number.isInteger(payload?.taskId);
+  if (!payload || typeof payload !== 'object' || (!hasJobId && !hasTaskId)) {
     throw new Error('Dữ liệu backup không hợp lệ.');
   }
   const backupDir = path.join(app.getPath('userData'), 'cvat-backups');
@@ -174,7 +179,8 @@ ipcMain.handle('cvat:backup:save', async (_event, payload) => {
   const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
   let serverSlug = 'server';
   try { serverSlug = new URL(String(payload.serverUrl || '')).hostname.replace(/[^a-z0-9.-]/gi, '_') || serverSlug; } catch { /* keep fallback */ }
-  const backupPath = path.join(backupDir, `job-${payload.jobId}-${serverSlug}-${timestamp}.json`);
+  const scopePrefix = hasJobId ? `job-${payload.jobId}` : `task-${payload.taskId}`;
+  const backupPath = path.join(backupDir, `${scopePrefix}-${serverSlug}-${timestamp}.json`);
   await fs.writeFile(backupPath, JSON.stringify(payload, null, 2), 'utf8');
   return { path: backupPath };
 });

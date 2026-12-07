@@ -55,4 +55,13 @@ describe('LocaleProvider', () => {
     });
     expect(container.textContent).toContain('60% overlap');
   });
+
+  it('translates ImageView draw, delete, and undo/redo labels and notices', () => {
+    expect(translate('Vẽ box', 'en')).toBe('Draw Box');
+    expect(translate('Xóa box', 'en')).toBe('Delete box');
+    expect(translate('Đã tạo box "car" trên Frame 5.', 'en')).toBe('Created "car" box on Frame 5.');
+    expect(translate('Đã xóa "car" trên Frame 5.', 'en')).toBe('Deleted "car" on Frame 5.');
+    expect(translate('Đã hoàn tác: vẽ "car" (Frame 5).', 'en')).toBe('Undid: draw "car" (Frame 5).');
+    expect(translate('Làm lại: xóa "car" (Frame 5) (Ctrl+Y)', 'en')).toBe('Redo: delete "car" (Frame 5) (Ctrl+Y)');
+  });
 });

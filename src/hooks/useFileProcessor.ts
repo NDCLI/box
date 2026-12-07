@@ -38,6 +38,7 @@ export interface UseFileProcessorReturn {
   handleDrop: (e: React.DragEvent) => Promise<void>;
   handleXmlPathChange: (path: string) => Promise<void>;
   loadDataset: (dataset: CVATDataset) => void;
+  syncDataset: React.Dispatch<React.SetStateAction<CVATDataset | null>>;
   resetState: () => void;
 }
 
@@ -264,6 +265,7 @@ export function useFileProcessor(
     handleDrop,
     handleXmlPathChange,
     loadDataset,
+    syncDataset: setDataset,
     resetState,
   };
 }

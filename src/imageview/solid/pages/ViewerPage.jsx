@@ -20,6 +20,8 @@ const PREFETCH_OFFSETS = [
   ...Array.from({ length: PREFETCH_FORWARD_COUNT }, (_, index) => index + 1),
   ...Array.from({ length: PREFETCH_BACKWARD_COUNT }, (_, index) => -(index + 1)),
 ]
+const LAST_DRAW_LABEL_STORAGE_KEY = 'imageview-last-draw-label'
+const MAX_HISTORY_SIZE = 50
 export default function ViewerPage(props) {
   const [viewerImages, setViewerImages] = createSignal(props.source.images)
   const [viewerIndex, setViewerIndex] = createSignal(props.initialRouteState.index)
@@ -31,9 +33,17 @@ export default function ViewerPage(props) {
   const [copyDialogOpen, setCopyDialogOpen] = createSignal(false)
   const [copyFrameCount, setCopyFrameCount] = createSignal(5)
   const [skipDuplicateCopy, setSkipDuplicateCopy] = createSignal(true)
-  const [copyBusy, setCopyBusy] = createSignal(false)
+  const [mutationCount, setMutationCount] = createSignal(0)
   const [copyNotice, setCopyNotice] = createSignal(null)
   const [copiedBox, setCopiedBox] = createSignal(null)
+  const [drawMode, setDrawMode] = createSignal(false)
+  const [selectedDrawLabel, setSelectedDrawLabel] = createSignal('')
+  const [drawDraft, setDrawDraft] = createSignal(null)
+  const [cursorImagePos, setCursorImagePos] = createSignal(null)
+  const [spacePanning, setSpacePanning] = createSignal(false)
+  const [pendingBoxesByKey, setPendingBoxesByKey] = createSignal({})
+  const [undoStack, setUndoStack] = createSignal([])
+  const [redoStack, setRedoStack] = createSignal([])
   const [extractedUrls, setExtractedUrls] = createSignal({})
   const [displayedViewerIndex, setDisplayedViewerIndex] = createSignal(
     props.initialRouteState.index,
@@ -161,8 +171,18 @@ export default function ViewerPage(props) {
   let viewerStage = null
   let viewerDrag = null
   let viewerTouch = null
+  let activeDrawCleanup = null
+  let mutationQueue = Promise.resolve()
   let lastFitScale = 1
   let disposed = false
+
+  function cancelActiveDraw() {
+    if (activeDrawCleanup) {
+      activeDrawCleanup()
+      activeDrawCleanup = null
+    }
+    setDrawDraft(null)
+  }
 
   const activeImage = () => {
     const list = viewerImages()
@@ -181,6 +201,7 @@ export default function ViewerPage(props) {
 
   onCleanup(() => {
     disposed = true
+    cancelActiveDraw()
     for (const request of requests.values()) request.controller.abort()
     requests.clear()
     Object.values(extractedUrls()).forEach(releaseUrl)
@@ -477,11 +498,72 @@ export default function ViewerPage(props) {
 
       if (['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName) || target.isContentEditable) return
 
+      if (event.code === 'Space' && drawMode()) {
+        event.preventDefault()
+        if (!event.repeat) setSpacePanning(true)
+        return
+      }
+
+      if ((event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === 'z') {
+        event.preventDefault()
+        event.stopPropagation()
+        if (event.shiftKey) void handleRedo()
+        else void handleUndo()
+        return
+      }
+
+      if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'y') {
+        event.preventDefault()
+        event.stopPropagation()
+        void handleRedo()
+        return
+      }
+
       if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'v') {
         if (canCopyBox() && copiedBox()) {
           event.preventDefault()
           event.stopPropagation()
           void handlePasteBox()
+          return
+        }
+      }
+
+      if ((event.key === 'Delete' || event.key === 'Backspace') && !event.ctrlKey && !event.metaKey && !event.altKey) {
+        if (showBoxes() && selectedBox() && canDeleteBox()) {
+          event.preventDefault()
+          event.stopPropagation()
+          void handleDeleteSelectedBox()
+          return
+        }
+      }
+
+      if (event.key === 'Escape') {
+        if (copyDialogOpen()) {
+          event.preventDefault()
+          setCopyDialogOpen(false)
+          return
+        }
+        if (drawDraft()) {
+          event.preventDefault()
+          cancelActiveDraw()
+          return
+        }
+        if (drawMode()) {
+          event.preventDefault()
+          toggleDrawMode(false)
+          return
+        }
+        if (selectedBoxIndex() != null) {
+          event.preventDefault()
+          setSelectedBoxIndex(null)
+          return
+        }
+      }
+
+      if (!event.ctrlKey && !event.metaKey && !event.altKey && event.key.toLowerCase() === 'b') {
+        if (canDrawBox()) {
+          event.preventDefault()
+          toggleDrawMode()
           return
         }
       }
@@ -495,38 +577,138 @@ export default function ViewerPage(props) {
       }
     }
 
+    function onKeyUp(event) {
+      if (event.code === 'Space') setSpacePanning(false)
+    }
+
+    function onWindowBlur() {
+      setSpacePanning(false)
+    }
+
     window.addEventListener('keydown', onKeyDown)
-    onCleanup(() => window.removeEventListener('keydown', onKeyDown))
+    window.addEventListener('keyup', onKeyUp)
+    window.addEventListener('blur', onWindowBlur)
+    onCleanup(() => {
+      window.removeEventListener('keydown', onKeyDown)
+      window.removeEventListener('keyup', onKeyUp)
+      window.removeEventListener('blur', onWindowBlur)
+    })
   })
 
+  function toImageCoords(clientX, clientY) {
+    const stage = viewerStage
+    const img = displayedImage()
+    if (!stage || !img) return null
+    const bounds = stage.getBoundingClientRect()
+    const { scale, panX, panY } = viewerTx()
+    const ann = currentAnnotation()
+    const viewW = ann && ann.width ? ann.width : img.width
+    const viewH = ann && ann.height ? ann.height : img.height
+    const containerW = img.width || viewW
+    const containerH = img.height || viewH
+    if (!scale || scale <= 0 || !viewW || !viewH || !containerW || !containerH) return null
+
+    const sx = clientX - bounds.left
+    const sy = clientY - bounds.top
+    const rawX = ((sx - panX) / scale) * (viewW / containerW)
+    const rawY = ((sy - panY) / scale) * (viewH / containerH)
+    return {
+      x: Math.round(clamp(rawX, 0, viewW) * 100) / 100,
+      y: Math.round(clamp(rawY, 0, viewH) * 100) / 100,
+    }
+  }
+
   function handleViewerDoubleClick() {
+    if (drawMode()) return
     resetViewerZoom()
   }
 
   function handleViewerMouseDown(event) {
-    event.preventDefault()
     viewerStage?.focus()
     if (searchInput) searchInput.blur()
+
+    if (drawMode() && canDrawBox() && event.button === 0 && !spacePanning()) {
+      event.preventDefault()
+      const start = toImageCoords(event.clientX, event.clientY)
+      if (!start) return
+      setSelectedBoxIndex(null)
+      setCopyDialogOpen(false)
+      cancelActiveDraw()
+      const clientStartX = event.clientX
+      const clientStartY = event.clientY
+      setDrawDraft({
+        startX: start.x,
+        startY: start.y,
+        currentX: start.x,
+        currentY: start.y,
+        clientStartX,
+        clientStartY,
+      })
+
+      const onWindowMouseMove = (moveEvent) => {
+        const pt = toImageCoords(moveEvent.clientX, moveEvent.clientY)
+        if (!pt) return
+        setCursorImagePos(pt)
+        setDrawDraft((prev) => (prev ? { ...prev, currentX: pt.x, currentY: pt.y } : null))
+      }
+
+      const onWindowMouseUp = (upEvent) => {
+        const pt = toImageCoords(upEvent.clientX, upEvent.clientY)
+        const draft = untrack(drawDraft)
+        cancelActiveDraw()
+        if (!draft) return
+        const finalX = pt ? pt.x : draft.currentX
+        const finalY = pt ? pt.y : draft.currentY
+        const screenDist = Math.hypot(upEvent.clientX - draft.clientStartX, upEvent.clientY - draft.clientStartY)
+        if (screenDist < 4) return
+        commitDrawnBox({
+          ...draft,
+          currentX: finalX,
+          currentY: finalY,
+        })
+      }
+
+      window.addEventListener('mousemove', onWindowMouseMove)
+      window.addEventListener('mouseup', onWindowMouseUp)
+      activeDrawCleanup = () => {
+        window.removeEventListener('mousemove', onWindowMouseMove)
+        window.removeEventListener('mouseup', onWindowMouseUp)
+      }
+      return
+    }
+
+    if (event.button !== 0 && event.button !== 1) return
+    event.preventDefault()
     viewerDrag = { lastX: event.clientX, lastY: event.clientY }
     document.body.style.cursor = 'grabbing'
   }
 
   function handleViewerMouseMove(event) {
-    if (!viewerDrag) return
+    if (viewerDrag) {
+      const dx = event.clientX - viewerDrag.lastX
+      const dy = event.clientY - viewerDrag.lastY
+      viewerDrag = { lastX: event.clientX, lastY: event.clientY }
 
-    const dx = event.clientX - viewerDrag.lastX
-    const dy = event.clientY - viewerDrag.lastY
-    viewerDrag = { lastX: event.clientX, lastY: event.clientY }
+      const { scale, panX, panY } = viewerTx()
+      const newTx = { scale, panX: panX + dx, panY: panY + dy }
+      const constrainedTx = constrainViewerPan(newTx, viewerStage)
+      setViewerTx(constrainedTx)
+      return
+    }
 
-    const { scale, panX, panY } = viewerTx()
-    const newTx = { scale, panX: panX + dx, panY: panY + dy }
-    const constrainedTx = constrainViewerPan(newTx, viewerStage)
-    setViewerTx(constrainedTx)
+    if (drawMode() && !drawDraft()) {
+      setCursorImagePos(toImageCoords(event.clientX, event.clientY))
+    }
   }
 
   function handleViewerMouseUp() {
     viewerDrag = null
     document.body.style.cursor = ''
+  }
+
+  function handleViewerMouseLeave() {
+    setCursorImagePos(null)
+    handleViewerMouseUp()
   }
 
   function getTouchDistance(touches) {
@@ -698,7 +880,42 @@ export default function ViewerPage(props) {
     return ann ? `ID: ${ann.id}` : 'No ID'
   }
 
+  const labelOptions = createMemo(() => props.source.labelOptions ?? [])
   const canCopyBox = () => typeof props.source.copyBoxToFrames === 'function'
+  const canDrawBox = () => typeof props.source.createBox === 'function' && labelOptions().length > 0
+  const canDeleteBox = () => typeof props.source.deleteBoxes === 'function'
+  const canRestoreBoxes = () => typeof props.source.restoreBoxes === 'function'
+  const canEditAnnotations = () => canCopyBox() || canDrawBox() || canDeleteBox()
+  const editBusy = () => mutationCount() > 0
+
+  createEffect(() => {
+    const options = labelOptions()
+    if (options.length === 0) {
+      setSelectedDrawLabel('')
+      return
+    }
+    const current = untrack(selectedDrawLabel)
+    if (current && options.some((opt) => opt.name === current)) return
+    let saved = ''
+    try {
+      saved = localStorage.getItem(LAST_DRAW_LABEL_STORAGE_KEY) || ''
+    } catch { /* Storage is optional. */ }
+    const matched = options.find((opt) => opt.name === saved)
+    setSelectedDrawLabel(matched ? matched.name : options[0].name)
+  })
+
+  function handleSelectDrawLabel(name) {
+    setSelectedDrawLabel(name)
+    try {
+      localStorage.setItem(LAST_DRAW_LABEL_STORAGE_KEY, name)
+    } catch { /* Storage is optional. */ }
+  }
+
+  const activeLabelOption = createMemo(() => {
+    const options = labelOptions()
+    const name = selectedDrawLabel()
+    return options.find((opt) => opt.name === name) ?? options[0] ?? null
+  })
 
   const remainingFramesCount = createMemo(() =>
     Math.max(0, viewerImages().length - 1 - viewerIndex()),
@@ -714,14 +931,47 @@ export default function ViewerPage(props) {
     viewerIndex()
     setSelectedBoxIndex(null)
     setCopyDialogOpen(false)
+    cancelActiveDraw()
+    setCursorImagePos(null)
   })
 
   createEffect(() => {
     if (!showBoxes()) {
       setSelectedBoxIndex(null)
       setCopyDialogOpen(false)
+      setDrawMode(false)
+      cancelActiveDraw()
+      setCursorImagePos(null)
     }
   })
+
+  function toggleDrawMode(force) {
+    if (!canDrawBox()) return
+    const next = typeof force === 'boolean' ? force : !drawMode()
+    setDrawMode(next)
+    if (next) {
+      setShowBoxes(true)
+      setSelectedBoxIndex(null)
+      setCopyDialogOpen(false)
+    } else {
+      cancelActiveDraw()
+      setCursorImagePos(null)
+    }
+  }
+
+  function enqueueMutation(task) {
+    setMutationCount((n) => n + 1)
+    const run = mutationQueue.then(task, task)
+    mutationQueue = run.catch(() => {})
+    return run.finally(() => {
+      setMutationCount((n) => Math.max(0, n - 1))
+    })
+  }
+
+  function pushHistory(action) {
+    setUndoStack((prev) => [...prev.slice(-(MAX_HISTORY_SIZE - 1)), action])
+    setRedoStack([])
+  }
 
   function isSameBox(a, b) {
     return (
@@ -733,16 +983,68 @@ export default function ViewerPage(props) {
     )
   }
 
-  function findAnnotationForImage(img, currentAnns) {
+  function resolveAnnotationKey(img, currentAnns) {
     if (!img || !currentAnns) return null
-    if (currentAnns.images[img.key]) return currentAnns.images[img.key]
-    const foundKey = findAnnotationKey(
+    if (currentAnns.images[img.key]) return img.key
+    return findAnnotationKey(
       img,
       currentAnns.images,
       currentAnns.lookupById,
       currentAnns.lookupByName,
     )
-    return foundKey ? currentAnns.images[foundKey] : null
+  }
+
+  function findAnnotationForImage(img, currentAnns) {
+    const key = resolveAnnotationKey(img, currentAnns)
+    return key ? currentAnns.images[key] : null
+  }
+
+  function appendBoxesToAnnotations(entries) {
+    if (entries.length === 0) return
+    setViewerAnnotations((prev) => {
+      const nextImages = { ...prev.images }
+      for (const { key, box } of entries) {
+        const existing = nextImages[key]
+        if (existing) {
+          nextImages[key] = { ...existing, boxes: [...existing.boxes, box] }
+        }
+      }
+      return { ...prev, images: nextImages }
+    })
+  }
+
+  function removeBoxesFromAnnotations(entries) {
+    if (entries.length === 0) return
+    setViewerAnnotations((prev) => {
+      const nextImages = { ...prev.images }
+      const byKey = new Map()
+      for (const { key, box } of entries) {
+        if (!byKey.has(key)) byKey.set(key, [])
+        byKey.get(key).push(box)
+      }
+      for (const [key, boxesToRemove] of byKey) {
+        const existing = nextImages[key]
+        if (!existing) continue
+        const removeIds = new Set(boxesToRemove.map((b) => b.serverShapeId).filter((id) => Number.isInteger(id)))
+        const removeRefs = new Set(boxesToRemove)
+        nextImages[key] = {
+          ...existing,
+          boxes: existing.boxes.filter((candidate) => {
+            if (Number.isInteger(candidate.serverShapeId) && removeIds.has(candidate.serverShapeId)) return false
+            return !removeRefs.has(candidate)
+          }),
+        }
+      }
+      return { ...prev, images: nextImages }
+    })
+  }
+
+  function currentPendingBoxes() {
+    const img = displayedImage()
+    if (!img) return []
+    const map = pendingBoxesByKey()
+    const key = resolveAnnotationKey(img, viewerAnnotations()) ?? img.key
+    return map[key] ?? []
   }
 
   const clampedCopyCount = createMemo(() => {
@@ -759,7 +1061,7 @@ export default function ViewerPage(props) {
   })
 
   function openCopyDialog() {
-    if (!selectedBox() || remainingFramesCount() <= 0 || copyBusy()) return
+    if (!selectedBox() || remainingFramesCount() <= 0 || editBusy()) return
     const max = remainingFramesCount()
     if (copyFrameCount() > max || copyFrameCount() < 1) {
       setCopyFrameCount(Math.min(5, max))
@@ -778,53 +1080,266 @@ export default function ViewerPage(props) {
     })
   }
 
-  async function handlePasteBox() {
-    const box = copiedBox()
-    const target = activeImage()
-    if (!box || !target || !canCopyBox() || copyBusy()) return
+  function commitDrawnBox(draft) {
+    const target = displayedImage()
+    const labelOpt = activeLabelOption()
+    const targetIndex = displayedViewerIndex()
+    if (!target || !labelOpt || !canDrawBox()) return
 
-    const currentAnns = viewerAnnotations()
-    const ann = findAnnotationForImage(target, currentAnns)
-    if ((ann?.boxes || []).some((existing) => isSameBox(existing, box))) {
+    const xtl = Math.round(Math.min(draft.startX, draft.currentX) * 100) / 100
+    const ytl = Math.round(Math.min(draft.startY, draft.currentY) * 100) / 100
+    const xbr = Math.round(Math.max(draft.startX, draft.currentX) * 100) / 100
+    const ybr = Math.round(Math.max(draft.startY, draft.currentY) * 100) / 100
+    if (xbr - xtl < 1 || ybr - ytl < 1) return
+
+    const targetKey = resolveAnnotationKey(target, viewerAnnotations()) ?? target.key
+    const tempId = `pending-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`
+    const pendingItem = {
+      tempId,
+      label: labelOpt.name,
+      color: labelOpt.color || viewerAnnotations().labels[labelOpt.name] || '#3b82f6',
+      xtl,
+      ytl,
+      xbr,
+      ybr,
+    }
+    setPendingBoxesByKey((prev) => ({
+      ...prev,
+      [targetKey]: [...(prev[targetKey] ?? []), pendingItem],
+    }))
+    setCopyNotice(null)
+
+    void enqueueMutation(async () => {
+      try {
+        const result = await props.source.createBox({
+          targetImage: target,
+          label: labelOpt.name,
+          labelId: labelOpt.id,
+          xtl,
+          ytl,
+          xbr,
+          ybr,
+        })
+        appendBoxesToAnnotations([{ key: targetKey, box: result.box }])
+        pushHistory({
+          kind: 'create',
+          label: `vẽ "${labelOpt.name}" (Frame ${target.frameId ?? targetIndex + 1})`,
+          items: [{ imageKey: targetKey, image: target, box: result.box }],
+          navigateIndex: targetIndex,
+        })
+        setCopyNotice({
+          type: 'success',
+          text: `Đã tạo box "${labelOpt.name}" trên Frame ${target.frameId ?? targetIndex + 1}.`,
+        })
+      } finally {
+        setPendingBoxesByKey((prev) => {
+          const remaining = (prev[targetKey] ?? []).filter((item) => item.tempId !== tempId)
+          if (remaining.length === 0) {
+            const next = { ...prev }
+            delete next[targetKey]
+            return next
+          }
+          return { ...prev, [targetKey]: remaining }
+        })
+      }
+    }).catch((err) => {
       setCopyNotice({
-        type: 'info',
-        text: `Frame ${target.frameId ?? viewerIndex() + 1} đã có box giống hệt.`,
+        type: 'error',
+        text: err instanceof Error ? err.message : String(err),
+      })
+    })
+  }
+
+  async function handleDeleteSelectedBox() {
+    const box = selectedBox()
+    const target = displayedImage()
+    const targetIndex = displayedViewerIndex()
+    if (!box || !target || !canDeleteBox() || editBusy()) return
+    if (!Number.isInteger(box.serverShapeId) || !box.serverPayload) {
+      setCopyNotice({
+        type: 'error',
+        text: 'Box này chưa có ID server từ CVAT, hãy tải lại trước khi xóa.',
       })
       return
     }
-
-    setCopyBusy(true)
+    const targetKey = resolveAnnotationKey(target, viewerAnnotations()) ?? target.key
+    setSelectedBoxIndex(null)
+    setCopyDialogOpen(false)
     setCopyNotice(null)
+
     try {
-      const result = await props.source.copyBoxToFrames({ box, targetImages: [target] })
-      setViewerAnnotations((prev) => {
-        const nextImages = { ...prev.images }
-        for (const [key, createdBox] of Object.entries(result.createdBoxesByKey || {})) {
-          const existing = nextImages[key]
-          if (existing) {
-            nextImages[key] = { ...existing, boxes: [...existing.boxes, createdBox] }
-          }
-        }
-        return { ...prev, images: nextImages }
-      })
-      setCopyNotice({
-        type: 'success',
-        text: `Đã dán "${box.label}" vào Frame ${target.frameId ?? viewerIndex() + 1}.`,
+      await enqueueMutation(async () => {
+        const ann = findAnnotationForImage(target, viewerAnnotations())
+        const keepBoxes = (ann?.boxes || []).filter(
+          (candidate) => candidate.serverShapeId !== box.serverShapeId && Number.isInteger(candidate.serverShapeId) && candidate.serverPayload,
+        )
+        await props.source.deleteBoxes({
+          items: [{ image: target, box }],
+          keepBoxes,
+        })
+        removeBoxesFromAnnotations([{ key: targetKey, box }])
+        pushHistory({
+          kind: 'delete',
+          label: `xóa "${box.label}" (Frame ${target.frameId ?? targetIndex + 1})`,
+          items: [{ imageKey: targetKey, image: target, box }],
+          navigateIndex: targetIndex,
+        })
+        setCopyNotice({
+          type: 'success',
+          text: `Đã xóa "${box.label}" trên Frame ${target.frameId ?? targetIndex + 1}.`,
+        })
       })
     } catch (err) {
       setCopyNotice({
         type: 'error',
         text: err instanceof Error ? err.message : String(err),
       })
-    } finally {
-      setCopyBusy(false)
+    }
+  }
+
+  function focusActionFrame(action) {
+    if (!showBoxes()) setShowBoxes(true)
+    setSelectedBoxIndex(null)
+    setCopyDialogOpen(false)
+    if (
+      Number.isInteger(action.navigateIndex) &&
+      action.navigateIndex >= 0 &&
+      action.navigateIndex < viewerImages().length &&
+      action.navigateIndex !== viewerIndex()
+    ) {
+      setViewerIndex(action.navigateIndex)
+    }
+  }
+
+  function collectKeepBoxes(items, currentAnns) {
+    const deleteIds = new Set(items.map((item) => item.box.serverShapeId).filter((id) => Number.isInteger(id)))
+    const keepBoxes = []
+    const seenKeys = new Set(items.map((item) => item.imageKey))
+    for (const key of seenKeys) {
+      const ann = currentAnns.images[key]
+      for (const candidate of ann?.boxes || []) {
+        if (Number.isInteger(candidate.serverShapeId) && candidate.serverPayload && !deleteIds.has(candidate.serverShapeId)) {
+          keepBoxes.push(candidate)
+        }
+      }
+    }
+    return keepBoxes
+  }
+
+  async function runHistoryStep(direction) {
+    const isUndo = direction === 'undo'
+    const stack = isUndo ? undoStack() : redoStack()
+    if (stack.length === 0 || editBusy() || !canDeleteBox() || !canRestoreBoxes()) return
+    const action = stack[stack.length - 1]
+    setCopyNotice(null)
+
+    const shouldDelete = isUndo ? action.kind === 'create' : action.kind === 'delete'
+
+    try {
+      await enqueueMutation(async () => {
+        const currentAnns = viewerAnnotations()
+        let nextAction = action
+        if (shouldDelete) {
+          const keepBoxes = collectKeepBoxes(action.items, currentAnns)
+          await props.source.deleteBoxes({
+            items: action.items.map((item) => ({ image: item.image, box: item.box })),
+            keepBoxes,
+          })
+          removeBoxesFromAnnotations(action.items.map((item) => ({ key: item.imageKey, box: item.box })))
+        } else {
+          const result = await props.source.restoreBoxes({
+            items: action.items.map((item) => ({ image: item.image, box: item.box })),
+          })
+          appendBoxesToAnnotations(result.restored)
+          nextAction = {
+            ...action,
+            items: action.items.map((item, idx) => ({
+              ...item,
+              box: result.restored[idx]?.box ?? item.box,
+            })),
+          }
+        }
+
+        if (isUndo) {
+          setUndoStack((prev) => prev.slice(0, -1))
+          setRedoStack((prev) => [...prev, nextAction])
+        } else {
+          setRedoStack((prev) => prev.slice(0, -1))
+          setUndoStack((prev) => [...prev.slice(-(MAX_HISTORY_SIZE - 1)), nextAction])
+        }
+
+        focusActionFrame(nextAction)
+        setCopyNotice({
+          type: 'info',
+          text: `${isUndo ? 'Đã hoàn tác' : 'Đã làm lại'}: ${nextAction.label}.`,
+        })
+      })
+    } catch (err) {
+      setCopyNotice({
+        type: 'error',
+        text: err instanceof Error ? err.message : String(err),
+      })
+    }
+  }
+
+  const handleUndo = () => runHistoryStep('undo')
+  const handleRedo = () => runHistoryStep('redo')
+
+  async function handlePasteBox() {
+    const box = copiedBox()
+    const target = activeImage()
+    const targetIndex = viewerIndex()
+    if (!box || !target || !canCopyBox() || editBusy()) return
+
+    const currentAnns = viewerAnnotations()
+    const ann = findAnnotationForImage(target, currentAnns)
+    if ((ann?.boxes || []).some((existing) => isSameBox(existing, box))) {
+      setCopyNotice({
+        type: 'info',
+        text: `Frame ${target.frameId ?? targetIndex + 1} đã có box giống hệt.`,
+      })
+      return
+    }
+
+    setCopyNotice(null)
+    try {
+      await enqueueMutation(async () => {
+        const result = await props.source.copyBoxToFrames({ box, targetImages: [target] })
+        const createdEntries = Object.entries(result.createdBoxesByKey || {}).map(([key, createdBox]) => ({
+          key,
+          box: createdBox,
+        }))
+        appendBoxesToAnnotations(createdEntries)
+        if (createdEntries.length > 0) {
+          pushHistory({
+            kind: 'create',
+            label: `dán "${box.label}" (Frame ${target.frameId ?? targetIndex + 1})`,
+            items: createdEntries.map(({ key, box: createdBox }) => ({
+              imageKey: key,
+              image: target,
+              box: createdBox,
+            })),
+            navigateIndex: targetIndex,
+          })
+        }
+        setCopyNotice({
+          type: 'success',
+          text: `Đã dán "${box.label}" vào Frame ${target.frameId ?? targetIndex + 1}.`,
+        })
+      })
+    } catch (err) {
+      setCopyNotice({
+        type: 'error',
+        text: err instanceof Error ? err.message : String(err),
+      })
     }
   }
 
   async function handleCopyBoxSubmit(event) {
     event.preventDefault()
     const box = selectedBox()
-    if (!box || !canCopyBox() || copyBusy()) return
+    const targetIndex = viewerIndex()
+    if (!box || !canCopyBox() || editBusy()) return
 
     const candidates = copyPreviewTargets()
     if (candidates.length === 0) return
@@ -846,36 +1361,45 @@ export default function ViewerPage(props) {
       return
     }
 
-    setCopyBusy(true)
     setCopyNotice(null)
     try {
-      const result = await props.source.copyBoxToFrames({ box, targetImages })
-      setViewerAnnotations((prev) => {
-        const nextImages = { ...prev.images }
-        for (const [key, createdBox] of Object.entries(result.createdBoxesByKey || {})) {
-          const existing = nextImages[key]
-          if (existing) {
-            nextImages[key] = { ...existing, boxes: [...existing.boxes, createdBox] }
-          }
+      await enqueueMutation(async () => {
+        const result = await props.source.copyBoxToFrames({ box, targetImages })
+        const createdEntries = targetImages
+          .map((img) => ({
+            key: img.key,
+            image: img,
+            box: result.createdBoxesByKey?.[img.key],
+          }))
+          .filter((entry) => entry.box)
+        appendBoxesToAnnotations(createdEntries.map(({ key, box: createdBox }) => ({ key, box: createdBox })))
+        if (createdEntries.length > 0) {
+          pushHistory({
+            kind: 'create',
+            label: `copy "${box.label}" (${createdEntries.length} frame)`,
+            items: createdEntries.map(({ key, image, box: createdBox }) => ({
+              imageKey: key,
+              image,
+              box: createdBox,
+            })),
+            navigateIndex: targetIndex,
+          })
         }
-        return { ...prev, images: nextImages }
-      })
-      const skipped = candidates.length - targetImages.length
-      setCopyDialogOpen(false)
-      setCopyNotice({
-        type: 'success',
-        text:
-          skipped > 0
-            ? `Đã copy "${box.label}" sang ${result.createdCount} frame (bỏ qua ${skipped} frame đã có).`
-            : `Đã copy "${box.label}" sang ${result.createdCount} frame kế tiếp.`,
+        const skipped = candidates.length - targetImages.length
+        setCopyDialogOpen(false)
+        setCopyNotice({
+          type: 'success',
+          text:
+            skipped > 0
+              ? `Đã copy "${box.label}" sang ${result.createdCount} frame (bỏ qua ${skipped} frame đã có).`
+              : `Đã copy "${box.label}" sang ${result.createdCount} frame kế tiếp.`,
+        })
       })
     } catch (err) {
       setCopyNotice({
         type: 'error',
         text: err instanceof Error ? err.message : String(err),
       })
-    } finally {
-      setCopyBusy(false)
     }
   }
 
@@ -987,6 +1511,7 @@ export default function ViewerPage(props) {
                     Vừa khung
                   </button>
                   <button
+                    type="button"
                     class={`box-toggle-btn ${showBoxes() ? 'active' : ''}`}
                     onClick={() => setShowBoxes(!showBoxes())}
                     title={showBoxes() ? 'Ẩn các box annotation' : 'Hiện các box annotation'}
@@ -994,155 +1519,293 @@ export default function ViewerPage(props) {
                   >
                     {showBoxes() ? 'Hide Boxes' : 'Show Boxes'}
                   </button>
-                  <Show when={canCopyBox() && showBoxes()}>
+                  <Show when={canDrawBox()}>
                     <button
                       type="button"
-                      class={`box-copy-btn ${copyDialogOpen() ? 'active' : ''}`}
-                      disabled={!selectedBox() || remainingFramesCount() <= 0 || copyBusy()}
-                      onClick={openCopyDialog}
-                      title={
-                        !selectedBox()
-                          ? 'Click chọn 1 box trên ảnh trước khi copy'
-                          : remainingFramesCount() <= 0
-                            ? 'Đang ở frame cuối cùng trong danh sách'
-                            : 'Copy box đang chọn sang nhiều frame kế tiếp'
-                      }
+                      class={`box-draw-btn ${drawMode() ? 'active' : ''}`}
+                      onClick={() => toggleDrawMode()}
+                      title={drawMode() ? 'Thoát chế độ vẽ box (Esc)' : 'Vẽ box mới (B)'}
+                      aria-pressed={drawMode()}
                     >
-                      Copy liên tiếp
-                    </button>
-                    <button
-                      type="button"
-                      class="box-remember-btn"
-                      disabled={!selectedBox() || copyBusy()}
-                      onClick={handleRememberBox}
-                      title={
-                        !selectedBox()
-                          ? 'Click chọn 1 box trên ảnh để ghi nhớ'
-                          : 'Ghi nhớ box đang chọn để dán thủ công sang các ảnh bất kỳ'
-                      }
-                    >
-                      Ghi nhớ box
+                      {drawMode() ? 'Đang vẽ' : 'Vẽ box'}
                     </button>
                   </Show>
-                  <Show when={canCopyBox() && copiedBox()}>
-                    <div class="box-paste-group">
+                  <Show when={canEditAnnotations()}>
+                    <div class="box-history-group" role="group" aria-label="Hoàn tác và làm lại">
                       <button
                         type="button"
-                        class="box-paste-btn"
-                        disabled={copyBusy()}
-                        onClick={handlePasteBox}
-                        title={`Dán "${copiedBox().label}" vào ảnh đang xem (Ctrl+V)`}
+                        class="box-history-btn"
+                        disabled={undoStack().length === 0 || editBusy() || !canDeleteBox() || !canRestoreBoxes()}
+                        onClick={() => void handleUndo()}
+                        title={
+                          undoStack().length > 0
+                            ? `Hoàn tác: ${undoStack()[undoStack().length - 1].label} (Ctrl+Z)`
+                            : 'Hoàn tác (Ctrl+Z)'
+                        }
+                        aria-label="Hoàn tác"
                       >
-                        {copyBusy() ? 'Đang dán…' : `Dán "${copiedBox().label}"`}
+                        ↶
                       </button>
                       <button
                         type="button"
-                        class="box-paste-clear"
-                        disabled={copyBusy()}
-                        onClick={() => setCopiedBox(null)}
-                        title="Bỏ ghi nhớ box"
-                        aria-label="Bỏ ghi nhớ box"
+                        class="box-history-btn"
+                        disabled={redoStack().length === 0 || editBusy() || !canDeleteBox() || !canRestoreBoxes()}
+                        onClick={() => void handleRedo()}
+                        title={
+                          redoStack().length > 0
+                            ? `Làm lại: ${redoStack()[redoStack().length - 1].label} (Ctrl+Y)`
+                            : 'Làm lại (Ctrl+Y)'
+                        }
+                        aria-label="Làm lại"
                       >
-                        ×
+                        ↷
                       </button>
                     </div>
                   </Show>
                 </div>
               </div>
 
-              <Show when={copyDialogOpen() && selectedBox()}>
-                <form class="copy-box-popover" onSubmit={handleCopyBoxSubmit}>
-                  <div class="copy-box-header">
-                    <strong>Copy box "{selectedBox().label}"</strong>
-                    <span class="copy-box-sub">
-                      Từ vị trí {viewerIndex() + 1}/{viewerImages().length} (Frame {displayedFrameName()})
-                    </span>
+              <Show when={canEditAnnotations() && (showBoxes() || drawMode() || copiedBox())}>
+                <div class="viewer-annotation-bar" aria-label="Công cụ chỉnh sửa box">
+                  <div class="viewer-annot-group">
+                    <Show when={canDrawBox()}>
+                      <div class="viewer-mode-group" role="group" aria-label="Chế độ chuột">
+                        <button
+                          type="button"
+                          class={`viewer-mode-btn ${!drawMode() ? 'active' : ''}`}
+                          onClick={() => toggleDrawMode(false)}
+                          title="Chế độ chọn box & kéo ảnh (Esc)"
+                        >
+                          Chọn
+                        </button>
+                        <button
+                          type="button"
+                          class={`viewer-mode-btn ${drawMode() ? 'active' : ''}`}
+                          onClick={() => toggleDrawMode(true)}
+                          title="Chế độ vẽ box mới (B)"
+                        >
+                          Vẽ box
+                        </button>
+                      </div>
+                      <label class="viewer-label-picker" title="Nhãn sẽ dùng khi vẽ box mới">
+                        <span
+                          class="viewer-label-dot"
+                          style={{ background: activeLabelOption()?.color || '#3b82f6' }}
+                          aria-hidden="true"
+                        />
+                        <span>Nhãn vẽ:</span>
+                        <select
+                          class="viewer-label-select"
+                          value={activeLabelOption()?.name || ''}
+                          onChange={(e) => {
+                            handleSelectDrawLabel(e.currentTarget.value)
+                            e.currentTarget.blur()
+                            viewerStage?.focus()
+                          }}
+                          aria-label="Chọn nhãn vẽ box"
+                        >
+                          <For each={labelOptions()}>
+                            {(opt) => <option value={opt.name}>{opt.name}</option>}
+                          </For>
+                        </select>
+                      </label>
+                    </Show>
                   </div>
-                  <div class="copy-box-row">
-                    <label for="copy-frame-count">Số frame kế tiếp:</label>
-                    <input
-                      id="copy-frame-count"
-                      type="number"
-                      min="1"
-                      max={remainingFramesCount()}
-                      value={copyFrameCount()}
-                      onInput={(e) => setCopyFrameCount(e.currentTarget.value)}
-                      disabled={copyBusy()}
-                      autofocus
-                    />
-                    <span class="copy-box-max">/ tối đa {remainingFramesCount()}</span>
-                  </div>
-                  <Show when={copyPreviewTargets().length > 0}>
-                    <div class="copy-box-preview">
-                      Thứ tự app: vị trí {viewerIndex() + 2} → {viewerIndex() + 1 + clampedCopyCount()} (
-                      Frame {copyPreviewTargets()[0]?.frameId ?? viewerIndex() + 2}
-                      <Show when={copyPreviewTargets().length > 1}>
-                        {' '}→ Frame {copyPreviewTargets()[copyPreviewTargets().length - 1]?.frameId ?? viewerIndex() + 1 + clampedCopyCount()}
-                      </Show>
-                      )
-                    </div>
-                  </Show>
-                  <label class="copy-box-checkbox">
-                    <input
-                      type="checkbox"
-                      checked={skipDuplicateCopy()}
-                      onChange={(e) => setSkipDuplicateCopy(e.currentTarget.checked)}
-                      disabled={copyBusy()}
-                    />
-                    <span>Bỏ qua frame đã có box giống hệt</span>
-                  </label>
-                  <div class="copy-box-actions">
-                    <button
-                      type="button"
-                      class="copy-box-cancel"
-                      onClick={() => setCopyDialogOpen(false)}
-                      disabled={copyBusy()}
-                    >
-                      Hủy
-                    </button>
-                    <button
-                      type="submit"
-                      class="copy-box-confirm"
-                      disabled={copyBusy() || clampedCopyCount() <= 0}
-                    >
-                      {copyBusy() ? 'Đang copy…' : `Copy sang ${clampedCopyCount()} frame`}
-                    </button>
-                  </div>
-                </form>
-              </Show>
 
-              <Show when={copyNotice()}>
-                <div class={`copy-box-notice copy-box-notice-${copyNotice().type}`} role="status">
-                  <span>{copyNotice().text}</span>
-                  <button
-                    type="button"
-                    class="copy-box-notice-close"
-                    onClick={() => setCopyNotice(null)}
-                    aria-label="Đóng thông báo"
-                  >
-                    ×
-                  </button>
+                  <div class="viewer-annot-group">
+                    <Show when={canCopyBox() && showBoxes()}>
+                      <button
+                        type="button"
+                        class={`box-copy-btn ${copyDialogOpen() ? 'active' : ''}`}
+                        disabled={!selectedBox() || remainingFramesCount() <= 0 || editBusy()}
+                        onClick={openCopyDialog}
+                        title={
+                          !selectedBox()
+                            ? 'Click chọn 1 box trên ảnh trước khi copy'
+                            : remainingFramesCount() <= 0
+                              ? 'Đang ở frame cuối cùng trong danh sách'
+                              : 'Copy box đang chọn sang nhiều frame kế tiếp'
+                        }
+                      >
+                        Copy liên tiếp
+                      </button>
+                      <button
+                        type="button"
+                        class="box-remember-btn"
+                        disabled={!selectedBox() || editBusy()}
+                        onClick={handleRememberBox}
+                        title={
+                          !selectedBox()
+                            ? 'Click chọn 1 box trên ảnh để ghi nhớ'
+                            : 'Ghi nhớ box đang chọn để dán thủ công sang các ảnh bất kỳ'
+                        }
+                      >
+                        Ghi nhớ box
+                      </button>
+                    </Show>
+                    <Show when={canDeleteBox() && showBoxes()}>
+                      <button
+                        type="button"
+                        class="box-delete-btn"
+                        disabled={!selectedBox() || !Number.isInteger(selectedBox()?.serverShapeId) || editBusy()}
+                        onClick={() => void handleDeleteSelectedBox()}
+                        title={
+                          !selectedBox()
+                            ? 'Click chọn 1 box trên ảnh để xóa (Delete)'
+                            : 'Xóa box đang chọn trên CVAT (Delete)'
+                        }
+                      >
+                        Xóa box
+                      </button>
+                    </Show>
+                    <Show when={canCopyBox() && copiedBox()}>
+                      <div class="box-paste-group">
+                        <button
+                          type="button"
+                          class="box-paste-btn"
+                          disabled={editBusy()}
+                          onClick={handlePasteBox}
+                          title={`Dán "${copiedBox().label}" vào ảnh đang xem (Ctrl+V)`}
+                        >
+                          {editBusy() ? 'Đang xử lý…' : `Dán "${copiedBox().label}"`}
+                        </button>
+                        <button
+                          type="button"
+                          class="box-paste-clear"
+                          disabled={editBusy()}
+                          onClick={() => setCopiedBox(null)}
+                          title="Bỏ ghi nhớ box"
+                          aria-label="Bỏ ghi nhớ box"
+                        >
+                          ×
+                        </button>
+                      </div>
+                    </Show>
+                  </div>
+
+                  <div class="viewer-annot-hint">
+                    <Show
+                      when={!editBusy()}
+                      fallback={<span class="viewer-annot-syncing">Đang đồng bộ CVAT…</span>}
+                    >
+                      <Show
+                        when={drawMode()}
+                        fallback={
+                          <Show
+                            when={selectedBox()}
+                            fallback={<span>Click box để chọn · B vẽ · Del xóa · Ctrl+Z hoàn tác</span>}
+                          >
+                            <span>
+                              {selectedBox().label} · {Math.round(selectedBox().xbr - selectedBox().xtl)}×{Math.round(selectedBox().ybr - selectedBox().ytl)}px
+                            </span>
+                          </Show>
+                        }
+                      >
+                        <span>Kéo chuột để vẽ · Giữ Space kéo ảnh · Esc thoát</span>
+                      </Show>
+                    </Show>
+                  </div>
                 </div>
               </Show>
 
-              <div
-                ref={handleStageRef}
-                class="viewer-stage"
-                role="img"
-                tabindex="0"
-                aria-busy={imageLoadState() === 'loading'}
-                aria-label={`Xem ảnh ${displayedImage()?.name || ''}. Dùng mũi tên trái và phải để chuyển ảnh.`}
-                style={{ cursor: viewerTx().scale > 1 ? 'grab' : 'default' }}
-                onMouseDown={handleViewerMouseDown}
-                onMouseMove={handleViewerMouseMove}
-                onMouseUp={handleViewerMouseUp}
-                onMouseLeave={handleViewerMouseUp}
-                onDblClick={handleViewerDoubleClick}
-                onTouchStart={handleViewerTouchStart}
-                onTouchMove={handleViewerTouchMove}
-                onTouchEnd={handleViewerTouchEnd}
-                onTouchCancel={handleViewerTouchEnd}
-              >
+              <div class="viewer-stage-wrap">
+                <Show when={copyDialogOpen() && selectedBox()}>
+                  <form class="copy-box-popover" onSubmit={handleCopyBoxSubmit}>
+                    <div class="copy-box-header">
+                      <strong>Copy box "{selectedBox().label}"</strong>
+                      <span class="copy-box-sub">
+                        Từ vị trí {viewerIndex() + 1}/{viewerImages().length} (Frame {displayedFrameName()})
+                      </span>
+                    </div>
+                    <div class="copy-box-row">
+                      <label for="copy-frame-count">Số frame kế tiếp:</label>
+                      <input
+                        id="copy-frame-count"
+                        type="number"
+                        min="1"
+                        max={remainingFramesCount()}
+                        value={copyFrameCount()}
+                        onInput={(e) => setCopyFrameCount(e.currentTarget.value)}
+                        disabled={editBusy()}
+                        autofocus
+                      />
+                      <span class="copy-box-max">/ tối đa {remainingFramesCount()}</span>
+                    </div>
+                    <Show when={copyPreviewTargets().length > 0}>
+                      <div class="copy-box-preview">
+                        Thứ tự app: vị trí {viewerIndex() + 2} → {viewerIndex() + 1 + clampedCopyCount()} (
+                        Frame {copyPreviewTargets()[0]?.frameId ?? viewerIndex() + 2}
+                        <Show when={copyPreviewTargets().length > 1}>
+                          {' '}→ Frame {copyPreviewTargets()[copyPreviewTargets().length - 1]?.frameId ?? viewerIndex() + 1 + clampedCopyCount()}
+                        </Show>
+                        )
+                      </div>
+                    </Show>
+                    <label class="copy-box-checkbox">
+                      <input
+                        type="checkbox"
+                        checked={skipDuplicateCopy()}
+                        onChange={(e) => setSkipDuplicateCopy(e.currentTarget.checked)}
+                        disabled={editBusy()}
+                      />
+                      <span>Bỏ qua frame đã có box giống hệt</span>
+                    </label>
+                    <div class="copy-box-actions">
+                      <button
+                        type="button"
+                        class="copy-box-cancel"
+                        onClick={() => setCopyDialogOpen(false)}
+                        disabled={editBusy()}
+                      >
+                        Hủy
+                      </button>
+                      <button
+                        type="submit"
+                        class="copy-box-confirm"
+                        disabled={editBusy() || clampedCopyCount() <= 0}
+                      >
+                        {editBusy() ? 'Đang copy…' : `Copy sang ${clampedCopyCount()} frame`}
+                      </button>
+                    </div>
+                  </form>
+                </Show>
+
+                <Show when={copyNotice()}>
+                  <div class={`copy-box-notice copy-box-notice-${copyNotice().type}`} role="status">
+                    <span>{copyNotice().text}</span>
+                    <button
+                      type="button"
+                      class="copy-box-notice-close"
+                      onClick={() => setCopyNotice(null)}
+                      aria-label="Đóng thông báo"
+                    >
+                      ×
+                    </button>
+                  </div>
+                </Show>
+
+                <div
+                  ref={handleStageRef}
+                  class="viewer-stage"
+                  role="img"
+                  tabindex="0"
+                  aria-busy={imageLoadState() === 'loading'}
+                  aria-label={`Xem ảnh ${displayedImage()?.name || ''}. Dùng mũi tên trái và phải để chuyển ảnh.`}
+                  style={{
+                    cursor: (drawMode() && !spacePanning())
+                      ? 'crosshair'
+                      : (viewerTx().scale > 1 || spacePanning() ? 'grab' : 'default'),
+                  }}
+                  onMouseDown={handleViewerMouseDown}
+                  onMouseMove={handleViewerMouseMove}
+                  onMouseUp={handleViewerMouseUp}
+                  onMouseLeave={handleViewerMouseLeave}
+                  onDblClick={handleViewerDoubleClick}
+                  onTouchStart={handleViewerTouchStart}
+                  onTouchMove={handleViewerTouchMove}
+                  onTouchEnd={handleViewerTouchEnd}
+                  onTouchCancel={handleViewerTouchEnd}
+                >
                 <div
                   class="viewer-image-container"
                   style={{
@@ -1235,14 +1898,14 @@ export default function ViewerPage(props) {
                                     stroke={labelColor}
                                     stroke-width={(isSelected() ? 3.5 : 2) / viewerTx().scale}
                                     style={{
-                                      'pointer-events': canCopyBox() ? 'auto' : 'none',
-                                      cursor: canCopyBox() ? 'pointer' : 'default',
+                                      'pointer-events': (canEditAnnotations() && !drawMode()) ? 'auto' : 'none',
+                                      cursor: (canEditAnnotations() && !drawMode()) ? 'pointer' : 'default',
                                     }}
                                     onMouseDown={(e) => {
-                                      if (canCopyBox()) e.stopPropagation()
+                                      if (canEditAnnotations() && !drawMode()) e.stopPropagation()
                                     }}
                                     onClick={(e) => {
-                                      if (!canCopyBox()) return
+                                      if (!canEditAnnotations() || drawMode()) return
                                       e.stopPropagation()
                                       setSelectedBoxIndex(isSelected() ? null : index())
                                       setCopyNotice(null)
@@ -1283,6 +1946,107 @@ export default function ViewerPage(props) {
                           </For>
                         )
                       })()}
+                      <For each={currentPendingBoxes()}>
+                        {(pending) => (
+                          <g style={{ 'pointer-events': 'none' }}>
+                            <rect
+                              x={pending.xtl}
+                              y={pending.ytl}
+                              width={pending.xbr - pending.xtl}
+                              height={pending.ybr - pending.ytl}
+                              fill="rgba(59, 130, 246, 0.16)"
+                              stroke={pending.color}
+                              stroke-width={2 / viewerTx().scale}
+                              stroke-dasharray={`${5 / viewerTx().scale} ${3 / viewerTx().scale}`}
+                            />
+                            <text
+                              x={pending.xtl}
+                              y={pending.ytl - 2 / viewerTx().scale}
+                              fill="#ffffff"
+                              style={{
+                                'font-size': `${11 / viewerTx().scale}px`,
+                                'font-weight': 'bold',
+                                'paint-order': 'stroke',
+                                stroke: pending.color,
+                                'stroke-width': `${3 / viewerTx().scale}px`,
+                                'dominant-baseline': 'text-after-edge',
+                              }}
+                            >
+                              {pending.label}…
+                            </text>
+                          </g>
+                        )}
+                      </For>
+                      <Show when={drawMode() && !spacePanning() && cursorImagePos() && !drawDraft()}>
+                        {(() => {
+                          const pos = cursorImagePos()
+                          const img = displayedImage()
+                          const ann = currentAnnotation()
+                          const maxW = (ann && ann.width) ? ann.width : (img?.width || 0)
+                          const maxH = (ann && ann.height) ? ann.height : (img?.height || 0)
+                          return (
+                            <g style={{ 'pointer-events': 'none' }}>
+                              <line
+                                x1={0}
+                                y1={pos.y}
+                                x2={maxW}
+                                y2={pos.y}
+                                stroke="rgba(255, 255, 255, 0.35)"
+                                stroke-width={1 / viewerTx().scale}
+                                stroke-dasharray={`${4 / viewerTx().scale} ${4 / viewerTx().scale}`}
+                              />
+                              <line
+                                x1={pos.x}
+                                y1={0}
+                                x2={pos.x}
+                                y2={maxH}
+                                stroke="rgba(255, 255, 255, 0.35)"
+                                stroke-width={1 / viewerTx().scale}
+                                stroke-dasharray={`${4 / viewerTx().scale} ${4 / viewerTx().scale}`}
+                              />
+                            </g>
+                          )
+                        })()}
+                      </Show>
+                      <Show when={drawDraft()}>
+                        {(draft) => {
+                          const xtl = () => Math.min(draft().startX, draft().currentX)
+                          const ytl = () => Math.min(draft().startY, draft().currentY)
+                          const w = () => Math.abs(draft().currentX - draft().startX)
+                          const h = () => Math.abs(draft().currentY - draft().startY)
+                          const color = () => activeLabelOption()?.color || '#3b82f6'
+                          const label = () => activeLabelOption()?.name || ''
+                          return (
+                            <g style={{ 'pointer-events': 'none' }}>
+                              <rect
+                                x={xtl()}
+                                y={ytl()}
+                                width={w()}
+                                height={h()}
+                                fill="rgba(59, 130, 246, 0.18)"
+                                stroke={color()}
+                                stroke-width={2.5 / viewerTx().scale}
+                                stroke-dasharray={`${6 / viewerTx().scale} ${3 / viewerTx().scale}`}
+                              />
+                              <text
+                                x={xtl()}
+                                y={ytl() - 2 / viewerTx().scale}
+                                fill="#ffffff"
+                                style={{
+                                  'font-size': `${12 / viewerTx().scale}px`,
+                                  'font-weight': 'bold',
+                                  'paint-order': 'stroke',
+                                  stroke: color(),
+                                  'stroke-width': `${3 / viewerTx().scale}px`,
+                                  'dominant-baseline': 'text-after-edge',
+                                }}
+                              >
+                                {label()} · {Math.round(w())}×{Math.round(h())}
+                              </text>
+                            </g>
+                          )
+                        }}
+                      </Show>
                     </svg>
                   </Show>
                 </div>
@@ -1292,6 +2056,7 @@ export default function ViewerPage(props) {
                     <span>Đang tải Frame {activeImage()?.frameId ?? viewerIndex() + 1}…</span>
                   </div>
                 </Show>
+              </div>
               </div>
 
               <div class="viewer-meta">

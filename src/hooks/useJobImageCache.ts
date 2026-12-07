@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { CVATDataset } from '../types';
 import type { CvatFrameSource } from './useFrameImage';
 import type { JobCacheProgress } from '../utils/cvatApi';
@@ -6,10 +6,29 @@ import { cvatSessionRequest } from '../imageview/sources';
 
 export function useJobImageCache(dataset: CVATDataset | null, source: CvatFrameSource | null) {
   const [progress, setProgress] = useState<JobCacheProgress | null>(null);
+  const latestRef = useRef({ dataset, source });
+  latestRef.current = { dataset, source };
+
+  const sessionKey =
+    source?.connection.mode === 'electron' && source.jobId && dataset?.viewerPayload
+      ? JSON.stringify([
+          source.connection.serverUrl,
+          source.taskId,
+          source.jobId,
+          cvatSessionRequest(
+            source.connection as Extract<typeof source.connection, { mode: 'electron' }>,
+            source.taskId,
+            source.jobId,
+            dataset.viewerPayload,
+          ).revision,
+        ])
+      : '';
+
   useEffect(() => {
     setProgress(null);
     const desktop = window.cvatDesktop;
-    if (source?.connection.mode !== 'electron' || !source.jobId || !dataset?.viewerPayload || !desktop?.viewerOpen || !desktop.viewerPreload || !desktop.viewerPreloadStatus) return;
+    const { dataset: activeDataset, source: activeSource } = latestRef.current;
+    if (!sessionKey || activeSource?.connection.mode !== 'electron' || !activeSource.jobId || !activeDataset?.viewerPayload || !desktop?.viewerOpen || !desktop.viewerPreload || !desktop.viewerPreloadStatus) return;
     let disposed = false;
     let sessionId: string | undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -26,7 +45,7 @@ export function useJobImageCache(dataset: CVATDataset | null, source: CvatFrameS
       } catch (error) { reportError(error); }
     };
     void (async () => {
-      const result = await desktop.viewerOpen!(cvatSessionRequest(source.connection as Extract<typeof source.connection, { mode: 'electron' }>, source.taskId, source.jobId, dataset.viewerPayload!));
+      const result = await desktop.viewerOpen!(cvatSessionRequest(activeSource.connection as Extract<typeof activeSource.connection, { mode: 'electron' }>, activeSource.taskId, activeSource.jobId, activeDataset.viewerPayload!));
       sessionId = result.sessionId;
       if (disposed) { await desktop.viewerClose?.(sessionId); return; }
       const initial = await desktop.viewerPreload!(sessionId);
@@ -39,6 +58,6 @@ export function useJobImageCache(dataset: CVATDataset | null, source: CvatFrameS
       clearTimeout(timer);
       if (sessionId) void desktop.viewerClose?.(sessionId).catch(() => {});
     };
-  }, [dataset, source]);
+  }, [sessionKey]);
   return progress;
 }

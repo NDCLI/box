@@ -1,3 +1,5 @@
+import type { CvatShapePayload } from '../types';
+
 export interface ViewerImage {
   id: string;
   key: string;
@@ -7,7 +9,14 @@ export interface ViewerImage {
   height: number;
 }
 
+export interface ViewerLabelOption {
+  id: number;
+  name: string;
+  color?: string;
+}
+
 export interface ViewerBox {
+  serverShapeId?: number;
   label: string;
   labelId?: number;
   xtl: number;
@@ -19,6 +28,7 @@ export interface ViewerBox {
   group?: number;
   source?: string;
   serverAttributes?: { spec_id: number; value: string }[];
+  serverPayload?: CvatShapePayload;
 }
 
 export interface ViewerAnnotation {
@@ -38,14 +48,50 @@ export interface CopyBoxToFramesResult {
   createdBoxesByKey: Record<string, ViewerBox>;
 }
 
+export interface CreateBoxRequest {
+  targetImage: ViewerImage;
+  label: string;
+  labelId: number;
+  xtl: number;
+  ytl: number;
+  xbr: number;
+  ybr: number;
+}
+
+export interface CreateBoxResult {
+  box: ViewerBox;
+}
+
+export interface RestoreBoxesRequest {
+  items: { image: ViewerImage; box: ViewerBox }[];
+}
+
+export interface RestoreBoxesResult {
+  restored: { key: string; box: ViewerBox }[];
+}
+
+export interface DeleteBoxesRequest {
+  items: { image: ViewerImage; box: ViewerBox }[];
+  keepBoxes: ViewerBox[];
+}
+
+export interface DeleteBoxesResult {
+  deletedShapeIds: number[];
+  backupPath: string;
+}
+
 export interface ViewerSource {
   title: string;
   images: ViewerImage[];
   annotations: { labels: Record<string, string>; images: Record<string, ViewerAnnotation>; jobId?: number };
+  labelOptions?: ViewerLabelOption[];
   warning?: string;
   initialIndex?: number;
   onIndexChange?: (index: number) => void;
   copyBoxToFrames?: (request: CopyBoxToFramesRequest) => Promise<CopyBoxToFramesResult>;
+  createBox?: (request: CreateBoxRequest) => Promise<CreateBoxResult>;
+  restoreBoxes?: (request: RestoreBoxesRequest) => Promise<RestoreBoxesResult>;
+  deleteBoxes?: (request: DeleteBoxesRequest) => Promise<DeleteBoxesResult>;
   getImage(key: string, options: { signal: AbortSignal; priority: boolean }): Promise<Blob>;
   dispose(): void;
 }

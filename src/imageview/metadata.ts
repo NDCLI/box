@@ -1,4 +1,4 @@
-import type { ViewerAnnotation, ViewerImage } from './types';
+import type { ViewerAnnotation, ViewerImage, ViewerLabelOption } from './types';
 
 export interface ViewerMeta {
   frames: { name?: string; width: number; height: number }[];
@@ -22,6 +22,7 @@ interface Shape {
   z_order?: number;
   group?: number;
   source?: string;
+  keyframe?: boolean;
   attributes?: { spec_id: number; value: string }[];
 }
 export interface ViewerPayload {
@@ -64,12 +65,24 @@ export function mapViewerPayload(payload: ViewerPayload) {
   const byFrame = new Map(records.map(record => [record.frameId, record]));
   const images: Record<string, ViewerAnnotation> = Object.create(null);
   for (const record of records) images[record.key] = { id: record.frameId!, width: record.width, height: record.height, boxes: [] };
-  const labelNames = new Map(labels.map(label => [label.id, label.name]));
+  const effectiveLabels: { id: number; name: string; color?: string }[] = labels.length > 0
+    ? labels
+    : Array.isArray((task as { labels?: unknown }).labels)
+      ? ((task as { labels?: { id: number; name: string; color?: string }[] }).labels ?? [])
+      : [];
+  const labelNames = new Map(effectiveLabels.map(label => [label.id, label.name]));
+  const labelOptions: ViewerLabelOption[] = effectiveLabels.map(label => ({
+    id: label.id,
+    name: label.name,
+    color: label.color || '#ff0000',
+  }));
   for (const shape of annotations.shapes ?? []) {
     const record = byFrame.get(shape.frame);
     if (!record || shape.type !== 'rectangle' || shape.outside || shape.points.length < 4 || !shape.points.every(Number.isFinite)) continue;
     const [xtl, ytl, xbr, ybr] = shape.points;
+    const serverId = Number.isInteger(shape.id) ? shape.id : undefined;
     images[record.key].boxes.push({
+      serverShapeId: serverId,
       label: labelNames.get(shape.label_id) ?? `label_${shape.label_id}`,
       labelId: shape.label_id,
       xtl,
@@ -81,9 +94,21 @@ export function mapViewerPayload(payload: ViewerPayload) {
       group: shape.group,
       source: shape.source,
       serverAttributes: shape.attributes,
+      serverPayload: serverId !== undefined
+        ? {
+            ...shape,
+            id: serverId,
+            attributes: shape.attributes ? [...shape.attributes] : undefined,
+          }
+        : undefined,
     });
   }
   const warnings = [missingNames ? 'Một số frame không có tên trong metadata CVAT.' : '',
     annotations.tracks?.length ? 'Job có Track: viewer chỉ hiển thị Rectangle Shape, chưa nội suy Track.' : ''];
-  return { images: sortByImageName(records), annotations: { images, labels: Object.fromEntries(labels.map(label => [label.name, label.color || '#ff0000'])), jobId: job?.id }, warning: warnings.filter(Boolean).join(' ') };
+  return {
+    images: sortByImageName(records),
+    annotations: { images, labels: Object.fromEntries(effectiveLabels.map(label => [label.name, label.color || '#ff0000'])), jobId: job?.id },
+    labelOptions,
+    warning: warnings.filter(Boolean).join(' '),
+  };
 }

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { deleteCvatJobShapes, toCvatDataset } from '../cvatApi';
+import { createCvatJobShapes, deleteCvatJobShapes, rebuildCvatDatasetFromPayload, toCvatDataset } from '../cvatApi';
 import type { CVATBox } from '../../types';
 
 describe('toCvatDataset', () => {
@@ -162,5 +162,78 @@ describe('deleteCvatJobShapes', () => {
     )).rejects.toThrow('đã thay đổi');
     expect(saveBackup).not.toHaveBeenCalled();
     expect(request).toHaveBeenCalledTimes(1);
+  });
+
+  it('supports deleting shapes when a whole Task is opened without jobId', async () => {
+    const request = vi.fn()
+      .mockResolvedValueOnce({ status: 200, data: { shapes: [shape] } })
+      .mockResolvedValueOnce({ status: 204, data: null })
+      .mockResolvedValueOnce({ status: 200, data: { shapes: [] } });
+    const saveBackup = vi.fn().mockResolvedValue({ path: 'C:/task-backup.json' });
+    window.cvatDesktop = { request, saveBackup, getStoredToken: vi.fn(), saveToken: vi.fn(), hasDefaultToken: vi.fn() };
+
+    const result = await deleteCvatJobShapes(
+      { mode: 'electron', serverUrl: 'http://cvat', token: 'secret' },
+      12,
+      undefined,
+      [box(99)],
+      [],
+    );
+
+    expect(saveBackup).toHaveBeenCalledWith(expect.objectContaining({ taskId: 12, jobId: undefined }));
+    expect(request.mock.calls[1][0]).toMatchObject({ method: 'PATCH', resource: 'taskAnnotationsDelete', taskId: 12 });
+    expect(result.deletedShapeIds).toEqual([99]);
+  });
+});
+
+describe('createCvatJobShapes and dataset rebuild', () => {
+  it('creates shapes on both Job and whole Task endpoints', async () => {
+    const createdShape = { id: 201, label_id: 7, frame: 0, type: 'rectangle', points: [5, 6, 50, 60] };
+    const request = vi.fn().mockResolvedValue({ status: 200, data: { shapes: [createdShape] } });
+    window.cvatDesktop = { request, saveBackup: vi.fn(), getStoredToken: vi.fn(), saveToken: vi.fn(), hasDefaultToken: vi.fn() };
+
+    const jobCreated = await createCvatJobShapes(
+      { mode: 'electron', serverUrl: 'http://cvat', token: 'secret' },
+      12,
+      101,
+      [{ label_id: 7, frame: 0, type: 'rectangle', points: [5, 6, 50, 60] }],
+    );
+    expect(request.mock.calls[0][0]).toMatchObject({ method: 'PATCH', resource: 'jobAnnotationsCreate', jobId: 101 });
+    expect(jobCreated[0].id).toBe(201);
+
+    await createCvatJobShapes(
+      { mode: 'electron', serverUrl: 'http://cvat', token: 'secret' },
+      12,
+      undefined,
+      [{ label_id: 7, frame: 0, type: 'rectangle', points: [5, 6, 50, 60] }],
+    );
+    expect(request.mock.calls[1][0]).toMatchObject({ method: 'PATCH', resource: 'taskAnnotationsCreate', taskId: 12 });
+  });
+
+  it('rebuilds dataset frames from an updated ViewerPayload while keeping context', () => {
+    const previous = toCvatDataset(
+      { id: 12, name: 'Test', size: 1, labels: [{ id: 7, name: 'car' }] },
+      { shapes: [{ id: 1, label_id: 7, frame: 0, type: 'rectangle', points: [0, 0, 10, 10] }] },
+    );
+    previous.source = 'cvat';
+    previous.cvatContext = { serverUrl: 'http://cvat', taskId: 12, jobId: 101 };
+
+    const rebuilt = rebuildCvatDatasetFromPayload(previous, {
+      task: { id: 12, name: 'Test', size: 1 },
+      job: { id: 101, start_frame: 0, stop_frame: 0 },
+      meta: { frames: [{ name: 'frame_0.jpg', width: 200, height: 100 }] },
+      labels: [{ id: 7, name: 'car' }],
+      annotations: {
+        shapes: [
+          { id: 1, label_id: 7, frame: 0, type: 'rectangle', points: [0, 0, 10, 10] },
+          { id: 2, label_id: 7, frame: 0, type: 'rectangle', points: [20, 20, 40, 40] },
+        ],
+      },
+    });
+
+    expect(rebuilt.source).toBe('cvat');
+    expect(rebuilt.cvatContext).toEqual({ serverUrl: 'http://cvat', taskId: 12, jobId: 101 });
+    expect(rebuilt.frames[0].boxes).toHaveLength(2);
+    expect(rebuilt.frames[0].boxes[1].serverShapeId).toBe(2);
   });
 });

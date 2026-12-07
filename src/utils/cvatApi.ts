@@ -18,7 +18,7 @@ export interface ElectronCvatConnection extends Omit<DirectCvatConnection, 'mode
 
 export type CvatConnection = DirectCvatConnection | VercelCvatConnection | ElectronCvatConnection;
 
-type CvatResource = 'meta' | 'tasks' | 'task' | 'annotations' | 'frame' | 'jobs' | 'job' | 'jobMeta' | 'jobAnnotations' | 'jobAnnotationsCreate' | 'jobAnnotationsDelete' | 'jobFrame' | 'labels';
+type CvatResource = 'meta' | 'tasks' | 'task' | 'annotations' | 'taskAnnotationsCreate' | 'taskAnnotationsDelete' | 'frame' | 'jobs' | 'job' | 'jobMeta' | 'jobAnnotations' | 'jobAnnotationsCreate' | 'jobAnnotationsDelete' | 'jobFrame' | 'labels';
 
 interface DesktopCvatResponse {
   status: number;
@@ -93,7 +93,7 @@ interface CvatJob extends CvatJobSummary {
   task_id?: number;
 }
 
-interface CvatShape extends Omit<CvatShapePayload, 'id'> {
+export interface CvatShape extends Omit<CvatShapePayload, 'id'> {
   id?: number;
 }
 
@@ -181,6 +181,10 @@ function requestFromPath(path: string): { resource: Exclude<CvatResource, 'frame
   if (jobMatch) return { resource: jobMatch[2] ? 'jobAnnotations' : 'job', jobId: Number(jobMatch[1]) };
   const metaMatch = path.match(/^\/tasks\/(\d+)\/data\/meta$/);
   if (metaMatch) return { resource: 'meta', taskId: Number(metaMatch[1]) };
+  const taskCreateMatch = path.match(/^\/tasks\/(\d+)\/annotations\?action=create$/);
+  if (taskCreateMatch) return { resource: 'taskAnnotationsCreate', taskId: Number(taskCreateMatch[1]) };
+  const taskDeleteMatch = path.match(/^\/tasks\/(\d+)\/annotations\?action=delete$/);
+  if (taskDeleteMatch) return { resource: 'taskAnnotationsDelete', taskId: Number(taskDeleteMatch[1]) };
   const match = path.match(/^\/tasks\/(\d+)(\/annotations)?$/);
   if (!match) throw new Error('Yêu cầu CVAT không được hỗ trợ.');
   return { resource: match[2] ? 'annotations' : 'task', taskId: Number(match[1]) };
@@ -343,7 +347,27 @@ export async function loadCvatTaskDataset(connection: CvatConnection, taskId: nu
     listCvatTaskLabels(connection, taskId),
     cvatFetch<CvatImageMeta>(connection, `/tasks/${taskId}/data/meta`),
   ]);
-  return { ...applyViewerMetadata(toCvatDataset({ ...task, labels: labels.length > 0 ? labels : task.labels }, annotations), { task, meta, labels, annotations }), source: 'cvat' };
+  return {
+    ...applyViewerMetadata(toCvatDataset({ ...task, labels: labels.length > 0 ? labels : task.labels }, annotations), { task, meta, labels, annotations }),
+    source: 'cvat',
+    cvatContext: { serverUrl: connection.mode === 'electron' || connection.mode === 'direct' ? connection.serverUrl : '', taskId },
+  };
+}
+
+export function rebuildCvatDatasetFromPayload(previous: CVATDataset, payload: ViewerPayload): CVATDataset {
+  const taskInput: CvatTask = {
+    ...payload.task,
+    name: payload.job ? `${payload.task.name} — Job #${payload.job.id}` : payload.task.name,
+    labels: payload.labels.length > 0 ? payload.labels : (payload.task as CvatTask).labels,
+  };
+  const rebuilt = applyViewerMetadata(toCvatDataset(taskInput, payload.annotations as CvatAnnotations, payload.job), payload);
+  return {
+    ...rebuilt,
+    filename: previous.filename,
+    taskName: previous.taskName ?? rebuilt.taskName,
+    source: previous.source,
+    cvatContext: previous.cvatContext,
+  };
 }
 
 export async function loadCvatJobDataset(connection: CvatConnection, taskId: number, jobId: number): Promise<CVATDataset> {

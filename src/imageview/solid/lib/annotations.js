@@ -93,6 +93,7 @@ export function getFitState(imageWidth, imageHeight, stage) {
   if (!stage || !imageWidth || !imageHeight) return { scale: 1, panX: 0, panY: 0 }
 
   const bounds = stage.getBoundingClientRect()
+  if (!bounds.width || !bounds.height) return { scale: 1, panX: 0, panY: 0 }
   const scale = Math.min(bounds.width / imageWidth, bounds.height / imageHeight, 1.5)
   return {
     scale,

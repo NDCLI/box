@@ -1,8 +1,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createCvatSource, cvatSessionRequest } from './sources';
-import { loadCvatViewerPayload } from '../utils/cvatApi';
+import { createCvatJobShapes, deleteCvatJobShapes, loadCvatViewerPayload } from '../utils/cvatApi';
 import type { ViewerPayload } from './metadata';
-vi.mock('../utils/cvatApi', () => ({ loadCvatViewerPayload: vi.fn() }));
+vi.mock('../utils/cvatApi', () => ({
+  loadCvatViewerPayload: vi.fn(),
+  createCvatJobShapes: vi.fn(),
+  deleteCvatJobShapes: vi.fn(),
+}));
 afterEach(() => { delete window.cvatDesktop; localStorage.clear(); vi.clearAllMocks(); });
 
 describe('shared ImageView source', () => {
@@ -31,5 +35,57 @@ describe('shared ImageView source', () => {
     expect(source.annotations.images['1'].boxes[0].label).toBe('car');
     source.dispose();
     expect(close).toHaveBeenCalledWith('test-session');
+  });
+
+  it('creates, deletes, and restores boxes while syncing shared payload', async () => {
+    const open = vi.fn().mockResolvedValue({ sessionId: 'edit-session' });
+    const close = vi.fn().mockResolvedValue(undefined);
+    window.cvatDesktop = { viewerOpen: open, viewerClose: close, viewerFrame: vi.fn(),
+      request: vi.fn(), getStoredToken: vi.fn(), saveToken: vi.fn(), hasDefaultToken: vi.fn() };
+    const initialShape = { id: 11, frame: 0, type: 'rectangle', label_id: 3, points: [1, 2, 10, 12] };
+    const createdShape = { id: 12, frame: 0, type: 'rectangle', label_id: 3, points: [20, 30, 50, 60] };
+    const restoredShape = { id: 13, frame: 0, type: 'rectangle', label_id: 3, points: [20, 30, 50, 60] };
+    vi.mocked(createCvatJobShapes)
+      .mockResolvedValueOnce([createdShape])
+      .mockResolvedValueOnce([restoredShape]);
+    vi.mocked(deleteCvatJobShapes).mockResolvedValueOnce({ backupPath: 'C:/b.json', deletedShapeIds: [12] });
+
+    const onChanged = vi.fn();
+    const payload: ViewerPayload = {
+      task: { id: 10, name: 'Edit', size: 1 },
+      meta: { frames: [{ name: 'a.jpg', width: 100, height: 100 }] },
+      labels: [{ id: 3, name: 'car', color: '#00ff00' }],
+      annotations: { shapes: [initialShape] },
+    };
+
+    const source = await createCvatSource(
+      { mode: 'electron', serverUrl: 'http://cvat.test', token: 'test' },
+      10,
+      20,
+      payload,
+      onChanged,
+    );
+
+    const targetImage = source.images[0];
+    const created = await source.createBox!({ targetImage, label: 'car', labelId: 3, xtl: 20, ytl: 30, xbr: 50, ybr: 60 });
+    expect(created.box.serverShapeId).toBe(12);
+    expect(payload.annotations.shapes).toHaveLength(2);
+    expect(onChanged).toHaveBeenCalledTimes(1);
+
+    const existingBox = source.annotations.images['0'].boxes[0];
+    await source.deleteBoxes!({ items: [{ image: targetImage, box: created.box }], keepBoxes: [existingBox] });
+    expect(deleteCvatJobShapes).toHaveBeenCalledWith(
+      expect.objectContaining({ mode: 'electron' }),
+      10,
+      20,
+      [expect.objectContaining({ serverShapeId: 12 })],
+      [expect.objectContaining({ serverShapeId: 11 })],
+    );
+    expect(payload.annotations.shapes).toHaveLength(1);
+
+    const restored = await source.restoreBoxes!({ items: [{ image: targetImage, box: created.box }] });
+    expect(restored.restored[0].box.serverShapeId).toBe(13);
+    expect(payload.annotations.shapes).toHaveLength(2);
+    source.dispose();
   });
 });

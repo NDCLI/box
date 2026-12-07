@@ -1,8 +1,26 @@
-import { createCvatJobShapes, loadCvatViewerPayload, type CvatConnection, type CvatCreateShapeInput } from '../utils/cvatApi';
+import {
+  createCvatJobShapes,
+  deleteCvatJobShapes,
+  loadCvatViewerPayload,
+  type CvatConnection,
+  type CvatCreateShapeInput,
+  type CvatShape,
+} from '../utils/cvatApi';
 import { mapViewerPayload, sortByImageName, type ViewerPayload } from './metadata';
-import type { CVATDataset } from '../types';
+import type { CVATBox, CVATDataset } from '../types';
 import { createImageQueue } from './queue';
-import type { ViewerSource, ViewerImage, ViewerAnnotation, ViewerBox } from './types';
+import type {
+  ViewerSource,
+  ViewerImage,
+  ViewerAnnotation,
+  ViewerBox,
+  CreateBoxRequest,
+  CreateBoxResult,
+  RestoreBoxesRequest,
+  RestoreBoxesResult,
+  DeleteBoxesRequest,
+  DeleteBoxesResult,
+} from './types';
 import { openZip } from './solid/lib/zip-loader.js';
 import { parseAnnotations } from './solid/lib/annotations.js';
 
@@ -61,7 +79,62 @@ export function cvatSessionRequest(connection: Extract<CvatConnection, { mode: '
   return { serverUrl: connection.serverUrl, token: connection.token, taskId, jobId, revision, frames: mapped.images.map(image => image.frameId!) };
 }
 
-export async function createCvatSource(connection: CvatConnection, taskId: number, jobId?: number, sharedPayload?: ViewerPayload): Promise<ViewerSource> {
+function shapeToViewerBox(shape: CvatShape, labelName: string): ViewerBox {
+  const [xtl = 0, ytl = 0, xbr = 0, ybr = 0] = shape.points ?? [];
+  const id = Number.isInteger(shape.id) ? shape.id : undefined;
+  return {
+    serverShapeId: id,
+    label: labelName,
+    labelId: shape.label_id,
+    xtl,
+    ytl,
+    xbr,
+    ybr,
+    occluded: shape.occluded,
+    zOrder: shape.z_order,
+    group: shape.group,
+    source: shape.source,
+    serverAttributes: shape.attributes ? [...shape.attributes] : undefined,
+    serverPayload: id !== undefined
+      ? {
+          ...shape,
+          id,
+          attributes: shape.attributes ? [...shape.attributes] : undefined,
+        }
+      : undefined,
+  };
+}
+
+function viewerBoxToCvatBox(box: ViewerBox, index = 0): CVATBox {
+  return {
+    id: String(box.serverShapeId ?? `viewer-${index}`),
+    label: box.label,
+    shapeType: 'rectangle',
+    labelId: box.labelId,
+    serverShapeId: box.serverShapeId,
+    annotationKind: 'shape',
+    serverPayload: box.serverPayload,
+    xtl: box.xtl,
+    ytl: box.ytl,
+    xbr: box.xbr,
+    ybr: box.ybr,
+    occluded: Boolean(box.occluded),
+    z_order: box.zOrder,
+    group_id: box.group,
+    source: box.source,
+    attributes: [],
+    originalIndex: index,
+    globalIndex: index + 1,
+  };
+}
+
+export async function createCvatSource(
+  connection: CvatConnection,
+  taskId: number,
+  jobId?: number,
+  sharedPayload?: ViewerPayload,
+  onAnnotationsChanged?: (payload: ViewerPayload) => void,
+): Promise<ViewerSource> {
   if (connection.mode !== 'electron' || !window.cvatDesktop?.viewerOpen || !window.cvatDesktop.viewerFrame) {
     throw new Error('Hãy mở bản desktop CVAT Tools có ImageView.');
   }
@@ -72,7 +145,7 @@ export async function createCvatSource(connection: CvatConnection, taskId: numbe
   const queue = createImageQueue();
   const liveRequests = new Map<string, AbortController>();
   let disposed = false;
-  const labelIdByName = new Map(payload.labels.map(label => [label.name, label.id]));
+  const labelIdByName = new Map(mapped.labelOptions.map(label => [label.name, label.id]));
   const copyBoxToFrames = async ({ box, targetImages }: { box: ViewerBox; targetImages: ViewerImage[] }) => {
     const labelId = box.labelId ?? labelIdByName.get(box.label);
     if (!Number.isInteger(labelId)) {
@@ -96,14 +169,101 @@ export async function createCvatSource(connection: CvatConnection, taskId: numbe
     const created = await createCvatJobShapes(connection, taskId, jobId, shapes);
     payload.annotations.shapes = [...(payload.annotations.shapes ?? []), ...created];
     const createdBoxesByKey: Record<string, ViewerBox> = {};
-    for (const target of validTargets) {
-      createdBoxesByKey[target.key] = { ...box, labelId: labelId! };
-    }
+    validTargets.forEach((target, index) => {
+      const createdShape = created[index];
+      createdBoxesByKey[target.key] = createdShape
+        ? shapeToViewerBox(createdShape, box.label)
+        : { ...box, labelId: labelId! };
+    });
+    onAnnotationsChanged?.(payload);
     return { createdCount: created.length, createdBoxesByKey };
+  };
+
+  const createBox = async ({ targetImage, label, labelId, xtl, ytl, xbr, ybr }: CreateBoxRequest): Promise<CreateBoxResult> => {
+    if (!Number.isInteger(targetImage.frameId) || targetImage.frameId! < 0) {
+      throw new Error('Frame hiện tại không có Frame ID CVAT hợp lệ.');
+    }
+    if (!Number.isInteger(labelId)) {
+      throw new Error(`Không tìm thấy Label ID cho nhãn "${label}".`);
+    }
+    if (![xtl, ytl, xbr, ybr].every(Number.isFinite) || xbr <= xtl || ybr <= ytl) {
+      throw new Error('Tọa độ box vừa vẽ không hợp lệ.');
+    }
+    const shapes: CvatCreateShapeInput[] = [{
+      label_id: labelId,
+      frame: targetImage.frameId!,
+      type: 'rectangle',
+      points: [xtl, ytl, xbr, ybr],
+      occluded: false,
+      z_order: 0,
+      group: 0,
+      source: 'manual',
+      attributes: [],
+    }];
+    const created = await createCvatJobShapes(connection, taskId, jobId, shapes);
+    payload.annotations.shapes = [...(payload.annotations.shapes ?? []), ...created];
+    onAnnotationsChanged?.(payload);
+    return { box: shapeToViewerBox(created[0], label) };
+  };
+
+  const restoreBoxes = async ({ items }: RestoreBoxesRequest): Promise<RestoreBoxesResult> => {
+    if (items.length === 0) return { restored: [] };
+    const shapes: CvatCreateShapeInput[] = items.map(({ image, box }) => {
+      if (!Number.isInteger(image.frameId) || image.frameId! < 0) {
+        throw new Error(`Frame "${image.name}" không có Frame ID CVAT hợp lệ.`);
+      }
+      const labelId = box.labelId ?? box.serverPayload?.label_id ?? labelIdByName.get(box.label);
+      if (!Number.isInteger(labelId)) {
+        throw new Error(`Không tìm thấy Label ID cho nhãn "${box.label}".`);
+      }
+      return {
+        label_id: labelId!,
+        frame: image.frameId!,
+        type: 'rectangle',
+        points: [box.xtl, box.ytl, box.xbr, box.ybr],
+        occluded: box.occluded ?? box.serverPayload?.occluded ?? false,
+        z_order: box.zOrder ?? box.serverPayload?.z_order ?? 0,
+        group: box.group ?? box.serverPayload?.group ?? 0,
+        source: box.source ?? box.serverPayload?.source ?? 'manual',
+        attributes: box.serverAttributes ?? box.serverPayload?.attributes ?? [],
+      };
+    });
+    const created = await createCvatJobShapes(connection, taskId, jobId, shapes);
+    payload.annotations.shapes = [...(payload.annotations.shapes ?? []), ...created];
+    onAnnotationsChanged?.(payload);
+    return {
+      restored: items.map((item, index) => ({
+        key: item.image.key,
+        box: shapeToViewerBox(created[index], item.box.label),
+      })),
+    };
+  };
+
+  const deleteBoxes = async ({ items, keepBoxes }: DeleteBoxesRequest): Promise<DeleteBoxesResult> => {
+    if (items.length === 0) return { deletedShapeIds: [], backupPath: '' };
+    const deleteCvatBoxes = items.map(({ box }, index) => viewerBoxToCvatBox(box, index));
+    const deleteIds = new Set(
+      deleteCvatBoxes.map(b => b.serverShapeId).filter((id): id is number => Number.isInteger(id)),
+    );
+    const keepCvatBoxes = [...new Map(
+      keepBoxes
+        .filter(b => Number.isInteger(b.serverShapeId) && b.serverPayload && !deleteIds.has(b.serverShapeId!))
+        .map((b, index) => [b.serverShapeId!, viewerBoxToCvatBox(b, index)]),
+    ).values()];
+    const result = await deleteCvatJobShapes(connection, taskId, jobId, deleteCvatBoxes, keepCvatBoxes);
+    const removedSet = new Set(result.deletedShapeIds);
+    payload.annotations.shapes = (payload.annotations.shapes ?? []).filter(
+      shape => !Number.isInteger(shape.id) || !removedSet.has(shape.id!),
+    );
+    onAnnotationsChanged?.(payload);
+    return { deletedShapeIds: result.deletedShapeIds, backupPath: result.backupPath };
   };
 
   return resume({ ...mapped, title: `${payload.task.name}${jobId ? ` — Job #${jobId}` : ` — Task #${taskId}`}`,
     copyBoxToFrames,
+    createBox,
+    restoreBoxes,
+    deleteBoxes,
     getImage: (key, options) => {
       if (disposed) return Promise.reject(new DOMException('Session closed', 'AbortError'));
       const requestId = crypto.randomUUID();

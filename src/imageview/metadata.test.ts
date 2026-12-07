@@ -25,6 +25,16 @@ describe('ImageView filename order and CVAT frame identity', () => {
     const result = mapViewerPayload(fixture());
     expect(result.images.map(image => [image.name, image.frameId])).toEqual([['10.jpg', 1], ['2.jpg', 2], ['a.jpg', 3], ['b.jpg', 0]]);
     expect(result.annotations.images['3'].boxes[0]).toMatchObject({ label: 'car', xtl: 1, ytl: 2 });
+    expect(result.labelOptions).toEqual([{ id: 3, name: 'car', color: '#00ff00' }]);
+  });
+  it('retains serverShapeId and serverPayload including keyframe on mapped boxes', () => {
+    const payload = fixture();
+    payload.annotations.shapes = [{ id: 77, frame: 3, type: 'rectangle', label_id: 3, points: [1, 2, 20, 30], keyframe: true } as never];
+    const result = mapViewerPayload(payload);
+    expect(result.annotations.images['3'].boxes[0]).toMatchObject({
+      serverShapeId: 77,
+      serverPayload: { id: 77, frame: 3, type: 'rectangle', label_id: 3, points: [1, 2, 20, 30], keyframe: true },
+    });
   });
   it('handles nonzero Job boundaries, source step, included and deleted frames', () => {
     const payload = fixture();
