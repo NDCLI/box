@@ -56,6 +56,7 @@ export default function ViewerPage(props) {
   const [viewerTx, setViewerTx] = createSignal({ scale: 1, panX: 0, panY: 0 })
   const [viewerAnnotations, setViewerAnnotations] = createSignal(props.source.annotations)
   const [showBoxes, setShowBoxes] = createSignal(false)
+  const [hiddenBoxKeys, setHiddenBoxKeys] = createSignal(new Set())
   const [selectedBoxIndex, setSelectedBoxIndex] = createSignal(null)
   const [hoveredBoxIndex, setHoveredBoxIndex] = createSignal(null)
   const [copyDialogOpen, setCopyDialogOpen] = createSignal(false)
@@ -618,15 +619,42 @@ export default function ViewerPage(props) {
 
       if ((event.key === 'Delete' || event.key === 'Backspace') && !event.ctrlKey && !event.metaKey && !event.altKey) {
         if (showBoxes() && canDeleteBox()) {
-          const targetIdx = selectedBoxIndex() != null
-            ? selectedBoxIndex()
-            : (!drawMode() ? hoveredBoxIndex() : null)
           const boxes = currentBoxes()
-          const targetBox = targetIdx != null && targetIdx >= 0 && targetIdx < boxes.length ? boxes[targetIdx] : null
+          const selIdx = selectedBoxIndex()
+          const hoverIdx = !drawMode() ? hoveredBoxIndex() : null
+          const targetIdx = (selIdx != null && selIdx >= 0 && selIdx < boxes.length && !isBoxHidden(boxes[selIdx]))
+            ? selIdx
+            : (hoverIdx != null && hoverIdx >= 0 && hoverIdx < boxes.length && !isBoxHidden(boxes[hoverIdx]) ? hoverIdx : null)
+          const targetBox = targetIdx != null ? boxes[targetIdx] : null
           if (targetBox) {
             event.preventDefault()
             event.stopPropagation()
             void deleteBoxAt(targetBox, targetIdx)
+            return
+          }
+        }
+      }
+
+      if (event.key.toLowerCase() === 'h' && !event.ctrlKey && !event.metaKey && !event.altKey) {
+        if (event.shiftKey) {
+          if (hiddenBoxesCount() > 0) {
+            event.preventDefault()
+            unhideCurrentFrameBoxes()
+            return
+          }
+        } else if (showBoxes()) {
+          const selBox = selectedBox()
+          const hovBox = !drawMode() ? hoveredBox() : null
+          const targetBox = selBox || hovBox
+          if (targetBox) {
+            event.preventDefault()
+            const targetIdx = selBox ? selectedBoxIndex() : hoveredBoxIndex()
+            hideBox(targetBox, targetIdx)
+            return
+          }
+          if (hiddenBoxesCount() > 0) {
+            event.preventDefault()
+            unhideCurrentFrameBoxes()
             return
           }
         }
@@ -813,10 +841,12 @@ export default function ViewerPage(props) {
         return
       }
       const boxes = currentBoxes()
+      const imageKey = currentImageKey()
       let bestIndex = null
       let bestArea = Infinity
       for (let i = 0; i < boxes.length; i += 1) {
         const b = boxes[i]
+        if (isBoxHidden(b, imageKey)) continue
         if (pt.x >= b.xtl && pt.x <= b.xbr && pt.y >= b.ytl && pt.y <= b.ybr) {
           const area = (b.xbr - b.xtl) * (b.ybr - b.ytl)
           if (area < bestArea) {
@@ -1027,6 +1057,80 @@ export default function ViewerPage(props) {
 
   const currentBoxes = () => currentAnnotation()?.boxes || []
 
+  const currentImageKey = createMemo(() => {
+    const img = displayedImage()
+    return img ? (resolveAnnotationKey(img, viewerAnnotations()) ?? img.key ?? '') : ''
+  })
+
+  function getBoxVisibilityKey(imageKey, box) {
+    if (!box) return ''
+    const prefix = imageKey ?? ''
+    if (Number.isInteger(box.serverShapeId)) return `${prefix}:id:${box.serverShapeId}`
+    return `${prefix}:box:${box.label}:${box.xtl}:${box.ytl}:${box.xbr}:${box.ybr}`
+  }
+
+  function isBoxHidden(box, imageKey = currentImageKey()) {
+    const key = getBoxVisibilityKey(imageKey, box)
+    return Boolean(key && hiddenBoxKeys().has(key))
+  }
+
+  const hiddenBoxesCount = createMemo(() => {
+    const imageKey = currentImageKey()
+    const boxes = currentBoxes()
+    let count = 0
+    for (const box of boxes) {
+      if (isBoxHidden(box, imageKey)) count += 1
+    }
+    return count
+  })
+
+  function hideBox(box, boxIndex = null) {
+    if (!box) return
+    const key = getBoxVisibilityKey(currentImageKey(), box)
+    if (!key) return
+    setHiddenBoxKeys((prev) => {
+      if (prev.has(key)) return prev
+      const next = new Set(prev)
+      next.add(key)
+      return next
+    })
+    if (boxIndex != null) {
+      if (selectedBoxIndex() === boxIndex) setSelectedBoxIndex(null)
+      if (hoveredBoxIndex() === boxIndex) setHoveredBoxIndex(null)
+    } else {
+      if (selectedBox() === box) setSelectedBoxIndex(null)
+      if (hoveredBox() === box) setHoveredBoxIndex(null)
+    }
+    setCopyNotice({
+      type: 'info',
+      text: `Đã ẩn box "${box.label}" (nhấn H hoặc Shift+H khi không chọn box để hiện lại).`,
+    })
+  }
+
+  function unhideCurrentFrameBoxes() {
+    const imageKey = currentImageKey()
+    const boxes = currentBoxes()
+    if (boxes.length === 0) return 0
+    let restoredCount = 0
+    setHiddenBoxKeys((prev) => {
+      const next = new Set(prev)
+      for (const box of boxes) {
+        const key = getBoxVisibilityKey(imageKey, box)
+        if (key && next.delete(key)) {
+          restoredCount += 1
+        }
+      }
+      return restoredCount > 0 ? next : prev
+    })
+    if (restoredCount > 0) {
+      setCopyNotice({
+        type: 'info',
+        text: `Đã hiện lại ${restoredCount} box ẩn trên frame này.`,
+      })
+    }
+    return restoredCount
+  }
+
   const getLabelColor = (label) => viewerAnnotations().labels[label] || '#ff0000'
 
   const getAnnotationIdText = () => {
@@ -1089,14 +1193,32 @@ export default function ViewerPage(props) {
   const selectedBox = createMemo(() => {
     const idx = selectedBoxIndex()
     const boxes = currentBoxes()
-    return idx != null && idx >= 0 && idx < boxes.length ? boxes[idx] : null
+    const box = idx != null && idx >= 0 && idx < boxes.length ? boxes[idx] : null
+    return box && !isBoxHidden(box) ? box : null
+  })
+
+  const hoveredBox = createMemo(() => {
+    if (drawMode()) return null
+    const idx = hoveredBoxIndex()
+    const boxes = currentBoxes()
+    const box = idx != null && idx >= 0 && idx < boxes.length ? boxes[idx] : null
+    return box && !isBoxHidden(box) ? box : null
   })
 
   const activeHandleBoxIndex = createMemo(() => {
     if (!showBoxes() || !canEditAnnotations()) return null
     if (resizeDraft()) return resizeDraft().boxIndex
     if (drawMode() || drawDraft() || spacePanning()) return null
-    return hoveredBoxIndex() ?? selectedBoxIndex()
+    const boxes = currentBoxes()
+    const hoverIdx = hoveredBoxIndex()
+    if (hoverIdx != null && hoverIdx >= 0 && hoverIdx < boxes.length && !isBoxHidden(boxes[hoverIdx])) {
+      return hoverIdx
+    }
+    const selIdx = selectedBoxIndex()
+    if (selIdx != null && selIdx >= 0 && selIdx < boxes.length && !isBoxHidden(boxes[selIdx])) {
+      return selIdx
+    }
+    return null
   })
 
   const activeHandleBox = createMemo(() => {
@@ -2243,6 +2365,16 @@ export default function ViewerPage(props) {
                         Xóa box
                       </button>
                     </Show>
+                    <Show when={hiddenBoxesCount() > 0}>
+                      <button
+                        type="button"
+                        class="box-unhide-btn"
+                        onClick={() => unhideCurrentFrameBoxes()}
+                        title="Hiện lại tất cả box đang ẩn trên frame này (H hoặc Shift+H)"
+                      >
+                        {`Hiện ${hiddenBoxesCount()} box ẩn (H)`}
+                      </button>
+                    </Show>
                     <Show when={canCopyBox() && copiedBox()}>
                       <div class="box-paste-group">
                         <button
@@ -2278,7 +2410,7 @@ export default function ViewerPage(props) {
                         fallback={
                           <Show
                             when={selectedBox()}
-                            fallback={<span>Hover/click box để sửa · N vẽ · Del xóa · Ctrl+Z hoàn tác</span>}
+                            fallback={<span>Hover/click box để sửa · N vẽ · H ẩn box · Del xóa · Ctrl+Z hoàn tác</span>}
                           >
                             <span>
                               {selectedBox().label} · {Math.round(selectedBox().xbr - selectedBox().xtl)}×{Math.round(selectedBox().ybr - selectedBox().ytl)}px
@@ -2537,59 +2669,62 @@ export default function ViewerPage(props) {
                     <g transform={annotationTransform()}>
                       <For each={currentBoxes()}>
                         {(box, index) => {
+                          const hidden = () => isBoxHidden(box)
                           const labelColor = () => getLabelColor(box.label)
                           const isSelected = () => selectedBoxIndex() === index()
                           const isHovered = () => !drawMode() && hoveredBoxIndex() === index()
                           return (
-                            <>
-                              <rect
-                                x={box.xtl}
-                                y={box.ytl}
-                                width={box.xbr - box.xtl}
-                                height={box.ybr - box.ytl}
-                                fill={
-                                  isSelected()
-                                    ? 'rgba(59, 130, 246, 0.18)'
-                                    : isHovered()
-                                      ? 'rgba(59, 130, 246, 0.08)'
-                                      : 'transparent'
-                                }
-                                stroke={labelColor()}
-                                stroke-width={isSelected() ? 3 : isHovered() ? 2.5 : 2}
-                                vector-effect="non-scaling-stroke"
-                                style={{
-                                  'pointer-events': (canEditAnnotations() && !drawMode()) ? 'auto' : 'none',
-                                  cursor: (canEditAnnotations() && !drawMode())
-                                    ? (canResizeBox() ? 'move' : 'pointer')
-                                    : 'default',
-                                }}
-                                onMouseDown={(e) => handleBoxMouseDown(e, index())}
-                                onClick={(e) => {
-                                  if (!canEditAnnotations() || drawMode()) return
-                                  e.stopPropagation()
-                                  if (suppressNextBoxClick) {
-                                    suppressNextBoxClick = false
-                                    return
-                                  }
-                                  setSelectedBoxIndex(isSelected() ? null : index())
-                                  setCopyNotice(null)
-                                }}
-                              />
-                              <Show when={isSelected()}>
+                            <Show when={!hidden()}>
+                              <>
                                 <rect
                                   x={box.xtl}
                                   y={box.ytl}
                                   width={box.xbr - box.xtl}
                                   height={box.ybr - box.ytl}
-                                  fill="none"
-                                  stroke="#ffffff"
-                                  stroke-width={2}
+                                  fill={
+                                    isSelected()
+                                      ? 'rgba(59, 130, 246, 0.18)'
+                                      : isHovered()
+                                        ? 'rgba(59, 130, 246, 0.08)'
+                                        : 'transparent'
+                                  }
+                                  stroke={labelColor()}
+                                  stroke-width={isSelected() ? 3 : isHovered() ? 2.5 : 2}
                                   vector-effect="non-scaling-stroke"
-                                  stroke-dasharray="6 4"
-                                  style={{ 'pointer-events': 'none' }}
+                                  style={{
+                                    'pointer-events': (canEditAnnotations() && !drawMode()) ? 'auto' : 'none',
+                                    cursor: (canEditAnnotations() && !drawMode())
+                                      ? (canResizeBox() ? 'move' : 'pointer')
+                                      : 'default',
+                                  }}
+                                  onMouseDown={(e) => handleBoxMouseDown(e, index())}
+                                  onClick={(e) => {
+                                    if (!canEditAnnotations() || drawMode()) return
+                                    e.stopPropagation()
+                                    if (suppressNextBoxClick) {
+                                      suppressNextBoxClick = false
+                                      return
+                                    }
+                                    setSelectedBoxIndex(isSelected() ? null : index())
+                                    setCopyNotice(null)
+                                  }}
                                 />
-                              </Show>
-                            </>
+                                <Show when={isSelected()}>
+                                  <rect
+                                    x={box.xtl}
+                                    y={box.ytl}
+                                    width={box.xbr - box.xtl}
+                                    height={box.ybr - box.ytl}
+                                    fill="none"
+                                    stroke="#ffffff"
+                                    stroke-width={2}
+                                    vector-effect="non-scaling-stroke"
+                                    stroke-dasharray="6 4"
+                                    style={{ 'pointer-events': 'none' }}
+                                  />
+                                </Show>
+                              </>
+                            </Show>
                           )
                         }}
                       </For>
@@ -2687,12 +2822,14 @@ export default function ViewerPage(props) {
                     <g>
                       <For each={currentBoxes()}>
                         {(box) => (
-                          <AnnotationLabel
-                            x={box.xtl}
-                            y={box.ytl}
-                            color={getLabelColor(box.label)}
-                            text={box.label}
-                          />
+                          <Show when={!isBoxHidden(box)}>
+                            <AnnotationLabel
+                              x={box.xtl}
+                              y={box.ytl}
+                              color={getLabelColor(box.label)}
+                              text={box.label}
+                            />
+                          </Show>
                         )}
                       </For>
                       <For each={currentPendingBoxes()}>

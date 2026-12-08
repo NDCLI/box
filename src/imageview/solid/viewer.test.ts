@@ -1029,4 +1029,90 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
       }
     }
   });
+
+  it('hides only hovered or selected box with H key and restores with H, Shift+H, or .box-unhide-btn', async () => {
+    const { source, deleteBoxes } = createMockSource();
+    source.annotations.images['0'].boxes.push({
+      serverShapeId: 51,
+      label: 'person',
+      labelId: 2,
+      xtl: 100,
+      ytl: 100,
+      xbr: 150,
+      ybr: 150,
+      serverPayload: { id: 51, label_id: 2, frame: 0, type: 'rectangle', points: [100, 100, 150, 150] },
+    });
+
+    handle = mountViewer(host, source);
+    await flush();
+
+    const shadow = host.shadowRoot!;
+    const stage = mockStageBounds(shadow);
+
+    (shadow.querySelector('.box-toggle-btn') as HTMLButtonElement).click();
+    await flush();
+
+    expect(shadow.querySelectorAll('svg rect:not(.resize-handle)').length).toBe(2);
+    expect(Array.from(shadow.querySelectorAll('svg text')).map((el) => el.textContent)).toEqual(['car', 'person']);
+
+    // Hover over 'car' (10, 10, 50, 50) and press 'h' -> hides ONLY 'car'
+    stage.dispatchEvent(new MouseEvent('mousemove', { clientX: 25, clientY: 25, bubbles: true, composed: true }));
+    await flush();
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'h', bubbles: true, composed: true }));
+    await flush();
+
+    expect(shadow.querySelectorAll('svg rect:not(.resize-handle)').length).toBe(1);
+    expect(Array.from(shadow.querySelectorAll('svg text')).map((el) => el.textContent)).toEqual(['person']);
+    const unhideBtn = shadow.querySelector('.box-unhide-btn') as HTMLButtonElement;
+    expect(unhideBtn).toBeTruthy();
+    expect(unhideBtn.textContent).toContain('Hiện 1 box ẩn (H)');
+
+    // Hidden box must not be hovered or deleted at (25, 25)
+    stage.dispatchEvent(new MouseEvent('mousemove', { clientX: 25, clientY: 25, bubbles: true, composed: true }));
+    await flush();
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Delete', bubbles: true, composed: true }));
+    await flush();
+    expect(deleteBoxes).not.toHaveBeenCalled();
+
+    // Move cursor to empty area and press 'h' -> restores all hidden boxes on frame
+    stage.dispatchEvent(new MouseEvent('mousemove', { clientX: 180, clientY: 180, bubbles: true, composed: true }));
+    await flush();
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'h', bubbles: true, composed: true }));
+    await flush();
+
+    expect(shadow.querySelectorAll('svg rect:not(.resize-handle)').length).toBe(2);
+    expect(Array.from(shadow.querySelectorAll('svg text')).map((el) => el.textContent)).toEqual(['car', 'person']);
+    expect(shadow.querySelector('.box-unhide-btn')).toBeNull();
+
+    // Click to select 'person' (second rect), press 'h' -> hides ONLY 'person'
+    const rects = shadow.querySelectorAll('svg rect:not(.resize-handle)');
+    (rects[1] as SVGRectElement).dispatchEvent(new MouseEvent('click', { bubbles: true, composed: true }));
+    await flush();
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'h', bubbles: true, composed: true }));
+    await flush();
+
+    expect(shadow.querySelectorAll('svg rect:not(.resize-handle)').length).toBe(1);
+    expect(Array.from(shadow.querySelectorAll('svg text')).map((el) => el.textContent)).toEqual(['car']);
+    expect(shadow.querySelector('.box-unhide-btn')).toBeTruthy();
+
+    // Press Shift+H -> restores all hidden boxes even if another box is hovered
+    stage.dispatchEvent(new MouseEvent('mousemove', { clientX: 25, clientY: 25, bubbles: true, composed: true }));
+    await flush();
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'H', shiftKey: true, bubbles: true, composed: true }));
+    await flush();
+
+    expect(shadow.querySelectorAll('svg rect:not(.resize-handle)').length).toBe(2);
+    expect(shadow.querySelector('.box-unhide-btn')).toBeNull();
+
+    // Hide 'car' again and click .box-unhide-btn -> restores all hidden boxes
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'h', bubbles: true, composed: true }));
+    await flush();
+    expect(shadow.querySelectorAll('svg rect:not(.resize-handle)').length).toBe(1);
+
+    (shadow.querySelector('.box-unhide-btn') as HTMLButtonElement).click();
+    await flush();
+
+    expect(shadow.querySelectorAll('svg rect:not(.resize-handle)').length).toBe(2);
+    expect(shadow.querySelector('.box-unhide-btn')).toBeNull();
+  });
 });

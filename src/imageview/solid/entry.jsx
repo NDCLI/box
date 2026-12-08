@@ -83,6 +83,8 @@ export function mountViewer(host, source, translate = text => text) {
     .viewer-annotation-bar .box-delete-btn { height: 28px; padding: 2px 10px; font-size: 11px; font-weight: 600; border-radius: 6px; border: 1px solid var(--status-danger-border, rgba(244,63,94,0.48)); background: var(--status-danger-subtle, rgba(244,63,94,0.16)); color: var(--status-danger-text, #fda4af); }
     .viewer-annotation-bar .box-delete-btn:hover:not(:disabled) { background: var(--status-danger, #f43f5e); border-color: var(--status-danger, #f43f5e); color: #ffffff; }
     .viewer-annotation-bar .box-delete-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+    .viewer-annotation-bar .box-unhide-btn { height: 26px; padding: 2px 10px; font-size: 11px; font-weight: 600; border-radius: 999px; border: 1px solid var(--accent-border, rgba(59,130,246,0.45)); background: var(--accent-subtle, rgba(59,130,246,0.16)); color: var(--accent-text, #93c5fd); cursor: pointer; white-space: nowrap; }
+    .viewer-annotation-bar .box-unhide-btn:hover { background: var(--accent-primary, #3b82f6); border-color: var(--accent-primary, #3b82f6); color: #ffffff; }
     .box-paste-group { display: inline-flex; align-items: center; border-radius: 6px; overflow: hidden; border: 1px solid var(--status-warning-border, rgba(245,158,11,0.5)); background: var(--status-warning-subtle, rgba(245,158,11,0.16)); }
     .box-paste-btn { height: 26px; padding: 0 9px; font-size: 11px; font-weight: 600; border: none; background: transparent; color: var(--status-warning-text, #fcd34d); }
     .box-paste-btn:hover:not(:disabled) { background: var(--status-warning, #f59e0b); color: #ffffff; }
