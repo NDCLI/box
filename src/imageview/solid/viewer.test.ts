@@ -801,7 +801,7 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
     expect((shadow.querySelector('svg rect') as SVGRectElement).getAttribute('width')).toBe('190');
   });
 
-  it('auto-selects newly drawn box and allows resizing via handles while remaining in drawMode', async () => {
+  it('auto-exits draw mode after 1 box drawn via N shortcut, auto-selects it, and allows immediate resizing', async () => {
     const { source, createBox, updateBox } = createMockSource();
     handle = mountViewer(host, source);
     await flush();
@@ -809,9 +809,9 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
     const shadow = host.shadowRoot!;
     const stage = mockStageBounds(shadow);
 
-    // Activate Draw Box mode
+    // Activate Draw Box mode with N key
     const drawBtn = shadow.querySelector('.box-draw-btn') as HTMLButtonElement;
-    drawBtn.click();
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'n', bubbles: true, composed: true }));
     await flush();
     expect(drawBtn.getAttribute('aria-pressed')).toBe('true');
 
@@ -825,13 +825,14 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
     await flush();
 
     expect(createBox).toHaveBeenCalledTimes(1);
-    expect(drawBtn.getAttribute('aria-pressed')).toBe('true');
+    // Auto-exits drawMode after 1 box
+    expect(drawBtn.getAttribute('aria-pressed')).toBe('false');
 
-    // 8 resize handles appear immediately while still in drawMode
+    // 8 resize handles appear immediately on the newly selected box
     const handles = shadow.querySelectorAll('svg rect.resize-handle');
     expect(handles.length).toBe(8);
 
-    // Drag SE handle from (100, 110) to (150, 160) while still in drawMode
+    // Drag SE handle from (100, 110) to (150, 160)
     const seHandle = shadow.querySelector('svg rect.resize-handle[data-handle="se"]') as SVGRectElement;
     seHandle.dispatchEvent(new MouseEvent('mousedown', { button: 0, clientX: 100, clientY: 110, bubbles: true, composed: true }));
     await flush();
@@ -847,9 +848,120 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
       xbr: 150,
       ybr: 160,
     });
-    expect(drawBtn.getAttribute('aria-pressed')).toBe('true');
     const drawnRect = shadow.querySelectorAll('svg rect')[1] as SVGRectElement;
     expect(drawnRect.getAttribute('width')).toBe('130');
     expect(drawnRect.getAttribute('height')).toBe('130');
+  });
+
+  it('shows 8 resize handles on hover without selecting and resizes directly on handle drag', async () => {
+    const { source, updateBox } = createMockSource();
+    handle = mountViewer(host, source);
+    await flush();
+
+    const shadow = host.shadowRoot!;
+    const stage = mockStageBounds(shadow);
+
+    (shadow.querySelector('.box-toggle-btn') as HTMLButtonElement).click();
+    await flush();
+    expect(shadow.querySelectorAll('svg rect.resize-handle').length).toBe(0);
+
+    // Hover over box (10, 10, 50, 50) without clicking
+    stage.dispatchEvent(new MouseEvent('mousemove', { clientX: 30, clientY: 30, bubbles: true, composed: true }));
+    await flush();
+
+    const handles = shadow.querySelectorAll('svg rect.resize-handle');
+    expect(handles.length).toBe(8);
+
+    // Drag SE handle directly from hovered state
+    const seHandle = shadow.querySelector('svg rect.resize-handle[data-handle="se"]') as SVGRectElement;
+    seHandle.dispatchEvent(new MouseEvent('mousedown', { button: 0, clientX: 50, clientY: 50, bubbles: true, composed: true }));
+    await flush();
+    window.dispatchEvent(new MouseEvent('mousemove', { clientX: 90, clientY: 80, bubbles: true }));
+    await flush();
+    window.dispatchEvent(new MouseEvent('mouseup', { button: 0, clientX: 90, clientY: 80, bubbles: true }));
+    await flush();
+
+    expect(updateBox).toHaveBeenCalledTimes(1);
+    expect(updateBox.mock.calls[0][0]).toMatchObject({
+      xtl: 10,
+      ytl: 10,
+      xbr: 90,
+      ybr: 80,
+    });
+  });
+
+  it('moves box by dragging body with clamping and supports Undo/Redo', async () => {
+    const { source, updateBox } = createMockSource();
+    handle = mountViewer(host, source);
+    await flush();
+
+    const shadow = host.shadowRoot!;
+    mockStageBounds(shadow);
+
+    (shadow.querySelector('.box-toggle-btn') as HTMLButtonElement).click();
+    await flush();
+
+    const boxRect = shadow.querySelector('svg rect') as SVGRectElement;
+    // Drag box (10, 10, 50, 50) by (+180, +170) -> clamped to (160, 160, 200, 200) preserving 40x40 size
+    boxRect.dispatchEvent(new MouseEvent('mousedown', { button: 0, clientX: 25, clientY: 25, bubbles: true, composed: true }));
+    window.dispatchEvent(new MouseEvent('mousemove', { clientX: 205, clientY: 195, bubbles: true }));
+    await flush();
+    expect(shadow.textContent).toContain('car · 40×40');
+
+    window.dispatchEvent(new MouseEvent('mouseup', { button: 0, clientX: 205, clientY: 195, bubbles: true }));
+    await flush();
+
+    expect(updateBox).toHaveBeenCalledTimes(1);
+    expect(updateBox.mock.calls[0][0]).toMatchObject({
+      xtl: 160,
+      ytl: 160,
+      xbr: 200,
+      ybr: 200,
+    });
+
+    // Undo move via Ctrl+Z -> reverts to (10, 10, 50, 50)
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', ctrlKey: true, bubbles: true, composed: true }));
+    await flush();
+    expect(updateBox).toHaveBeenCalledTimes(2);
+    expect(updateBox.mock.calls[1][0]).toMatchObject({
+      xtl: 10,
+      ytl: 10,
+      xbr: 50,
+      ybr: 50,
+    });
+
+    // Redo move via Ctrl+Y -> re-applies (160, 160, 200, 200)
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'y', ctrlKey: true, bubbles: true, composed: true }));
+    await flush();
+    expect(updateBox).toHaveBeenCalledTimes(3);
+    expect(updateBox.mock.calls[2][0]).toMatchObject({
+      xtl: 160,
+      ytl: 160,
+      xbr: 200,
+      ybr: 200,
+    });
+  });
+
+  it('deletes hovered box with Delete key without prior click selection', async () => {
+    const { source, deleteBoxes } = createMockSource();
+    handle = mountViewer(host, source);
+    await flush();
+
+    const shadow = host.shadowRoot!;
+    const stage = mockStageBounds(shadow);
+
+    (shadow.querySelector('.box-toggle-btn') as HTMLButtonElement).click();
+    await flush();
+
+    // Hover over box (10, 10, 50, 50)
+    stage.dispatchEvent(new MouseEvent('mousemove', { clientX: 25, clientY: 25, bubbles: true, composed: true }));
+    await flush();
+
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Delete', bubbles: true, composed: true }));
+    await flush();
+
+    expect(deleteBoxes).toHaveBeenCalledTimes(1);
+    expect(deleteBoxes.mock.calls[0][0].items[0].box.serverShapeId).toBe(50);
+    expect(shadow.querySelectorAll('svg rect').length).toBe(0);
   });
 });

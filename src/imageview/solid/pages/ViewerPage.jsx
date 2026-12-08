@@ -57,6 +57,7 @@ export default function ViewerPage(props) {
   const [viewerAnnotations, setViewerAnnotations] = createSignal(props.source.annotations)
   const [showBoxes, setShowBoxes] = createSignal(false)
   const [selectedBoxIndex, setSelectedBoxIndex] = createSignal(null)
+  const [hoveredBoxIndex, setHoveredBoxIndex] = createSignal(null)
   const [copyDialogOpen, setCopyDialogOpen] = createSignal(false)
   const [colorPanelOpen, setColorPanelOpen] = createSignal(false)
   const [colorSettings, setColorSettings] = createSignal(loadSavedColorSettings())
@@ -222,6 +223,7 @@ export default function ViewerPage(props) {
       activeResizeCleanup = null
     }
     setResizeDraft(null)
+    if (!viewerDrag) document.body.style.cursor = ''
   }
 
   const activeImage = () => {
@@ -599,11 +601,18 @@ export default function ViewerPage(props) {
       }
 
       if ((event.key === 'Delete' || event.key === 'Backspace') && !event.ctrlKey && !event.metaKey && !event.altKey) {
-        if (showBoxes() && selectedBox() && canDeleteBox()) {
-          event.preventDefault()
-          event.stopPropagation()
-          void handleDeleteSelectedBox()
-          return
+        if (showBoxes() && canDeleteBox()) {
+          const targetIdx = selectedBoxIndex() != null
+            ? selectedBoxIndex()
+            : (!drawMode() ? hoveredBoxIndex() : null)
+          const boxes = currentBoxes()
+          const targetBox = targetIdx != null && targetIdx >= 0 && targetIdx < boxes.length ? boxes[targetIdx] : null
+          if (targetBox) {
+            event.preventDefault()
+            event.stopPropagation()
+            void deleteBoxAt(targetBox, targetIdx)
+            return
+          }
         }
       }
 
@@ -630,7 +639,7 @@ export default function ViewerPage(props) {
         }
       }
 
-      if (!event.ctrlKey && !event.metaKey && !event.altKey && event.key.toLowerCase() === 'b') {
+      if (!event.ctrlKey && !event.metaKey && !event.altKey && ['b', 'n'].includes(event.key.toLowerCase())) {
         if (canDrawBox()) {
           event.preventDefault()
           toggleDrawMode()
@@ -776,6 +785,31 @@ export default function ViewerPage(props) {
 
     if (drawMode() && !drawDraft()) {
       setCursorImagePos(toImageCoords(event.clientX, event.clientY))
+      return
+    }
+
+    if (!drawMode() && !resizeDraft() && !viewerDrag && showBoxes() && canEditAnnotations()) {
+      const target = event.composedPath?.()[0] || event.target
+      if (target?.classList?.contains?.('resize-handle')) return
+      const pt = toImageCoords(event.clientX, event.clientY)
+      if (!pt) {
+        setHoveredBoxIndex(null)
+        return
+      }
+      const boxes = currentBoxes()
+      let bestIndex = null
+      let bestArea = Infinity
+      for (let i = 0; i < boxes.length; i += 1) {
+        const b = boxes[i]
+        if (pt.x >= b.xtl && pt.x <= b.xbr && pt.y >= b.ytl && pt.y <= b.ybr) {
+          const area = (b.xbr - b.xtl) * (b.ybr - b.ytl)
+          if (area < bestArea) {
+            bestArea = area
+            bestIndex = i
+          }
+        }
+      }
+      setHoveredBoxIndex(bestIndex)
     }
   }
 
@@ -786,6 +820,7 @@ export default function ViewerPage(props) {
 
   function handleViewerMouseLeave() {
     setCursorImagePos(null)
+    if (!resizeDraft()) setHoveredBoxIndex(null)
     handleViewerMouseUp()
   }
 
@@ -1041,9 +1076,23 @@ export default function ViewerPage(props) {
     return idx != null && idx >= 0 && idx < boxes.length ? boxes[idx] : null
   })
 
+  const activeHandleBoxIndex = createMemo(() => {
+    if (!showBoxes() || !canEditAnnotations()) return null
+    if (resizeDraft()) return resizeDraft().boxIndex
+    if (drawMode() || drawDraft() || spacePanning()) return null
+    return hoveredBoxIndex() ?? selectedBoxIndex()
+  })
+
+  const activeHandleBox = createMemo(() => {
+    const idx = activeHandleBoxIndex()
+    const boxes = currentBoxes()
+    return idx != null && idx >= 0 && idx < boxes.length ? boxes[idx] : null
+  })
+
   createEffect(() => {
     viewerIndex()
     setSelectedBoxIndex(null)
+    setHoveredBoxIndex(null)
     setCopyDialogOpen(false)
     cancelActiveDraw()
     cancelActiveResize()
@@ -1053,6 +1102,7 @@ export default function ViewerPage(props) {
   createEffect(() => {
     if (!showBoxes()) {
       setSelectedBoxIndex(null)
+      setHoveredBoxIndex(null)
       setCopyDialogOpen(false)
       setDrawMode(false)
       cancelActiveDraw()
@@ -1067,6 +1117,7 @@ export default function ViewerPage(props) {
     setDrawMode(next)
     if (next) {
       setShowBoxes(true)
+      setHoveredBoxIndex(null)
       setCopyDialogOpen(false)
       cancelActiveResize()
     } else {
@@ -1190,9 +1241,26 @@ export default function ViewerPage(props) {
     }
   }
 
+  function computeMovedBounds(originalBox, dx, dy, maxW, maxH) {
+    const roundCoord = (v) => Math.round(v * 100) / 100
+    const w = originalBox.xbr - originalBox.xtl
+    const h = originalBox.ybr - originalBox.ytl
+    let xtl = originalBox.xtl + dx
+    let ytl = originalBox.ytl + dy
+    if (maxW > 0) xtl = clamp(xtl, 0, Math.max(0, maxW - w))
+    if (maxH > 0) ytl = clamp(ytl, 0, Math.max(0, maxH - h))
+    return {
+      xtl: roundCoord(xtl),
+      ytl: roundCoord(ytl),
+      xbr: roundCoord(xtl + w),
+      ybr: roundCoord(ytl + h),
+    }
+  }
+
   async function commitResizedBox(draft) {
     if (!canResizeBox() || !draft?.image) return
     setCopyNotice(null)
+    const isMove = draft.handle === 'move'
     try {
       await enqueueMutation(async () => {
         const result = await props.source.updateBox({
@@ -1206,7 +1274,7 @@ export default function ViewerPage(props) {
         replaceBoxInAnnotations(draft.imageKey, draft.originalBox, result.box)
         pushHistory({
           kind: 'update',
-          label: `Đổi kích thước box "${draft.originalBox.label}"`,
+          label: `${isMove ? 'Di chuyển' : 'Đổi kích thước'} box "${draft.originalBox.label}"`,
           image: draft.image,
           imageKey: draft.imageKey,
           beforeBox: draft.originalBox,
@@ -1215,7 +1283,7 @@ export default function ViewerPage(props) {
         })
         setCopyNotice({
           type: 'info',
-          text: `Đã cập nhật kích thước box "${draft.originalBox.label}".`,
+          text: `${isMove ? 'Đã di chuyển' : 'Đã cập nhật kích thước'} box "${draft.originalBox.label}".`,
         })
       })
     } catch (err) {
@@ -1226,16 +1294,18 @@ export default function ViewerPage(props) {
     }
   }
 
-  function startBoxResize(event, handleId) {
+  function startBoxResize(event, handleId, targetBoxIndex = hoveredBoxIndex() ?? selectedBoxIndex()) {
     if (event.button !== 0 || !showBoxes() || !canResizeBox() || drawDraft() || spacePanning() || editBusy()) return
     const img = displayedImage()
     const ann = currentAnnotation()
-    const box = selectedBox()
-    const boxIndex = selectedBoxIndex()
+    const boxes = currentBoxes()
+    const boxIndex = targetBoxIndex
+    const box = boxIndex != null && boxIndex >= 0 && boxIndex < boxes.length ? boxes[boxIndex] : null
     if (!img || !box || boxIndex == null) return
 
     event.stopPropagation()
     event.preventDefault()
+    setSelectedBoxIndex(boxIndex)
 
     const imageKey = resolveAnnotationKey(img, viewerAnnotations()) ?? img.key
     const maxW = ann && ann.width ? ann.width : (img.width || 0)
@@ -1274,6 +1344,85 @@ export default function ViewerPage(props) {
       const draft = untrack(resizeDraft)
       cancelActiveResize()
       if (!draft) return
+      const changed =
+        Math.abs(draft.xtl - draft.originalBox.xtl) >= 0.01 ||
+        Math.abs(draft.ytl - draft.originalBox.ytl) >= 0.01 ||
+        Math.abs(draft.xbr - draft.originalBox.xbr) >= 0.01 ||
+        Math.abs(draft.ybr - draft.originalBox.ybr) >= 0.01
+      if (!changed) return
+      void commitResizedBox(draft)
+    }
+
+    window.addEventListener('mousemove', onWindowMouseMove)
+    window.addEventListener('mouseup', onWindowMouseUp)
+    activeResizeCleanup = () => {
+      window.removeEventListener('mousemove', onWindowMouseMove)
+      window.removeEventListener('mouseup', onWindowMouseUp)
+    }
+  }
+
+  let suppressNextBoxClick = false
+
+  function handleBoxMouseDown(event, boxIndex) {
+    if (!canEditAnnotations() || drawMode()) return
+    event.stopPropagation()
+    if (event.button !== 0 || spacePanning() || !canResizeBox() || editBusy()) return
+    const img = displayedImage()
+    const ann = currentAnnotation()
+    const boxes = currentBoxes()
+    const box = boxIndex >= 0 && boxIndex < boxes.length ? boxes[boxIndex] : null
+    const startPt = toImageCoords(event.clientX, event.clientY)
+    if (!img || !box || !startPt) return
+
+    event.preventDefault()
+    const startClientX = event.clientX
+    const startClientY = event.clientY
+    const imageKey = resolveAnnotationKey(img, viewerAnnotations()) ?? img.key
+    const maxW = ann && ann.width ? ann.width : (img.width || 0)
+    const maxH = ann && ann.height ? ann.height : (img.height || 0)
+    let moved = false
+
+    cancelActiveResize()
+
+    const onWindowMouseMove = (moveEvent) => {
+      const dist = Math.hypot(moveEvent.clientX - startClientX, moveEvent.clientY - startClientY)
+      if (!moved) {
+        if (dist < 3) return
+        moved = true
+        suppressNextBoxClick = true
+        setSelectedBoxIndex(boxIndex)
+        document.body.style.cursor = 'move'
+        setResizeDraft({
+          image: img,
+          imageKey,
+          boxIndex,
+          originalBox: box,
+          handle: 'move',
+          xtl: box.xtl,
+          ytl: box.ytl,
+          xbr: box.xbr,
+          ybr: box.ybr,
+          navigateIndex: viewerIndex(),
+        })
+      }
+      const pt = toImageCoords(moveEvent.clientX, moveEvent.clientY)
+      if (!pt) return
+      setResizeDraft((prev) => (
+        prev
+          ? { ...prev, ...computeMovedBounds(prev.originalBox, pt.x - startPt.x, pt.y - startPt.y, maxW, maxH) }
+          : null
+      ))
+    }
+
+    const onWindowMouseUp = (upEvent) => {
+      if (upEvent.button === 2) {
+        cancelActiveResize()
+        return
+      }
+      if (upEvent.button !== 0) return
+      const draft = untrack(resizeDraft)
+      cancelActiveResize()
+      if (!moved || !draft) return
       const changed =
         Math.abs(draft.xtl - draft.originalBox.xtl) >= 0.01 ||
         Math.abs(draft.ytl - draft.originalBox.ytl) >= 0.01 ||
@@ -1443,9 +1592,12 @@ export default function ViewerPage(props) {
           ybr,
         })
         appendBoxesToAnnotations([{ key: targetKey, box: result.box }])
+        setDrawMode(false)
+        cancelActiveDraw()
+        setCursorImagePos(null)
         const currentImg = displayedImage()
         const currentKey = resolveAnnotationKey(currentImg, viewerAnnotations()) ?? currentImg?.key
-        if (currentKey === targetKey && !drawDraft()) {
+        if (currentKey === targetKey) {
           const boxes = findAnnotationForImage(currentImg, viewerAnnotations())?.boxes ?? []
           const newIndex = boxes.lastIndexOf(result.box)
           if (newIndex >= 0) {
@@ -1481,8 +1633,7 @@ export default function ViewerPage(props) {
     })
   }
 
-  async function handleDeleteSelectedBox() {
-    const box = selectedBox()
+  async function deleteBoxAt(box, boxIndex) {
     const target = displayedImage()
     const targetIndex = displayedViewerIndex()
     if (!box || !target || !canDeleteBox() || editBusy()) return
@@ -1494,7 +1645,8 @@ export default function ViewerPage(props) {
       return
     }
     const targetKey = resolveAnnotationKey(target, viewerAnnotations()) ?? target.key
-    setSelectedBoxIndex(null)
+    if (selectedBoxIndex() === boxIndex) setSelectedBoxIndex(null)
+    setHoveredBoxIndex(null)
     setCopyDialogOpen(false)
     setCopyNotice(null)
 
@@ -1526,6 +1678,10 @@ export default function ViewerPage(props) {
         text: err instanceof Error ? err.message : String(err),
       })
     }
+  }
+
+  async function handleDeleteSelectedBox() {
+    await deleteBoxAt(selectedBox(), selectedBoxIndex())
   }
 
   function focusActionFrame(action) {
@@ -1884,7 +2040,7 @@ export default function ViewerPage(props) {
                       type="button"
                       class={`box-draw-btn ${drawMode() ? 'active' : ''}`}
                       onClick={() => toggleDrawMode()}
-                      title={drawMode() ? 'Thoát chế độ vẽ box (Esc)' : 'Vẽ box mới (B)'}
+                      title={drawMode() ? 'Thoát chế độ vẽ box (Esc)' : 'Vẽ box mới (N)'}
                       aria-pressed={drawMode()}
                     >
                       {drawMode() ? 'Đang vẽ' : 'Vẽ box'}
@@ -1942,7 +2098,7 @@ export default function ViewerPage(props) {
                           type="button"
                           class={`viewer-mode-btn ${drawMode() ? 'active' : ''}`}
                           onClick={() => toggleDrawMode(true)}
-                          title="Chế độ vẽ box mới (B)"
+                          title="Chế độ vẽ box mới (N)"
                         >
                           Vẽ box
                         </button>
@@ -2053,7 +2209,7 @@ export default function ViewerPage(props) {
                         fallback={
                           <Show
                             when={selectedBox()}
-                            fallback={<span>Click box để chọn · B vẽ · Del xóa · Ctrl+Z hoàn tác</span>}
+                            fallback={<span>Hover/click box để sửa · N vẽ · Del xóa · Ctrl+Z hoàn tác</span>}
                           >
                             <span>
                               {selectedBox().label} · {Math.round(selectedBox().xbr - selectedBox().xtl)}×{Math.round(selectedBox().ybr - selectedBox().ytl)}px
@@ -2314,6 +2470,7 @@ export default function ViewerPage(props) {
                         {(box, index) => {
                           const labelColor = () => getLabelColor(box.label)
                           const isSelected = () => selectedBoxIndex() === index()
+                          const isHovered = () => !drawMode() && hoveredBoxIndex() === index()
                           return (
                             <>
                               <rect
@@ -2321,20 +2478,30 @@ export default function ViewerPage(props) {
                                 y={box.ytl}
                                 width={box.xbr - box.xtl}
                                 height={box.ybr - box.ytl}
-                                fill={isSelected() ? 'rgba(59, 130, 246, 0.18)' : 'transparent'}
+                                fill={
+                                  isSelected()
+                                    ? 'rgba(59, 130, 246, 0.18)'
+                                    : isHovered()
+                                      ? 'rgba(59, 130, 246, 0.08)'
+                                      : 'transparent'
+                                }
                                 stroke={labelColor()}
-                                stroke-width={isSelected() ? 3 : 2}
+                                stroke-width={isSelected() ? 3 : isHovered() ? 2.5 : 2}
                                 vector-effect="non-scaling-stroke"
                                 style={{
                                   'pointer-events': (canEditAnnotations() && !drawMode()) ? 'auto' : 'none',
-                                  cursor: (canEditAnnotations() && !drawMode()) ? 'pointer' : 'default',
+                                  cursor: (canEditAnnotations() && !drawMode())
+                                    ? (canResizeBox() ? 'move' : 'pointer')
+                                    : 'default',
                                 }}
-                                onMouseDown={(e) => {
-                                  if (canEditAnnotations() && !drawMode()) e.stopPropagation()
-                                }}
+                                onMouseDown={(e) => handleBoxMouseDown(e, index())}
                                 onClick={(e) => {
                                   if (!canEditAnnotations() || drawMode()) return
                                   e.stopPropagation()
+                                  if (suppressNextBoxClick) {
+                                    suppressNextBoxClick = false
+                                    return
+                                  }
                                   setSelectedBoxIndex(isSelected() ? null : index())
                                   setCopyNotice(null)
                                 }}
@@ -2497,11 +2664,12 @@ export default function ViewerPage(props) {
                           />
                         )}
                       </Show>
-                      <Show when={showBoxes() && canEditAnnotations() && !drawDraft() && !spacePanning() && selectedBox()}>
+                      <Show when={activeHandleBox()}>
                         {(box) => {
+                          const targetIdx = () => activeHandleBoxIndex()
                           const activeBounds = () => {
                             const draft = resizeDraft()
-                            if (draft && draft.boxIndex === selectedBoxIndex()) return draft
+                            if (draft && draft.boxIndex === targetIdx()) return draft
                             return box()
                           }
                           return (
@@ -2533,7 +2701,10 @@ export default function ViewerPage(props) {
                                       'pointer-events': canResizeBox() ? 'auto' : 'none',
                                       cursor: handle.cursor,
                                     }}
-                                    onMouseDown={(e) => startBoxResize(e, handle.id)}
+                                    onMouseEnter={() => {
+                                      if (!drawMode() && !resizeDraft()) setHoveredBoxIndex(targetIdx())
+                                    }}
+                                    onMouseDown={(e) => startBoxResize(e, handle.id, targetIdx())}
                                     onClick={(e) => e.stopPropagation()}
                                   />
                                 )
