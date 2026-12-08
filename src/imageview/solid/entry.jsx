@@ -50,6 +50,10 @@ export function mountViewer(host, source, translate = text => text) {
     .viewer-search-input:focus { border-color: var(--border-focus, #3b82f6); background: var(--bg-input, #0d131f); box-shadow: 0 0 0 3px var(--accent-subtle, rgba(59,130,246,0.14)); }
     .viewer-toolbar .box-toggle-btn { height: 28px; padding: 2px 10px; font-size: 11px; font-weight: 600; border-radius: 6px; border: 1px solid var(--border-strong, #33415c); background: var(--bg-surface, #121824); color: var(--text-primary, #f1f5f9); }
     .viewer-toolbar .box-toggle-btn.active { border-color: var(--accent-primary, #3b82f6); background: var(--accent-primary, #3b82f6); color: #ffffff; }
+    .viewer-toolbar .viewer-sort-btn { display: inline-flex; align-items: center; gap: 5px; height: 28px; padding: 2px 9px; font-size: 11px; font-weight: 600; border-radius: 6px; border: 1px solid var(--border-strong, #33415c); background: var(--bg-surface, #121824); color: var(--text-primary, #f1f5f9); white-space: nowrap; flex-shrink: 0; }
+    .viewer-toolbar .viewer-sort-btn:hover { border-color: var(--accent-border, rgba(59,130,246,0.45)); background: var(--accent-subtle, rgba(59,130,246,0.14)); color: var(--accent-text, #93c5fd); }
+    .viewer-toolbar .viewer-sort-btn.active { border-color: var(--accent-primary, #3b82f6); background: var(--accent-primary, #3b82f6); color: #ffffff; }
+    .viewer-sort-icon { flex-shrink: 0; }
     .viewer-toolbar .box-color-btn { position: relative; display: inline-flex; align-items: center; gap: 5px; height: 28px; padding: 2px 9px; font-size: 11px; font-weight: 600; border-radius: 6px; border: 1px solid var(--border-strong, #33415c); background: var(--bg-surface, #121824); color: var(--text-primary, #f1f5f9); }
     .viewer-toolbar .box-color-btn:hover { border-color: var(--accent-border, rgba(59,130,246,0.45)); background: var(--accent-subtle, rgba(59,130,246,0.14)); color: var(--accent-text, #93c5fd); }
     .viewer-toolbar .box-color-btn.active { border-color: var(--accent-primary, #3b82f6); background: var(--accent-primary, #3b82f6); color: #ffffff; }

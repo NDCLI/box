@@ -1115,4 +1115,89 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
     expect(shadow.querySelectorAll('svg rect:not(.resize-handle)').length).toBe(2);
     expect(shadow.querySelector('.box-unhide-btn')).toBeNull();
   });
+
+  it('toggles server sort order, keeps active image selected, and restores source order', async () => {
+    const { source } = createMockSource(3);
+    const onIndexChange = vi.fn();
+    source.onIndexChange = onIndexChange;
+    source.images = [
+      { id: 'b', key: 'b', name: 'b.png', frameId: 2, width: 200, height: 200 },
+      { id: 'a', key: 'a', name: 'a.png', frameId: 0, width: 200, height: 200 },
+      { id: 'c', key: 'c', name: 'c.png', frameId: 1, width: 200, height: 200 },
+    ];
+    source.annotations = {
+      labels: { car: '#ff0000', person: '#00ff00' },
+      images: {
+        b: { id: 2, width: 200, height: 200, boxes: [] },
+        a: { id: 0, width: 200, height: 200, boxes: [] },
+        c: { id: 1, width: 200, height: 200, boxes: [] },
+      },
+    };
+
+    handle = mountViewer(host, source);
+    await flush();
+
+    const shadow = host.shadowRoot!;
+    const sortBtn = shadow.querySelector('.viewer-sort-btn') as HTMLButtonElement;
+    const prevBtn = shadow.querySelector('[aria-label="Ảnh trước"]') as HTMLButtonElement;
+    const nextBtn = shadow.querySelector('[aria-label="Ảnh tiếp theo"]') as HTMLButtonElement;
+    const getFilename = () => shadow.querySelector('.viewer-filename')?.textContent?.trim();
+    const getCounter = () => shadow.querySelector('.viewer-counter')?.textContent?.replace(/\s+/g, ' ').trim();
+    const getImageMock = source.getImage as ReturnType<typeof vi.fn>;
+
+    expect(sortBtn).toBeTruthy();
+    expect(sortBtn.getAttribute('aria-pressed')).toBe('false');
+    expect(sortBtn.classList.contains('active')).toBe(false);
+    expect(getFilename()).toBe('b.png');
+    expect(getCounter()).toBe('1 / 3');
+    expect(getImageMock).toHaveBeenCalledWith('b', expect.objectContaining({ priority: true }));
+
+    // Default source order navigation: b.png (0) -> a.png (1) -> b.png (0)
+    getImageMock.mockClear();
+    onIndexChange.mockClear();
+    nextBtn.click();
+    await flush();
+    expect(getCounter()).toBe('2 / 3');
+    expect(onIndexChange).toHaveBeenLastCalledWith(1);
+    expect(getImageMock).toHaveBeenCalledWith('a', expect.objectContaining({ priority: true }));
+
+    prevBtn.click();
+    await flush();
+    expect(getCounter()).toBe('1 / 3');
+    expect(onIndexChange).toHaveBeenLastCalledWith(0);
+
+    // Toggle server sort ON -> [a.png (0), c.png (1), b.png (2)], keeping b.png active at index 2 (3 / 3)
+    onIndexChange.mockClear();
+    sortBtn.click();
+    await flush();
+    expect(sortBtn.getAttribute('aria-pressed')).toBe('true');
+    expect(sortBtn.classList.contains('active')).toBe(true);
+    expect(getFilename()).toBe('b.png');
+    expect(getCounter()).toBe('3 / 3');
+    expect(onIndexChange).toHaveBeenLastCalledWith(2);
+
+    // Navigate in server order: b.png (2) -> c.png (1) -> a.png (0)
+    getImageMock.mockClear();
+    prevBtn.click();
+    await flush();
+    expect(getCounter()).toBe('2 / 3');
+    expect(onIndexChange).toHaveBeenLastCalledWith(1);
+    expect(getImageMock).toHaveBeenCalledWith('c', expect.objectContaining({ priority: true }));
+
+    getImageMock.mockClear();
+    prevBtn.click();
+    await flush();
+    expect(getCounter()).toBe('1 / 3');
+    expect(onIndexChange).toHaveBeenLastCalledWith(0);
+    expect(getImageMock).toHaveBeenCalledWith('a', expect.objectContaining({ priority: true }));
+
+    // Toggle server sort OFF -> restores [b.png, a.png, c.png], keeping a.png active at index 1 (2 / 3)
+    onIndexChange.mockClear();
+    sortBtn.click();
+    await flush();
+    expect(sortBtn.getAttribute('aria-pressed')).toBe('false');
+    expect(sortBtn.classList.contains('active')).toBe(false);
+    expect(getCounter()).toBe('2 / 3');
+    expect(onIndexChange).toHaveBeenLastCalledWith(1);
+  });
 });

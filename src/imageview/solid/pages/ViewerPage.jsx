@@ -7,6 +7,7 @@ import {
   Show,
   For,
   untrack,
+  batch,
 } from 'solid-js'
 import { MIN_ZOOM, MAX_ZOOM } from '../lib/constants'
 import { clamp, findAnnotationKey, getFitState } from '../lib/annotations'
@@ -49,7 +50,22 @@ function loadSavedColorSettings() {
   }
 }
 
+function sortImagesByServerOrder(list) {
+  return list
+    .map((item, idx) => ({ item, idx }))
+    .sort((a, b) => {
+      const aValid = Number.isFinite(a.item?.frameId)
+      const bValid = Number.isFinite(b.item?.frameId)
+      if (aValid && bValid && a.item.frameId !== b.item.frameId) {
+        return a.item.frameId - b.item.frameId
+      }
+      return a.idx - b.idx
+    })
+    .map((entry) => entry.item)
+}
+
 export default function ViewerPage(props) {
+  const [serverSortOrder, setServerSortOrder] = createSignal(false)
   const [viewerImages, setViewerImages] = createSignal(props.source.images)
   const [viewerIndex, setViewerIndex] = createSignal(props.initialRouteState.index)
   const [searchQuery, setSearchQuery] = createSignal('')
@@ -347,6 +363,16 @@ export default function ViewerPage(props) {
     }
   })
 
+  let prevSourceImages = props.source.images
+  createEffect(() => {
+    const nextSourceImages = props.source.images
+    if (nextSourceImages !== prevSourceImages) {
+      prevSourceImages = nextSourceImages
+      setServerSortOrder(false)
+      setViewerImages(nextSourceImages)
+    }
+  })
+
   function goToPreviousImage() {
     setViewerIndex((current) => Math.max(0, current - 1))
   }
@@ -354,6 +380,39 @@ export default function ViewerPage(props) {
   function goToNextImage() {
     const displayImages = viewerImages()
     setViewerIndex((current) => Math.min(displayImages.length - 1, current + 1))
+  }
+
+  function toggleServerSortOrder() {
+    const currentKey = activeImage()?.key
+    const prevImages = viewerImages()
+    const next = !serverSortOrder()
+    const nextImages = next ? sortImagesByServerOrder(props.source.images) : props.source.images
+    const foundIndex = currentKey != null ? nextImages.findIndex((img) => img.key === currentKey) : -1
+    const newIndex = foundIndex >= 0 ? foundIndex : 0
+
+    const indexByKey = new Map(nextImages.map((img, idx) => [img.key, idx]))
+    const currentUrls = extractedUrls()
+    const remappedUrls = {}
+    for (const [idxStr, url] of Object.entries(currentUrls)) {
+      const oldImg = prevImages[Number(idxStr)]
+      const mappedIdx = oldImg ? indexByKey.get(oldImg.key) : undefined
+      if (mappedIdx !== undefined) {
+        remappedUrls[mappedIdx] = url
+      } else {
+        releaseUrl(url)
+      }
+    }
+    for (const req of requests.values()) req.controller.abort()
+    requests.clear()
+    lastIndex = newIndex
+
+    batch(() => {
+      setServerSortOrder(next)
+      setViewerImages(nextImages)
+      setExtractedUrls(remappedUrls)
+      setViewerIndex(newIndex)
+      setDisplayedViewerIndex(newIndex)
+    })
   }
 
   function constrainViewerPan(tx, stage) {
@@ -2119,6 +2178,28 @@ export default function ViewerPage(props) {
                       <span aria-hidden="true">›</span>
                     </button>
                   </div>
+                  <button
+                    type="button"
+                    class={`viewer-sort-btn ${serverSortOrder() ? 'active' : ''}`}
+                    onClick={toggleServerSortOrder}
+                    aria-pressed={serverSortOrder()}
+                    title={
+                      serverSortOrder()
+                        ? 'Đang sắp xếp theo thứ tự mặc định của server CVAT (bấm để tắt)'
+                        : 'Đang sắp xếp theo thứ tự hiện tại (bấm để bật thứ tự mặc định của server CVAT)'
+                    }
+                  >
+                    <svg class="viewer-sort-icon" viewBox="0 0 16 16" width="13" height="13" fill="none" aria-hidden="true">
+                      <path
+                        d="M4.5 2.5v11M4.5 2.5 2.5 4.5M4.5 2.5l2 2M11.5 13.5v-11M11.5 13.5l-2-2M11.5 13.5l2-2"
+                        stroke="currentColor"
+                        stroke-width="1.4"
+                        stroke-linecap="round"
+                        stroke-linejoin="round"
+                      />
+                    </svg>
+                    <span>Thứ tự SV</span>
+                  </button>
                   <div class="viewer-title-block">
                     <strong class="viewer-frame-title">Frame {displayedFrameName()}</strong>
                     <span class="viewer-filename" title={displayedImage()?.name}>{displayedFileName()}</span>
