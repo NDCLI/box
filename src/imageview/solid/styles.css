@@ -94,6 +94,14 @@ img {
   overflow: hidden;
 }
 
+.viewer-shell:fullscreen,
+.viewer-page:fullscreen {
+  width: 100vw;
+  height: 100vh;
+  min-height: 100vh;
+  background: #080b11;
+}
+
 .reload-overlay {
   position: fixed;
   z-index: 1000;
@@ -191,7 +199,8 @@ img {
 .viewer-icon-btn,
 .viewer-tool-btn,
 .viewer-zoom-value,
-.viewer-fit-btn {
+.viewer-fit-btn,
+.viewer-fullscreen-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -216,7 +225,8 @@ img {
 .viewer-icon-btn:hover:not(:disabled),
 .viewer-tool-btn:hover,
 .viewer-zoom-value:hover,
-.viewer-fit-btn:hover {
+.viewer-fit-btn:hover,
+.viewer-fullscreen-btn:hover {
   border-color: rgba(255, 138, 76, 0.45);
   background: rgba(255, 138, 76, 0.14);
   color: #ffd2ad;
@@ -322,6 +332,21 @@ img {
   border-color: rgba(255, 255, 255, 0.14);
   background: rgba(255, 255, 255, 0.06);
   font-size: 0.72rem;
+}
+
+.viewer-fullscreen-btn {
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  flex-shrink: 0;
+  border-color: rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.viewer-fullscreen-btn.active {
+  border-color: rgba(59, 130, 246, 0.65);
+  background: rgba(59, 130, 246, 0.22);
+  color: #93c5fd;
 }
 
 .viewer-stage {

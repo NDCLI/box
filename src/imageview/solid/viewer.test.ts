@@ -964,4 +964,69 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
     expect(deleteBoxes.mock.calls[0][0].items[0].box.serverShapeId).toBe(50);
     expect(shadow.querySelectorAll('svg rect').length).toBe(0);
   });
+
+  it('toggles fullscreen via .viewer-fullscreen-btn and syncs aria-pressed on fullscreenchange', async () => {
+    const { source } = createMockSource();
+    handle = mountViewer(host, source);
+    await flush();
+
+    const shadow = host.shadowRoot!;
+    const viewerShell = shadow.querySelector('.viewer-shell') as HTMLElement;
+    const fullscreenBtn = shadow.querySelector('.viewer-fullscreen-btn') as HTMLButtonElement;
+    expect(fullscreenBtn).toBeTruthy();
+    expect(fullscreenBtn.getAttribute('aria-pressed')).toBe('false');
+    expect(fullscreenBtn.getAttribute('aria-label')).toBe('Toàn màn hình');
+
+    let currentFullscreenElement: Element | null = null;
+    const requestFullscreen = vi.fn(async () => {
+      currentFullscreenElement = viewerShell;
+      document.dispatchEvent(new Event('fullscreenchange'));
+    });
+    const exitFullscreen = vi.fn(async () => {
+      currentFullscreenElement = null;
+      document.dispatchEvent(new Event('fullscreenchange'));
+    });
+
+    Object.defineProperty(viewerShell, 'requestFullscreen', {
+      configurable: true,
+      value: requestFullscreen,
+    });
+    const originalFullscreenDesc = Object.getOwnPropertyDescriptor(document, 'fullscreenElement');
+    const originalExitFullscreenDesc = Object.getOwnPropertyDescriptor(document, 'exitFullscreen');
+    Object.defineProperty(document, 'fullscreenElement', {
+      configurable: true,
+      get: () => currentFullscreenElement,
+    });
+    Object.defineProperty(document, 'exitFullscreen', {
+      configurable: true,
+      value: exitFullscreen,
+    });
+
+    try {
+      fullscreenBtn.click();
+      await flush();
+
+      expect(requestFullscreen).toHaveBeenCalledTimes(1);
+      expect(fullscreenBtn.getAttribute('aria-pressed')).toBe('true');
+      expect(fullscreenBtn.getAttribute('aria-label')).toBe('Thoát toàn màn hình');
+
+      fullscreenBtn.click();
+      await flush();
+
+      expect(exitFullscreen).toHaveBeenCalledTimes(1);
+      expect(fullscreenBtn.getAttribute('aria-pressed')).toBe('false');
+      expect(fullscreenBtn.getAttribute('aria-label')).toBe('Toàn màn hình');
+    } finally {
+      if (originalFullscreenDesc) {
+        Object.defineProperty(document, 'fullscreenElement', originalFullscreenDesc);
+      } else {
+        delete (document as unknown as Record<string, unknown>).fullscreenElement;
+      }
+      if (originalExitFullscreenDesc) {
+        Object.defineProperty(document, 'exitFullscreen', originalExitFullscreenDesc);
+      } else {
+        delete (document as unknown as Record<string, unknown>).exitFullscreen;
+      }
+    }
+  });
 });

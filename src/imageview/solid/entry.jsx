@@ -19,6 +19,7 @@ export function mountViewer(host, source, translate = text => text) {
       --success: var(--status-success, #10b981);
     }
     .viewer-shell { flex-direction: column; min-height: 0; height: 100%; overflow: hidden; background: var(--bg-viewport, #070a10); }
+    :host(:fullscreen), .viewer-shell:fullscreen { width: 100vw; height: 100vh; min-height: 100vh; background: var(--bg-viewport, #070a10); }
     .viewer-panel { position: relative; flex: 1 1 0; height: auto; min-height: 0; background: var(--bg-surface, #121824); backdrop-filter: none; }
     .viewer-error { padding: 8px 14px; color: var(--status-danger-text, #fda4af); background: var(--status-danger-subtle, rgba(244,63,94,0.16)); border-bottom: 1px solid var(--status-danger-border, rgba(244,63,94,0.4)); font-size: 12px; }
     .viewer-error button { margin-left: 10px; padding: 3px 8px; border-radius: 6px; border: 1px solid var(--border-strong, #33415c); background: var(--bg-surface, #121824); color: var(--text-primary, #f1f5f9); font-size: 11px; font-weight: 600; }
@@ -34,8 +35,10 @@ export function mountViewer(host, source, translate = text => text) {
     .viewer-toolbar-actions { gap: 6px; }
     .viewer-tool-btn, .viewer-zoom-value { min-width: 24px; height: 24px; font-size: 11px; color: var(--text-primary, #f1f5f9); }
     .viewer-zoom-value { min-width: 44px; color: var(--text-secondary, #94a3b8); }
-    .viewer-icon-btn:hover:not(:disabled), .viewer-tool-btn:hover, .viewer-zoom-value:hover, .viewer-fit-btn:hover { border-color: var(--accent-border, rgba(59,130,246,0.4)); background: var(--accent-subtle, rgba(59,130,246,0.14)); color: var(--accent-text, #93c5fd); }
+    .viewer-icon-btn:hover:not(:disabled), .viewer-tool-btn:hover, .viewer-zoom-value:hover, .viewer-fit-btn:hover, .viewer-fullscreen-btn:hover { border-color: var(--accent-border, rgba(59,130,246,0.4)); background: var(--accent-subtle, rgba(59,130,246,0.14)); color: var(--accent-text, #93c5fd); }
     .viewer-fit-btn { min-height: 28px; padding: 2px 10px; font-size: 11px; font-weight: 600; border-radius: 6px; border: 1px solid var(--border-strong, #33415c); background: var(--bg-surface, #121824); color: var(--text-primary, #f1f5f9); }
+    .viewer-fullscreen-btn { width: 28px; height: 28px; padding: 0; flex-shrink: 0; display: inline-flex; align-items: center; justify-content: center; border-radius: 6px; border: 1px solid var(--border-strong, #33415c); background: var(--bg-surface, #121824); color: var(--text-primary, #f1f5f9); }
+    .viewer-fullscreen-btn.active { border-color: var(--accent-primary, #3b82f6); background: var(--accent-primary, #3b82f6); color: #ffffff; }
     .viewer-load-status { padding: 3px 8px; font-size: 11px; font-weight: 500; border-color: var(--status-warning-border, rgba(245,158,11,0.36)); background: var(--status-warning-subtle, rgba(245,158,11,0.14)); color: var(--status-warning-text, #fcd34d); }
     .viewer-load-status-ready { border-color: var(--status-success-border, rgba(16,185,129,0.34)); background: var(--status-success-subtle, rgba(16,185,129,0.14)); color: var(--status-success-text, #6ee7b7); }
     .viewer-stage { background: var(--bg-viewport, #070a10); }

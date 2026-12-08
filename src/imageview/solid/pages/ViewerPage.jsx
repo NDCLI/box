@@ -60,6 +60,8 @@ export default function ViewerPage(props) {
   const [hoveredBoxIndex, setHoveredBoxIndex] = createSignal(null)
   const [copyDialogOpen, setCopyDialogOpen] = createSignal(false)
   const [colorPanelOpen, setColorPanelOpen] = createSignal(false)
+  const [isFullscreen, setIsFullscreen] = createSignal(false)
+  let viewerRootRef = null
   const [colorSettings, setColorSettings] = createSignal(loadSavedColorSettings())
   const [copyFrameCount, setCopyFrameCount] = createSignal(5)
   const [skipDuplicateCopy, setSkipDuplicateCopy] = createSignal(true)
@@ -479,13 +481,27 @@ export default function ViewerPage(props) {
     }) : null
     paneObserver?.observe(pane, { attributes: true, attributeFilter: ['hidden'] })
     const onVisibilityChange = () => { if (!document.hidden) refreshVisibleImage() }
+    const root = viewerRootRef?.getRootNode?.()
+    const syncFullscreenState = () => {
+      const activeRoot = viewerRootRef?.getRootNode?.()
+      setIsFullscreen(Boolean(document.fullscreenElement || activeRoot?.fullscreenElement))
+    }
+    syncFullscreenState()
     window.addEventListener('focus', refreshVisibleImage)
     document.addEventListener('visibilitychange', onVisibilityChange)
+    document.addEventListener('fullscreenchange', syncFullscreenState)
+    if (root && root !== document && typeof root.addEventListener === 'function') {
+      root.addEventListener('fullscreenchange', syncFullscreenState)
+    }
     onCleanup(() => {
       observer.disconnect()
       paneObserver?.disconnect()
       window.removeEventListener('focus', refreshVisibleImage)
       document.removeEventListener('visibilitychange', onVisibilityChange)
+      document.removeEventListener('fullscreenchange', syncFullscreenState)
+      if (root && root !== document && typeof root.removeEventListener === 'function') {
+        root.removeEventListener('fullscreenchange', syncFullscreenState)
+      }
     })
   })
 
@@ -1917,8 +1933,28 @@ export default function ViewerPage(props) {
     return activeUrl === url && paintedUrls.has(url) ? 'ready' : 'loading'
   })
 
+  async function toggleFullscreen(force) {
+    const root = viewerRootRef?.getRootNode?.()
+    const currentlyFullscreen = Boolean(document.fullscreenElement || root?.fullscreenElement)
+    const nextFullscreen = typeof force === 'boolean' ? force : !currentlyFullscreen
+    try {
+      if (!nextFullscreen) {
+        if (currentlyFullscreen) {
+          await document.exitFullscreen?.()
+        }
+      } else {
+        const target = viewerRootRef?.requestFullscreen
+          ? viewerRootRef
+          : viewerRootRef?.getRootNode?.()?.host
+        await target?.requestFullscreen?.()
+      }
+    } catch {
+      // Ignore fullscreen API rejections (e.g., unsupported or blocked by policy)
+    }
+  }
+
   return (
-    <main class="viewer-shell viewer-shell-contained" data-frame-id={currentAnnotation()?.id}>
+    <main ref={viewerRootRef} class="viewer-shell viewer-shell-contained" data-frame-id={currentAnnotation()?.id}>
       <Show when={imageError()}>
         <div class="viewer-error" role="alert">{imageError()}<button onClick={() => setRetry(value => value + 1)}>Thử lại</button></div>
       </Show>
@@ -2078,6 +2114,39 @@ export default function ViewerPage(props) {
                       </button>
                     </div>
                   </Show>
+                  <button
+                    type="button"
+                    class={`viewer-fullscreen-btn ${isFullscreen() ? 'active' : ''}`}
+                    onClick={() => void toggleFullscreen()}
+                    aria-label={isFullscreen() ? 'Thoát toàn màn hình' : 'Toàn màn hình'}
+                    title={isFullscreen() ? 'Thoát toàn màn hình (Esc)' : 'Toàn màn hình'}
+                    aria-pressed={isFullscreen()}
+                  >
+                    <Show
+                      when={isFullscreen()}
+                      fallback={
+                        <svg viewBox="0 0 16 16" width="14" height="14" fill="none" aria-hidden="true">
+                          <path
+                            d="M2.5 6V2.5H6M10 2.5h3.5V6M13.5 10v3.5H10M6 13.5H2.5V10"
+                            stroke="currentColor"
+                            stroke-width="1.5"
+                            stroke-linecap="round"
+                            stroke-linejoin="round"
+                          />
+                        </svg>
+                      }
+                    >
+                      <svg viewBox="0 0 16 16" width="14" height="14" fill="none" aria-hidden="true">
+                        <path
+                          d="M6 2.5V6H2.5M10 2.5V6h3.5M13.5 10H10v3.5M2.5 10H6v3.5"
+                          stroke="currentColor"
+                          stroke-width="1.5"
+                          stroke-linecap="round"
+                          stroke-linejoin="round"
+                        />
+                      </svg>
+                    </Show>
+                  </button>
                 </div>
               </div>
 
