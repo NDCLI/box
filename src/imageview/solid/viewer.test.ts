@@ -633,25 +633,25 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
     expect(boxRect.getAttribute('width')).toBe('40');
     expect(boxRect.getAttribute('height')).toBe('40');
     expect(boxRect.getAttribute('vector-effect')).toBe('non-scaling-stroke');
-    expect(boxRect.getAttribute('stroke-width')).toBe('1.25');
+    expect(boxRect.getAttribute('stroke-width')).toBe('0.75');
 
     const boxLabel = labelGroup.querySelector('text') as SVGTextElement;
     expect(boxLabel.textContent).toBe('car');
-    expect(boxLabel.style.fontSize).toBe('12px');
-    expect(boxLabel.style.strokeWidth).toBe('3px');
+    expect(boxLabel.style.fontSize).toBe('11px');
+    expect(boxLabel.style.strokeWidth).toBe('2.25px');
     expect(Number(boxLabel.getAttribute('x'))).toBeCloseTo(panX + 10 * scale, 5);
     expect(Number(boxLabel.getAttribute('y'))).toBeCloseTo(panY + 10 * scale - 3, 5);
 
-    // Selecting the box updates stroke-width to 2 and keeps dashed overlay crisp in screen pixels
+    // Selecting the box updates stroke-width to 1.25 and keeps dashed overlay crisp in screen pixels
     boxRect.dispatchEvent(new MouseEvent('click', { bubbles: true, composed: true }));
     await flush();
 
     const rectsAfterSelect = geomGroup.querySelectorAll('rect');
     expect(rectsAfterSelect.length).toBe(2);
-    expect(rectsAfterSelect[0].getAttribute('stroke-width')).toBe('2');
+    expect(rectsAfterSelect[0].getAttribute('stroke-width')).toBe('1.25');
     expect(rectsAfterSelect[0].getAttribute('vector-effect')).toBe('non-scaling-stroke');
     expect(rectsAfterSelect[1].getAttribute('vector-effect')).toBe('non-scaling-stroke');
-    expect(rectsAfterSelect[1].getAttribute('stroke-width')).toBe('1.25');
+    expect(rectsAfterSelect[1].getAttribute('stroke-width')).toBe('0.75');
     expect(rectsAfterSelect[1].getAttribute('stroke-dasharray')).toBe('6 4');
 
     // Crosshair lines and drawDraft also stay in geomGroup with non-scaling-stroke
@@ -682,11 +682,11 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
 
     const draftRect = geomGroup.querySelectorAll('rect')[1] as SVGRectElement;
     expect(draftRect.getAttribute('vector-effect')).toBe('non-scaling-stroke');
-    expect(draftRect.getAttribute('stroke-width')).toBe('1.5');
+    expect(draftRect.getAttribute('stroke-width')).toBe('1');
     expect(draftRect.getAttribute('stroke-dasharray')).toBe('6 3');
     const draftLabel = labelGroup.querySelectorAll('text')[1] as SVGTextElement;
-    expect(draftLabel.style.fontSize).toBe('12px');
-    expect(draftLabel.style.strokeWidth).toBe('3px');
+    expect(draftLabel.style.fontSize).toBe('11px');
+    expect(draftLabel.style.strokeWidth).toBe('2.25px');
   });
 
   it('scales annotation <g> by containerW/viewW and containerH/viewH when preview size differs from annotation size', async () => {
@@ -1433,5 +1433,89 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
     expect(shadow.textContent).toContain('1 / 2');
 
     resetImageViewShortcuts();
+  });
+
+  it('opens shortcuts popover from toolbar, toggles spaceToDraw, captures custom keys, and resets defaults', async () => {
+    const { source } = createMockSource(2);
+    handle = mountViewer(host, source);
+    await flush();
+
+    const shadow = host.shadowRoot!;
+    const shortcutsBtn = shadow.querySelector('.viewer-shortcuts-btn') as HTMLButtonElement;
+    expect(shortcutsBtn).not.toBeNull();
+    expect(shadow.querySelector('.shortcuts-settings-popover')).toBeNull();
+
+    // Open shortcuts popover
+    shortcutsBtn.click();
+    await flush();
+    const popover = shadow.querySelector('.shortcuts-settings-popover');
+    expect(popover).not.toBeNull();
+    expect(shortcutsBtn.getAttribute('aria-pressed')).toBe('true');
+
+    // Toggle "Dùng phím Space để vẽ box"
+    const spaceCheckbox = popover!.querySelector('.shortcuts-space-checkbox') as HTMLInputElement;
+    expect(spaceCheckbox.checked).toBe(false);
+    spaceCheckbox.checked = true;
+    spaceCheckbox.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
+    await flush();
+    expect(JSON.parse(localStorage.getItem('imageview:shortcuts:v1') || '{}').spaceToDraw).toBe(true);
+
+    // Click drawBox key-capture button -> shows "Nhấn phím…" -> Esc cancels capture without closing popover
+    const drawKeyBtn = popover!.querySelector('[data-shortcut-action="drawBox"]') as HTMLButtonElement;
+    expect(drawKeyBtn.textContent?.trim()).toBe('N');
+    drawKeyBtn.click();
+    await flush();
+    expect(drawKeyBtn.textContent?.trim()).toBe('Nhấn phím…');
+
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, composed: true }));
+    await flush();
+    expect(shadow.querySelector('.shortcuts-settings-popover')).not.toBeNull();
+    expect(drawKeyBtn.textContent?.trim()).toBe('N');
+
+    // Capture a custom key 'q' for drawBox
+    drawKeyBtn.click();
+    await flush();
+    expect(drawKeyBtn.textContent?.trim()).toBe('Nhấn phím…');
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'q', bubbles: true, composed: true }));
+    await flush();
+    expect(drawKeyBtn.textContent?.trim()).toBe('Q');
+    expect(JSON.parse(localStorage.getItem('imageview:shortcuts:v1') || '{}').drawBox).toBe('q');
+
+    // Capture Space (' ') for hideBox
+    const hideKeyBtn = popover!.querySelector('[data-shortcut-action="hideBox"]') as HTMLButtonElement;
+    hideKeyBtn.click();
+    await flush();
+    window.dispatchEvent(new KeyboardEvent('keydown', { code: 'Space', key: ' ', bubbles: true, composed: true }));
+    await flush();
+    expect(hideKeyBtn.textContent?.trim()).toBe('Space');
+    expect(JSON.parse(localStorage.getItem('imageview:shortcuts:v1') || '{}').hideBox).toBe(' ');
+
+    // Reset defaults via "Mặc định" button
+    const resetBtn = popover!.querySelector('.shortcuts-settings-reset') as HTMLButtonElement;
+    resetBtn.click();
+    await flush();
+    expect(spaceCheckbox.checked).toBe(false);
+    expect(drawKeyBtn.textContent?.trim()).toBe('N');
+    expect(hideKeyBtn.textContent?.trim()).toBe('H');
+    expect(JSON.parse(localStorage.getItem('imageview:shortcuts:v1') || '{}')).toMatchObject({
+      drawBox: 'n',
+      spaceToDraw: false,
+      hideBox: 'h',
+      prevImage: 'd',
+      nextImage: 'f',
+    });
+
+    // Pressing Esc when not capturing closes the popover
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, composed: true }));
+    await flush();
+    expect(shadow.querySelector('.shortcuts-settings-popover')).toBeNull();
+
+    // Re-open and click outside to dismiss
+    shortcutsBtn.click();
+    await flush();
+    expect(shadow.querySelector('.shortcuts-settings-popover')).not.toBeNull();
+    document.body.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, composed: true }));
+    await flush();
+    expect(shadow.querySelector('.shortcuts-settings-popover')).toBeNull();
   });
 });

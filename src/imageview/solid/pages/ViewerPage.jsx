@@ -18,6 +18,9 @@ import {
   loadImageViewShortcuts,
   matchesShortcutEvent,
   normalizeImageViewShortcuts,
+  normalizeShortcutKey,
+  resetImageViewShortcuts,
+  saveImageViewShortcuts,
 } from '../../shortcuts'
 
 // Keep a compact sliding window so large archives do not allocate dozens of
@@ -33,6 +36,12 @@ const LAST_DRAW_LABEL_STORAGE_KEY = 'imageview-last-draw-label'
 const COLOR_SETTINGS_STORAGE_KEY = 'imageview-color-settings'
 const MAX_HISTORY_SIZE = 50
 const DEFAULT_COLOR_SETTINGS = { brightness: 100, contrast: 100, saturation: 100, gamma: 100 }
+const SHORTCUT_ITEMS = [
+  { key: 'drawBox', label: 'Vẽ box' },
+  { key: 'hideBox', label: 'Ẩn box' },
+  { key: 'prevImage', label: 'Ảnh trước' },
+  { key: 'nextImage', label: 'Ảnh sau' },
+]
 const COLOR_SLIDERS = [
   { key: 'brightness', label: 'Độ sáng', min: 25, max: 200, step: 5, format: (v) => `${v}%` },
   { key: 'contrast', label: 'Tương phản', min: 25, max: 250, step: 5, format: (v) => `${v}%` },
@@ -85,8 +94,12 @@ export default function ViewerPage(props) {
   const [hoveredBoxIndex, setHoveredBoxIndex] = createSignal(null)
   const [copyDialogOpen, setCopyDialogOpen] = createSignal(false)
   const [colorPanelOpen, setColorPanelOpen] = createSignal(false)
+  const [shortcutsPanelOpen, setShortcutsPanelOpen] = createSignal(false)
+  const [capturingShortcutAction, setCapturingShortcutAction] = createSignal(null)
   const [isFullscreen, setIsFullscreen] = createSignal(false)
   let viewerRootRef = null
+  let shortcutsPopoverRef = null
+  let shortcutsBtnRef = null
   const [colorSettings, setColorSettings] = createSignal(loadSavedColorSettings())
   const [copyFrameCount, setCopyFrameCount] = createSignal(5)
   const [skipDuplicateCopy, setSkipDuplicateCopy] = createSignal(true)
@@ -644,11 +657,39 @@ export default function ViewerPage(props) {
 
       const isInputTarget = ['INPUT', 'TEXTAREA', 'SELECT'].includes(target?.tagName) || target?.isContentEditable
 
-      if (event.key === 'Escape' && target !== searchInput && (copyDialogOpen() || colorPanelOpen())) {
+      const activeCapture = capturingShortcutAction()
+      if (shortcutsPanelOpen() && activeCapture) {
+        event.preventDefault()
+        event.stopPropagation()
+        if (event.key === 'Escape') {
+          setCapturingShortcutAction(null)
+          return
+        }
+        if (['Shift', 'Control', 'Alt', 'Meta', 'CapsLock', 'Dead', 'Process'].includes(event.key)) {
+          return
+        }
+        const isSpaceCapture = event.code === 'Space' || event.key === ' ' || event.key === 'Spacebar'
+        const capturedKey = isSpaceCapture ? ' ' : normalizeShortcutKey(event.key, '')
+        if (capturedKey) {
+          const updated = saveImageViewShortcuts({
+            ...shortcuts(),
+            [activeCapture]: capturedKey,
+          })
+          setShortcuts(updated)
+          setCapturingShortcutAction(null)
+        }
+        return
+      }
+
+      if (event.key === 'Escape' && target !== searchInput && (copyDialogOpen() || colorPanelOpen() || shortcutsPanelOpen())) {
         event.preventDefault()
         if (isInputTarget && typeof target?.blur === 'function') target.blur()
         if (copyDialogOpen()) setCopyDialogOpen(false)
-        else setColorPanelOpen(false)
+        else if (colorPanelOpen()) setColorPanelOpen(false)
+        else {
+          setCapturingShortcutAction(null)
+          setShortcutsPanelOpen(false)
+        }
         viewerStage?.focus()
         return
       }
@@ -848,17 +889,32 @@ export default function ViewerPage(props) {
       }
     }
 
+    function onDocumentMouseDown(event) {
+      if (!shortcutsPanelOpen()) return
+      const path = typeof event.composedPath === 'function' ? event.composedPath() : [event.target]
+      if (
+        (shortcutsPopoverRef && path.includes(shortcutsPopoverRef)) ||
+        (shortcutsBtnRef && path.includes(shortcutsBtnRef))
+      ) {
+        return
+      }
+      setCapturingShortcutAction(null)
+      setShortcutsPanelOpen(false)
+    }
+
     window.addEventListener('keydown', onKeyDown)
     window.addEventListener('keyup', onKeyUp)
     window.addEventListener('blur', onWindowBlur)
     window.addEventListener(IMAGEVIEW_SHORTCUTS_CHANGED_EVENT, onShortcutsChanged)
     window.addEventListener('storage', onStorageChanged)
+    document.addEventListener('mousedown', onDocumentMouseDown)
     onCleanup(() => {
       window.removeEventListener('keydown', onKeyDown)
       window.removeEventListener('keyup', onKeyUp)
       window.removeEventListener('blur', onWindowBlur)
       window.removeEventListener(IMAGEVIEW_SHORTCUTS_CHANGED_EVENT, onShortcutsChanged)
       window.removeEventListener('storage', onStorageChanged)
+      document.removeEventListener('mousedown', onDocumentMouseDown)
     })
   })
 
@@ -1186,11 +1242,11 @@ export default function ViewerPage(props) {
       y={annotationMetrics().panY + labelProps.y * annotationMetrics().scaleY - 3}
       fill="#ffffff"
       style={{
-        'font-size': '12px',
+        'font-size': '11px',
         'font-weight': 'bold',
         'paint-order': 'stroke',
         stroke: labelProps.color,
-        'stroke-width': '3px',
+        'stroke-width': '2.25px',
         'dominant-baseline': 'text-after-edge',
         'pointer-events': 'none',
       }}
@@ -1807,9 +1863,32 @@ export default function ViewerPage(props) {
   function toggleColorPanel() {
     setColorPanelOpen((prev) => {
       const next = !prev
-      if (next) setCopyDialogOpen(false)
+      if (next) {
+        setCopyDialogOpen(false)
+        setCapturingShortcutAction(null)
+        setShortcutsPanelOpen(false)
+      }
       return next
     })
+  }
+
+  function toggleShortcutsPanel() {
+    setShortcutsPanelOpen((prev) => {
+      const next = !prev
+      if (next) {
+        setColorPanelOpen(false)
+        setCopyDialogOpen(false)
+      } else {
+        setCapturingShortcutAction(null)
+      }
+      return next
+    })
+  }
+
+  function handleResetShortcuts() {
+    setCapturingShortcutAction(null)
+    const next = resetImageViewShortcuts()
+    setShortcuts(next)
   }
 
   function openCopyDialog() {
@@ -1820,6 +1899,8 @@ export default function ViewerPage(props) {
     }
     setCopyNotice(null)
     setColorPanelOpen(false)
+    setCapturingShortcutAction(null)
+    setShortcutsPanelOpen(false)
     setCopyDialogOpen((prev) => !prev)
   }
 
@@ -2390,6 +2471,20 @@ export default function ViewerPage(props) {
                     <span>Ánh sáng</span>
                   </button>
                   <button
+                    ref={(el) => { shortcutsBtnRef = el }}
+                    type="button"
+                    class={`viewer-shortcuts-btn ${shortcutsPanelOpen() ? 'active' : ''}`}
+                    onClick={toggleShortcutsPanel}
+                    title="Cài đặt phím tắt ImageView"
+                    aria-pressed={shortcutsPanelOpen()}
+                  >
+                    <svg class="viewer-shortcuts-icon" viewBox="0 0 16 16" width="13" height="13" fill="none" aria-hidden="true">
+                      <path d="M3.1 3.5h9.8a1.6 1.6 0 0 1 1.6 1.6v5.8a1.6 1.6 0 0 1-1.6 1.6H3.1a1.6 1.6 0 0 1-1.6-1.6V5.1a1.6 1.6 0 0 1 1.6-1.6Z" stroke="currentColor" stroke-width="1.35" />
+                      <path d="M4 6.5h1.5M7.25 6.5h1.5M10.5 6.5H12M4 9.5h8" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" />
+                    </svg>
+                    <span>Phím tắt</span>
+                  </button>
+                  <button
                     type="button"
                     class={`box-toggle-btn ${showBoxes() ? 'active' : ''}`}
                     onClick={() => setShowBoxes(!showBoxes())}
@@ -2732,6 +2827,79 @@ export default function ViewerPage(props) {
                   </div>
                 </Show>
 
+                <Show when={shortcutsPanelOpen()}>
+                  <div
+                    ref={(el) => { shortcutsPopoverRef = el }}
+                    class="shortcuts-settings-popover"
+                    role="dialog"
+                    aria-label="Cài đặt phím tắt ImageView"
+                  >
+                    <div class="shortcuts-settings-header">
+                      <strong>Phím tắt ImageView</strong>
+                      <div class="shortcuts-settings-header-actions">
+                        <button
+                          type="button"
+                          class="shortcuts-settings-reset"
+                          onClick={handleResetShortcuts}
+                          title="Khôi phục phím tắt mặc định"
+                        >
+                          Mặc định
+                        </button>
+                        <button
+                          type="button"
+                          class="shortcuts-settings-close"
+                          onClick={() => {
+                            setCapturingShortcutAction(null)
+                            setShortcutsPanelOpen(false)
+                          }}
+                          aria-label="Đóng"
+                          title="Đóng (Esc)"
+                        >
+                          ×
+                        </button>
+                      </div>
+                    </div>
+                    <label class="shortcuts-space-toggle">
+                      <input
+                        type="checkbox"
+                        class="shortcuts-space-checkbox"
+                        checked={shortcuts().spaceToDraw}
+                        onChange={(e) => {
+                          const updated = saveImageViewShortcuts({
+                            ...shortcuts(),
+                            spaceToDraw: e.currentTarget.checked,
+                          })
+                          setShortcuts(updated)
+                        }}
+                      />
+                      <span>Dùng phím Space để vẽ box</span>
+                    </label>
+                    <div class="shortcuts-settings-list">
+                      <For each={SHORTCUT_ITEMS}>
+                        {(item) => {
+                          const isCapturing = () => capturingShortcutAction() === item.key
+                          return (
+                            <div class="shortcuts-settings-row">
+                              <span class="shortcuts-settings-label">{item.label}</span>
+                              <button
+                                type="button"
+                                class={`shortcuts-key-btn ${isCapturing() ? 'capturing' : ''}`}
+                                data-shortcut-action={item.key}
+                                onClick={() => {
+                                  setCapturingShortcutAction((prev) => (prev === item.key ? null : item.key))
+                                }}
+                                title={isCapturing() ? 'Nhấn phím mới (Esc để hủy)' : `Đổi phím tắt cho ${item.label}`}
+                              >
+                                {isCapturing() ? 'Nhấn phím…' : formatShortcutKey(shortcuts()[item.key])}
+                              </button>
+                            </div>
+                          )
+                        }}
+                      </For>
+                    </div>
+                  </div>
+                </Show>
+
                 <Show when={copyDialogOpen() && selectedBox()}>
                   <form class="copy-box-popover" onSubmit={handleCopyBoxSubmit}>
                     <div class="copy-box-header">
@@ -2804,6 +2972,79 @@ export default function ViewerPage(props) {
                     >
                       ×
                     </button>
+                  </div>
+                </Show>
+
+                <Show when={shortcutsPanelOpen()}>
+                  <div
+                    ref={(el) => { shortcutsPopoverRef = el }}
+                    class="shortcuts-settings-popover"
+                    role="dialog"
+                    aria-label="Cài đặt phím tắt ImageView"
+                  >
+                    <div class="shortcuts-settings-header">
+                      <strong>Phím tắt ImageView</strong>
+                      <div class="shortcuts-settings-header-actions">
+                        <button
+                          type="button"
+                          class="shortcuts-settings-reset"
+                          onClick={handleResetShortcuts}
+                          title="Khôi phục phím tắt mặc định"
+                        >
+                          Mặc định
+                        </button>
+                        <button
+                          type="button"
+                          class="shortcuts-settings-close"
+                          onClick={() => {
+                            setCapturingShortcutAction(null)
+                            setShortcutsPanelOpen(false)
+                          }}
+                          aria-label="Đóng"
+                          title="Đóng (Esc)"
+                        >
+                          ×
+                        </button>
+                      </div>
+                    </div>
+                    <label class="shortcuts-space-toggle">
+                      <input
+                        type="checkbox"
+                        class="shortcuts-space-checkbox"
+                        checked={shortcuts().spaceToDraw}
+                        onChange={(e) => {
+                          const updated = saveImageViewShortcuts({
+                            ...shortcuts(),
+                            spaceToDraw: e.currentTarget.checked,
+                          })
+                          setShortcuts(updated)
+                        }}
+                      />
+                      <span>Dùng phím Space để vẽ box</span>
+                    </label>
+                    <div class="shortcuts-settings-list">
+                      <For each={SHORTCUT_ITEMS}>
+                        {(item) => {
+                          const isCapturing = () => capturingShortcutAction() === item.key
+                          return (
+                            <div class="shortcuts-settings-row">
+                              <span class="shortcuts-settings-label">{item.label}</span>
+                              <button
+                                type="button"
+                                class={`shortcuts-key-btn ${isCapturing() ? 'capturing' : ''}`}
+                                data-shortcut-action={item.key}
+                                onClick={() => {
+                                  setCapturingShortcutAction((prev) => (prev === item.key ? null : item.key))
+                                }}
+                                title={isCapturing() ? 'Nhấn phím mới (Esc để hủy)' : `Đổi phím tắt cho ${item.label}`}
+                              >
+                                {isCapturing() ? 'Nhấn phím…' : formatShortcutKey(shortcuts()[item.key])}
+                              </button>
+                            </div>
+                          )
+                        }}
+                      </For>
+                    </div>
                   </div>
                 </Show>
 
@@ -2910,7 +3151,7 @@ export default function ViewerPage(props) {
                       height: '100%',
                       'z-index': 3,
                       'pointer-events': 'none',
-                      filter: 'drop-shadow(0 0 1px rgba(0, 0, 0, 0.85))',
+                      filter: 'drop-shadow(0 0 0.5px rgba(0, 0, 0, 0.75))',
                     }}
                   >
                     <g transform={annotationTransform()}>
@@ -2936,7 +3177,7 @@ export default function ViewerPage(props) {
                                         : 'transparent'
                                   }
                                   stroke={labelColor()}
-                                  stroke-width={isSelected() || isHovered() ? 2 : 1.25}
+                                  stroke-width={isSelected() || isHovered() ? 1.25 : 0.75}
                                   vector-effect="non-scaling-stroke"
                                   style={{
                                     'pointer-events': (canEditAnnotations() && !drawMode()) ? 'auto' : 'none',
@@ -2964,7 +3205,7 @@ export default function ViewerPage(props) {
                                     height={box.ybr - box.ytl}
                                     fill="none"
                                     stroke="#ffffff"
-                                    stroke-width={1.25}
+                                    stroke-width={0.75}
                                     vector-effect="non-scaling-stroke"
                                     stroke-dasharray="6 4"
                                     style={{ 'pointer-events': 'none' }}
@@ -3059,7 +3300,7 @@ export default function ViewerPage(props) {
                               height={h()}
                               fill="rgba(59, 130, 246, 0.18)"
                               stroke={color()}
-                              stroke-width={1.5}
+                              stroke-width={1}
                               vector-effect="non-scaling-stroke"
                               stroke-dasharray="6 3"
                               style={{ 'pointer-events': 'none' }}
@@ -3076,7 +3317,7 @@ export default function ViewerPage(props) {
                             height={draft().ybr - draft().ytl}
                             fill="rgba(59, 130, 246, 0.18)"
                             stroke={getLabelColor(draft().originalBox.label)}
-                            stroke-width={1.5}
+                            stroke-width={1}
                             vector-effect="non-scaling-stroke"
                             stroke-dasharray="6 3"
                             style={{ 'pointer-events': 'none' }}
@@ -3161,13 +3402,13 @@ export default function ViewerPage(props) {
                                   <rect
                                     class="resize-handle"
                                     data-handle={handle.id}
-                                    x={coords().hx - 3}
-                                    y={coords().hy - 3}
-                                    width={6}
-                                    height={6}
+                                    x={coords().hx - 2.5}
+                                    y={coords().hy - 2.5}
+                                    width={5}
+                                    height={5}
                                     fill="#ffffff"
                                     stroke={getLabelColor(box().label)}
-                                    stroke-width={1.5}
+                                    stroke-width={1}
                                     style={{
                                       'pointer-events': canResizeBox() ? 'auto' : 'none',
                                       cursor: handle.cursor,
@@ -3191,6 +3432,79 @@ export default function ViewerPage(props) {
                   <div class="viewer-loading" role="status" aria-live="polite">
                     <span class="loading-spinner loading-spinner-small" aria-hidden="true" />
                     <span>Đang tải Frame {activeImage()?.frameId ?? viewerIndex() + 1}…</span>
+                  </div>
+                </Show>
+
+                <Show when={shortcutsPanelOpen()}>
+                  <div
+                    ref={(el) => { shortcutsPopoverRef = el }}
+                    class="shortcuts-settings-popover"
+                    role="dialog"
+                    aria-label="Cài đặt phím tắt ImageView"
+                  >
+                    <div class="shortcuts-settings-header">
+                      <strong>Phím tắt ImageView</strong>
+                      <div class="shortcuts-settings-header-actions">
+                        <button
+                          type="button"
+                          class="shortcuts-settings-reset"
+                          onClick={handleResetShortcuts}
+                          title="Khôi phục phím tắt mặc định"
+                        >
+                          Mặc định
+                        </button>
+                        <button
+                          type="button"
+                          class="shortcuts-settings-close"
+                          onClick={() => {
+                            setCapturingShortcutAction(null)
+                            setShortcutsPanelOpen(false)
+                          }}
+                          aria-label="Đóng"
+                          title="Đóng (Esc)"
+                        >
+                          ×
+                        </button>
+                      </div>
+                    </div>
+                    <label class="shortcuts-space-toggle">
+                      <input
+                        type="checkbox"
+                        class="shortcuts-space-checkbox"
+                        checked={shortcuts().spaceToDraw}
+                        onChange={(e) => {
+                          const updated = saveImageViewShortcuts({
+                            ...shortcuts(),
+                            spaceToDraw: e.currentTarget.checked,
+                          })
+                          setShortcuts(updated)
+                        }}
+                      />
+                      <span>Dùng phím Space để vẽ box</span>
+                    </label>
+                    <div class="shortcuts-settings-list">
+                      <For each={SHORTCUT_ITEMS}>
+                        {(item) => {
+                          const isCapturing = () => capturingShortcutAction() === item.key
+                          return (
+                            <div class="shortcuts-settings-row">
+                              <span class="shortcuts-settings-label">{item.label}</span>
+                              <button
+                                type="button"
+                                class={`shortcuts-key-btn ${isCapturing() ? 'capturing' : ''}`}
+                                data-shortcut-action={item.key}
+                                onClick={() => {
+                                  setCapturingShortcutAction((prev) => (prev === item.key ? null : item.key))
+                                }}
+                                title={isCapturing() ? 'Nhấn phím mới (Esc để hủy)' : `Đổi phím tắt cho ${item.label}`}
+                              >
+                                {isCapturing() ? 'Nhấn phím…' : formatShortcutKey(shortcuts()[item.key])}
+                              </button>
+                            </div>
+                          )
+                        }}
+                      </For>
+                    </div>
                   </div>
                 </Show>
               </div>
