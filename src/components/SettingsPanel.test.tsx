@@ -3,6 +3,7 @@ import { act } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { LocaleProvider } from '../i18n/LocaleProvider';
 import { ThemeProvider } from '../theme/ThemeProvider';
+import { IMAGEVIEW_SHORTCUTS_STORAGE_KEY, loadImageViewShortcuts } from '../imageview/shortcuts';
 import SettingsPanel from './SettingsPanel';
 
 type ProgressCallback = (progress: { percent: number; phase: 'download' | 'prepare' | 'restart' }) => void;
@@ -31,6 +32,7 @@ describe('SettingsPanel updates', () => {
   afterEach(() => {
     window.cvatDesktop = originalDesktop;
     document.body.innerHTML = '';
+    localStorage.clear();
     vi.restoreAllMocks();
   });
 
@@ -98,5 +100,85 @@ describe('SettingsPanel updates', () => {
       root.unmount();
     });
     expect(unsubscribe).toHaveBeenCalledTimes(1);
+  });
+
+  it('configures ImageView shortcuts, toggles spaceToDraw, captures Space/Q keys, and resets defaults', async () => {
+    localStorage.setItem('cvat-tools-locale', 'vi');
+    const { container, root } = renderSettingsPanel();
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(container.textContent).toContain('Phím tắt ImageView');
+    expect(container.textContent).toContain('Dùng phím Space để vẽ box');
+
+    // Toggle spaceToDraw on
+    const spaceSwitch = container.querySelector('[role="switch"]') as HTMLButtonElement;
+    expect(spaceSwitch).not.toBeNull();
+    expect(spaceSwitch.getAttribute('aria-checked')).toBe('false');
+    act(() => {
+      spaceSwitch.click();
+    });
+    expect(spaceSwitch.getAttribute('aria-checked')).toBe('true');
+    expect(loadImageViewShortcuts().spaceToDraw).toBe(true);
+
+    // Click "Vẽ box" shortcut button to enter listening state and capture 'Q'
+    const drawShortcutBtn = container.querySelector('[data-shortcut-action="drawBox"]') as HTMLButtonElement;
+    expect(drawShortcutBtn.textContent).toBe('N');
+    act(() => {
+      drawShortcutBtn.click();
+    });
+    expect(drawShortcutBtn.textContent).toBe('Nhấn phím mới… (Esc để hủy)');
+
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Q', bubbles: true, cancelable: true }));
+    });
+    expect(drawShortcutBtn.textContent).toBe('Q');
+    expect(loadImageViewShortcuts().drawBox).toBe('q');
+
+    // Capture Space for "Ẩn box"
+    const hideShortcutBtn = container.querySelector('[data-shortcut-action="hideBox"]') as HTMLButtonElement;
+    act(() => {
+      hideShortcutBtn.click();
+    });
+    expect(hideShortcutBtn.textContent).toBe('Nhấn phím mới… (Esc để hủy)');
+
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { code: 'Space', key: ' ', bubbles: true, cancelable: true }));
+    });
+    expect(hideShortcutBtn.textContent).toBe('Space');
+    expect(loadImageViewShortcuts().hideBox).toBe(' ');
+
+    // Esc cancels listening without changing the key
+    act(() => {
+      hideShortcutBtn.click();
+    });
+    expect(hideShortcutBtn.textContent).toBe('Nhấn phím mới… (Esc để hủy)');
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    });
+    expect(hideShortcutBtn.textContent).toBe('Space');
+
+    // Reset defaults
+    const resetBtn = Array.from(container.querySelectorAll('button')).find((btn) =>
+      btn.textContent?.includes('Mặc định'),
+    )!;
+    act(() => {
+      resetBtn.click();
+    });
+    expect(spaceSwitch.getAttribute('aria-checked')).toBe('false');
+    expect(drawShortcutBtn.textContent).toBe('N');
+    expect(hideShortcutBtn.textContent).toBe('H');
+    expect(JSON.parse(localStorage.getItem(IMAGEVIEW_SHORTCUTS_STORAGE_KEY)!)).toEqual({
+      drawBox: 'n',
+      spaceToDraw: false,
+      hideBox: 'h',
+      prevImage: 'd',
+      nextImage: 'f',
+    });
+
+    act(() => {
+      root.unmount();
+    });
   });
 });

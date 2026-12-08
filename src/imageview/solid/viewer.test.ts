@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mountViewer } from './entry.jsx';
+import { saveImageViewShortcuts, resetImageViewShortcuts } from '../shortcuts';
 import type { ViewerHandle, ViewerSource } from '../types';
 
 function createDeferred<T>() {
@@ -216,7 +217,7 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
       xbr: 120,
       ybr: 140,
     }));
-    expect(shadow.querySelectorAll('svg rect').length).toBe(11); // 2 boxes + 1 selection dashed rect + 8 resize handles
+    expect(shadow.querySelectorAll('svg rect').length).toBe(2); // 2 boxes (no auto-select)
 
     // Undo draw via Ctrl+Z -> deletes the drawn box (#101)
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', ctrlKey: true, bubbles: true, composed: true }));
@@ -632,7 +633,7 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
     expect(boxRect.getAttribute('width')).toBe('40');
     expect(boxRect.getAttribute('height')).toBe('40');
     expect(boxRect.getAttribute('vector-effect')).toBe('non-scaling-stroke');
-    expect(boxRect.getAttribute('stroke-width')).toBe('2');
+    expect(boxRect.getAttribute('stroke-width')).toBe('1.25');
 
     const boxLabel = labelGroup.querySelector('text') as SVGTextElement;
     expect(boxLabel.textContent).toBe('car');
@@ -641,16 +642,16 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
     expect(Number(boxLabel.getAttribute('x'))).toBeCloseTo(panX + 10 * scale, 5);
     expect(Number(boxLabel.getAttribute('y'))).toBeCloseTo(panY + 10 * scale - 3, 5);
 
-    // Selecting the box updates stroke-width to 3 and keeps dashed overlay crisp in screen pixels
+    // Selecting the box updates stroke-width to 2 and keeps dashed overlay crisp in screen pixels
     boxRect.dispatchEvent(new MouseEvent('click', { bubbles: true, composed: true }));
     await flush();
 
     const rectsAfterSelect = geomGroup.querySelectorAll('rect');
     expect(rectsAfterSelect.length).toBe(2);
-    expect(rectsAfterSelect[0].getAttribute('stroke-width')).toBe('3');
+    expect(rectsAfterSelect[0].getAttribute('stroke-width')).toBe('2');
     expect(rectsAfterSelect[0].getAttribute('vector-effect')).toBe('non-scaling-stroke');
     expect(rectsAfterSelect[1].getAttribute('vector-effect')).toBe('non-scaling-stroke');
-    expect(rectsAfterSelect[1].getAttribute('stroke-width')).toBe('2');
+    expect(rectsAfterSelect[1].getAttribute('stroke-width')).toBe('1.25');
     expect(rectsAfterSelect[1].getAttribute('stroke-dasharray')).toBe('6 4');
 
     // Crosshair lines and drawDraft also stay in geomGroup with non-scaling-stroke
@@ -681,7 +682,7 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
 
     const draftRect = geomGroup.querySelectorAll('rect')[1] as SVGRectElement;
     expect(draftRect.getAttribute('vector-effect')).toBe('non-scaling-stroke');
-    expect(draftRect.getAttribute('stroke-width')).toBe('2');
+    expect(draftRect.getAttribute('stroke-width')).toBe('1.5');
     expect(draftRect.getAttribute('stroke-dasharray')).toBe('6 3');
     const draftLabel = labelGroup.querySelectorAll('text')[1] as SVGTextElement;
     expect(draftLabel.style.fontSize).toBe('12px');
@@ -815,7 +816,7 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
     expect((shadow.querySelector('svg rect') as SVGRectElement).getAttribute('width')).toBe('190');
   });
 
-  it('auto-exits draw mode after 1 box drawn via N shortcut, auto-selects it, and allows immediate resizing', async () => {
+  it('auto-exits draw mode after 1 box drawn via N shortcut without auto-selecting it, and shows handles on hover for resizing', async () => {
     const { source, createBox, updateBox } = createMockSource();
     handle = mountViewer(host, source);
     await flush();
@@ -839,10 +840,14 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
     await flush();
 
     expect(createBox).toHaveBeenCalledTimes(1);
-    // Auto-exits drawMode after 1 box
+    // Auto-exits drawMode after 1 box and does NOT auto-select the box
     expect(drawBtn.getAttribute('aria-pressed')).toBe('false');
+    expect(shadow.querySelectorAll('svg rect.resize-handle').length).toBe(0);
 
-    // 8 resize handles appear immediately on the newly selected box
+    // Hovering over the newly drawn box (20, 30, 100, 110) shows its 8 resize handles
+    stage.dispatchEvent(new MouseEvent('mousemove', { clientX: 60, clientY: 70, bubbles: true, composed: true }));
+    await flush();
+
     const handles = shadow.querySelectorAll('svg rect.resize-handle');
     expect(handles.length).toBe(8);
 
@@ -1326,5 +1331,107 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
       labelId: 1,
     });
     expect((shadow.querySelector('svg text') as SVGTextElement).textContent).toBe('car');
+  });
+
+  it('supports Space to draw when spaceToDraw is enabled, keeps Space panning during draw, and applies custom shortcuts live', async () => {
+    const { source } = createMockSource(2);
+    handle = mountViewer(host, source);
+    await flush();
+
+    const shadow = host.shadowRoot!;
+    const stage = mockStageBounds(shadow);
+    const drawBtn = shadow.querySelector('.box-draw-btn') as HTMLButtonElement;
+
+    // By default spaceToDraw is false: Space does not enter draw mode
+    const defaultSpaceEv = new KeyboardEvent('keydown', {
+      code: 'Space',
+      key: ' ',
+      bubbles: true,
+      composed: true,
+      cancelable: true,
+    });
+    window.dispatchEvent(defaultSpaceEv);
+    await flush();
+    expect(drawBtn.getAttribute('aria-pressed')).toBe('false');
+
+    // Enable spaceToDraw live via saveImageViewShortcuts
+    saveImageViewShortcuts({ spaceToDraw: true });
+    await flush();
+
+    // Hint text updates dynamically to include Space / N vẽ
+    (shadow.querySelector('.box-toggle-btn') as HTMLButtonElement).click();
+    await flush();
+    expect(shadow.querySelector('.viewer-annot-hint')?.textContent).toContain('Space / N vẽ');
+
+    // Pressing Space enters draw mode and calls preventDefault()
+    const spaceDrawEv = new KeyboardEvent('keydown', {
+      code: 'Space',
+      key: ' ',
+      bubbles: true,
+      composed: true,
+      cancelable: true,
+    });
+    window.dispatchEvent(spaceDrawEv);
+    await flush();
+    expect(spaceDrawEv.defaultPrevented).toBe(true);
+    expect(drawBtn.getAttribute('aria-pressed')).toBe('true');
+
+    // Start 2-click draw draft and hold Space -> still pans instead of exiting draw mode
+    stage.dispatchEvent(new MouseEvent('mousedown', { button: 0, clientX: 20, clientY: 30, bubbles: true, composed: true }));
+    stage.dispatchEvent(new MouseEvent('mouseup', { button: 0, clientX: 20, clientY: 30, bubbles: true, composed: true }));
+    await flush();
+
+    window.dispatchEvent(new KeyboardEvent('keydown', { code: 'Space', key: ' ', bubbles: true, composed: true, cancelable: true }));
+    await flush();
+    expect(drawBtn.getAttribute('aria-pressed')).toBe('true');
+    expect(stage.style.cursor).toBe('grab');
+    window.dispatchEvent(new KeyboardEvent('keyup', { code: 'Space', key: ' ', bubbles: true, composed: true }));
+    await flush();
+
+    // Esc cancels draw draft, then exits draw mode
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, composed: true }));
+    await flush();
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, composed: true }));
+    await flush();
+    expect(drawBtn.getAttribute('aria-pressed')).toBe('false');
+
+    // Reassign shortcuts live: drawBox -> 'q', hideBox -> 'v', prevImage -> 'j', nextImage -> 'k'
+    saveImageViewShortcuts({
+      drawBox: 'q',
+      spaceToDraw: false,
+      hideBox: 'v',
+      prevImage: 'j',
+      nextImage: 'k',
+    });
+    await flush();
+
+    // Custom drawBox 'q' toggles draw mode
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'q', bubbles: true, composed: true }));
+    await flush();
+    expect(drawBtn.getAttribute('aria-pressed')).toBe('true');
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'q', bubbles: true, composed: true }));
+    await flush();
+    expect(drawBtn.getAttribute('aria-pressed')).toBe('false');
+
+    // Custom hideBox 'v' hides hovered box and restores it
+    stage.dispatchEvent(new MouseEvent('mousemove', { clientX: 30, clientY: 30, bubbles: true, composed: true }));
+    await flush();
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'v', bubbles: true, composed: true }));
+    await flush();
+    expect(shadow.querySelectorAll('svg rect').length).toBe(0);
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'v', bubbles: true, composed: true }));
+    await flush();
+    expect(shadow.querySelectorAll('svg rect').length).toBe(1);
+
+    // Custom nextImage 'k' and prevImage 'j' navigate frames
+    expect(shadow.textContent).toContain('1 / 2');
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', bubbles: true, composed: true }));
+    await flush();
+    expect(shadow.textContent).toContain('2 / 2');
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'j', bubbles: true, composed: true }));
+    await flush();
+    expect(shadow.textContent).toContain('1 / 2');
+
+    resetImageViewShortcuts();
   });
 });

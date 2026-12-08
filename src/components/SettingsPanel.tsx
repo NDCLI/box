@@ -1,7 +1,16 @@
 import { useEffect, useState } from 'react';
-import { Download, Globe, Info, Monitor, Moon, Palette, Sun } from 'lucide-react';
+import { Download, Globe, Info, Keyboard, Monitor, Moon, Palette, RotateCcw, Sun } from 'lucide-react';
 import { useLocale } from '../i18n/LocaleProvider';
 import { useTheme, type ThemePreference } from '../theme/ThemeProvider';
+import {
+  formatShortcutKey,
+  loadImageViewShortcuts,
+  normalizeShortcutKey,
+  resetImageViewShortcuts,
+  saveImageViewShortcuts,
+  type ImageViewShortcutAction,
+  type ImageViewShortcuts,
+} from '../imageview/shortcuts';
 import ImageViewCacheSettings from './ImageViewCacheSettings';
 import StatusPill from './ui/StatusPill';
 
@@ -16,6 +25,31 @@ export default function SettingsPanel() {
     phase: 'download' | 'prepare' | 'restart';
   } | null>(null);
   const [info, setInfo] = useState<Awaited<ReturnType<NonNullable<NonNullable<Window['cvatDesktop']>['getAppInfo']>>> | null>(null);
+  const [shortcuts, setShortcuts] = useState<ImageViewShortcuts>(() => loadImageViewShortcuts());
+  const [listeningAction, setListeningAction] = useState<ImageViewShortcutAction | null>(null);
+
+  useEffect(() => {
+    if (!listeningAction) return;
+    const ignoredKeys = new Set(['Shift', 'Control', 'Alt', 'Meta', 'CapsLock', 'Tab']);
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (ignoredKeys.has(event.key)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (event.key === 'Escape') {
+        setListeningAction(null);
+        return;
+      }
+      const rawKey = event.code === 'Space' || event.key === ' ' ? ' ' : event.key;
+      const nextKey = normalizeShortcutKey(rawKey, shortcuts[listeningAction]);
+      const updated = saveImageViewShortcuts({ ...shortcuts, [listeningAction]: nextKey });
+      setShortcuts(updated);
+      setListeningAction(null);
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown, true);
+    };
+  }, [listeningAction, shortcuts]);
 
   useEffect(() => {
     void window.cvatDesktop?.getAppInfo?.().then(setInfo).catch(() => {});
@@ -135,6 +169,105 @@ export default function SettingsPanel() {
 
       {/* ImageView Disk Cache */}
       <ImageViewCacheSettings />
+
+      {/* ImageView Shortcuts */}
+      <div className="dt-panel overflow-hidden">
+        <div className="dt-panel-header bg-[var(--bg-surface-elevated)]">
+          <div className="flex items-center gap-2 text-xs font-semibold text-[var(--text-primary)]">
+            <Keyboard className="h-4 w-4 text-[var(--accent-primary)]" />
+            <span>{vi ? 'Phím tắt ImageView' : 'ImageView Shortcuts'}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              setListeningAction(null);
+              setShortcuts(resetImageViewShortcuts());
+            }}
+            className="dt-btn dt-btn-secondary dt-btn-sm"
+          >
+            <RotateCcw className="h-3.5 w-3.5" />
+            {vi ? 'Mặc định' : 'Reset defaults'}
+          </button>
+        </div>
+
+        <div className="space-y-4 p-4 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] px-3 py-2.5">
+            <div className="space-y-0.5">
+              <p className="font-semibold text-[var(--text-primary)]">
+                {vi ? 'Dùng phím Space để vẽ box' : 'Use Space key to draw box'}
+              </p>
+              <p className="text-[11px] text-[var(--text-secondary)]">
+                {vi
+                  ? 'Cho phép nhấn Space để bắt đầu vẽ box (khi đang vẽ vẫn giữ Space để kéo ảnh).'
+                  : 'Allow pressing Space to start drawing a box (holding Space while drawing still pans).'}
+              </p>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={shortcuts.spaceToDraw}
+              aria-label={vi ? 'Dùng phím Space để vẽ box' : 'Use Space key to draw box'}
+              onClick={() => {
+                setShortcuts(
+                  saveImageViewShortcuts({ ...shortcuts, spaceToDraw: !shortcuts.spaceToDraw }),
+                );
+              }}
+              className={`inline-flex min-w-[58px] items-center justify-center rounded-md px-2.5 py-1.5 text-xs font-semibold transition-colors ${
+                shortcuts.spaceToDraw
+                  ? 'bg-[var(--accent-primary)] text-white'
+                  : 'border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+              }`}
+            >
+              {shortcuts.spaceToDraw ? (vi ? 'Bật' : 'On') : (vi ? 'Tắt' : 'Off')}
+            </button>
+          </div>
+
+          <div className="space-y-2">
+            <span className="block text-xs font-semibold text-[var(--text-secondary)]">
+              {vi ? 'Cài đặt phím tắt' : 'Shortcut bindings'}
+            </span>
+            <div className="grid gap-2.5 sm:grid-cols-2">
+              {(
+                [
+                  { action: 'drawBox', label: vi ? 'Vẽ box' : 'Draw box' },
+                  { action: 'hideBox', label: vi ? 'Ẩn box' : 'Hide box' },
+                  { action: 'prevImage', label: vi ? 'Ảnh trước' : 'Previous image' },
+                  { action: 'nextImage', label: vi ? 'Ảnh sau' : 'Next image' },
+                ] as const
+              ).map(({ action, label }) => {
+                const isListening = listeningAction === action;
+                return (
+                  <div
+                    key={action}
+                    className="flex items-center justify-between gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] px-3 py-2"
+                  >
+                    <span className="font-medium text-[var(--text-primary)]">{label}</span>
+                    <button
+                      type="button"
+                      data-shortcut-action={action}
+                      aria-label={
+                        isListening
+                          ? `${label}: ${vi ? 'Nhấn phím mới… (Esc để hủy)' : 'Press new key… (Esc to cancel)'}`
+                          : `${label}: ${formatShortcutKey(shortcuts[action])}`
+                      }
+                      onClick={() => setListeningAction(isListening ? null : action)}
+                      className={`dt-mono rounded-md px-2.5 py-1 text-xs font-semibold transition-colors ${
+                        isListening
+                          ? 'bg-[var(--accent-primary)] text-white'
+                          : 'border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] hover:bg-[var(--bg-surface-hover)]'
+                      }`}
+                    >
+                      {isListening
+                        ? (vi ? 'Nhấn phím mới… (Esc để hủy)' : 'Press new key… (Esc to cancel)')
+                        : formatShortcutKey(shortcuts[action])}
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      </div>
 
       {/* App Info & Updates */}
       <div className="dt-panel overflow-hidden">

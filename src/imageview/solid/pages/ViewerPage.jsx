@@ -11,6 +11,14 @@ import {
 } from 'solid-js'
 import { MIN_ZOOM, MAX_ZOOM } from '../lib/constants'
 import { clamp, findAnnotationKey, getFitState } from '../lib/annotations'
+import {
+  IMAGEVIEW_SHORTCUTS_CHANGED_EVENT,
+  IMAGEVIEW_SHORTCUTS_STORAGE_KEY,
+  formatShortcutKey,
+  loadImageViewShortcuts,
+  matchesShortcutEvent,
+  normalizeImageViewShortcuts,
+} from '../../shortcuts'
 
 // Keep a compact sliding window so large archives do not allocate dozens of
 // decoded previews before the user needs them.
@@ -91,6 +99,7 @@ export default function ViewerPage(props) {
   const [resizeDraft, setResizeDraft] = createSignal(null)
   const [cursorImagePos, setCursorImagePos] = createSignal(null)
   const [spacePanning, setSpacePanning] = createSignal(false)
+  const [shortcuts, setShortcuts] = createSignal(loadImageViewShortcuts())
   const [pendingBoxesByKey, setPendingBoxesByKey] = createSignal({})
   const [undoStack, setUndoStack] = createSignal([])
   const [redoStack, setRedoStack] = createSignal([])
@@ -646,7 +655,10 @@ export default function ViewerPage(props) {
 
       if (isInputTarget) return
 
-      if (event.code === 'Space' && drawMode()) {
+      const currentShortcuts = shortcuts()
+      const isSpaceKey = event.code === 'Space' || event.key === ' ' || event.key === 'Spacebar'
+
+      if (isSpaceKey && drawMode()) {
         event.preventDefault()
         if (!event.repeat) setSpacePanning(true)
         return
@@ -694,7 +706,7 @@ export default function ViewerPage(props) {
         }
       }
 
-      if (event.key.toLowerCase() === 'h' && !event.ctrlKey && !event.metaKey && !event.altKey) {
+      if (matchesShortcutEvent(event, currentShortcuts.hideBox) && !event.ctrlKey && !event.metaKey && !event.altKey) {
         if (event.shiftKey) {
           if (hiddenBoxesCount() > 0) {
             event.preventDefault()
@@ -762,7 +774,32 @@ export default function ViewerPage(props) {
         }
       }
 
-      if (!event.ctrlKey && !event.metaKey && !event.altKey && ['b', 'n'].includes(event.key.toLowerCase())) {
+      if (
+        !event.ctrlKey &&
+        !event.metaKey &&
+        !event.altKey &&
+        isSpaceKey &&
+        !drawMode() &&
+        (currentShortcuts.spaceToDraw || currentShortcuts.drawBox === ' ')
+      ) {
+        if (canDrawBox()) {
+          event.preventDefault()
+          if (!event.repeat) toggleDrawMode(true)
+          return
+        }
+      }
+
+      const bAliasFree = ![
+        currentShortcuts.drawBox,
+        currentShortcuts.hideBox,
+        currentShortcuts.prevImage,
+        currentShortcuts.nextImage,
+      ].includes('b')
+      const matchesDrawShortcut =
+        matchesShortcutEvent(event, currentShortcuts.drawBox) ||
+        (bAliasFree && event.key.toLowerCase() === 'b')
+
+      if (!event.ctrlKey && !event.metaKey && !event.altKey && matchesDrawShortcut) {
         if (canDrawBox()) {
           event.preventDefault()
           toggleDrawMode()
@@ -770,10 +807,20 @@ export default function ViewerPage(props) {
         }
       }
 
-      if (event.key === 'ArrowRight' || event.key === 'f' || event.key === 'F') {
+      if (
+        !event.ctrlKey &&
+        !event.metaKey &&
+        !event.altKey &&
+        (event.key === 'ArrowRight' || matchesShortcutEvent(event, currentShortcuts.nextImage))
+      ) {
         event.preventDefault()
         goToNextImage()
-      } else if (event.key === 'ArrowLeft' || event.key === 'd' || event.key === 'D') {
+      } else if (
+        !event.ctrlKey &&
+        !event.metaKey &&
+        !event.altKey &&
+        (event.key === 'ArrowLeft' || matchesShortcutEvent(event, currentShortcuts.prevImage))
+      ) {
         event.preventDefault()
         goToPreviousImage()
       }
@@ -787,13 +834,31 @@ export default function ViewerPage(props) {
       setSpacePanning(false)
     }
 
+    function onShortcutsChanged(event) {
+      if (event?.detail) {
+        setShortcuts(normalizeImageViewShortcuts(event.detail))
+      } else {
+        setShortcuts(loadImageViewShortcuts())
+      }
+    }
+
+    function onStorageChanged(event) {
+      if (event.key === IMAGEVIEW_SHORTCUTS_STORAGE_KEY) {
+        setShortcuts(loadImageViewShortcuts())
+      }
+    }
+
     window.addEventListener('keydown', onKeyDown)
     window.addEventListener('keyup', onKeyUp)
     window.addEventListener('blur', onWindowBlur)
+    window.addEventListener(IMAGEVIEW_SHORTCUTS_CHANGED_EVENT, onShortcutsChanged)
+    window.addEventListener('storage', onStorageChanged)
     onCleanup(() => {
       window.removeEventListener('keydown', onKeyDown)
       window.removeEventListener('keyup', onKeyUp)
       window.removeEventListener('blur', onWindowBlur)
+      window.removeEventListener(IMAGEVIEW_SHORTCUTS_CHANGED_EVENT, onShortcutsChanged)
+      window.removeEventListener('storage', onStorageChanged)
     })
   })
 
@@ -1812,15 +1877,6 @@ export default function ViewerPage(props) {
         setDrawMode(false)
         cancelActiveDraw()
         setCursorImagePos(null)
-        const currentImg = displayedImage()
-        const currentKey = resolveAnnotationKey(currentImg, viewerAnnotations()) ?? currentImg?.key
-        if (currentKey === targetKey) {
-          const boxes = findAnnotationForImage(currentImg, viewerAnnotations())?.boxes ?? []
-          const newIndex = boxes.lastIndexOf(result.box)
-          if (newIndex >= 0) {
-            setSelectedBoxIndex(newIndex)
-          }
-        }
         pushHistory({
           kind: 'create',
           label: `vẽ "${labelOpt.name}" (Frame ${target.frameId ?? targetIndex + 1})`,
@@ -2347,7 +2403,15 @@ export default function ViewerPage(props) {
                       type="button"
                       class={`box-draw-btn ${drawMode() ? 'active' : ''}`}
                       onClick={() => toggleDrawMode()}
-                      title={drawMode() ? 'Thoát chế độ vẽ box (Esc)' : 'Vẽ box mới (N)'}
+                      title={
+                        drawMode()
+                          ? 'Thoát chế độ vẽ box (Esc)'
+                          : `Vẽ box mới (${
+                              shortcuts().spaceToDraw && shortcuts().drawBox !== ' '
+                                ? `Space / ${formatShortcutKey(shortcuts().drawBox)}`
+                                : formatShortcutKey(shortcuts().drawBox)
+                            })`
+                      }
                       aria-pressed={drawMode()}
                     >
                       {drawMode() ? 'Đang vẽ' : 'Vẽ box'}
@@ -2438,7 +2502,11 @@ export default function ViewerPage(props) {
                           type="button"
                           class={`viewer-mode-btn ${drawMode() ? 'active' : ''}`}
                           onClick={() => toggleDrawMode(true)}
-                          title="Chế độ vẽ box mới (N)"
+                          title={`Chế độ vẽ box mới (${
+                            shortcuts().spaceToDraw && shortcuts().drawBox !== ' '
+                              ? `Space / ${formatShortcutKey(shortcuts().drawBox)}`
+                              : formatShortcutKey(shortcuts().drawBox)
+                          })`}
                         >
                           Vẽ box
                         </button>
@@ -2541,9 +2609,9 @@ export default function ViewerPage(props) {
                         type="button"
                         class="box-unhide-btn"
                         onClick={() => unhideCurrentFrameBoxes()}
-                        title="Hiện lại tất cả box đang ẩn trên frame này (H hoặc Shift+H)"
+                        title={`Hiện lại tất cả box đang ẩn trên frame này (${formatShortcutKey(shortcuts().hideBox)} hoặc Shift+${formatShortcutKey(shortcuts().hideBox)})`}
                       >
-                        {`Hiện ${hiddenBoxesCount()} box ẩn (H)`}
+                        {`Hiện ${hiddenBoxesCount()} box ẩn (${formatShortcutKey(shortcuts().hideBox)})`}
                       </button>
                     </Show>
                     <Show when={canCopyBox() && copiedBox()}>
@@ -2581,7 +2649,15 @@ export default function ViewerPage(props) {
                         fallback={
                           <Show
                             when={selectedBox()}
-                            fallback={<span>Hover/click box để sửa · N vẽ · H ẩn box · Del xóa · Ctrl+Z hoàn tác</span>}
+                            fallback={
+                              <span>
+                                Hover/click box để sửa ·{' '}
+                                {shortcuts().spaceToDraw && shortcuts().drawBox !== ' '
+                                  ? `Space / ${formatShortcutKey(shortcuts().drawBox)}`
+                                  : formatShortcutKey(shortcuts().drawBox)}{' '}
+                                vẽ · {formatShortcutKey(shortcuts().hideBox)} ẩn box · Del xóa · Ctrl+Z hoàn tác
+                              </span>
+                            }
                           >
                             <span>
                               {selectedBox().label} · {Math.round(selectedBox().xbr - selectedBox().xtl)}×{Math.round(selectedBox().ybr - selectedBox().ytl)}px
@@ -2860,7 +2936,7 @@ export default function ViewerPage(props) {
                                         : 'transparent'
                                   }
                                   stroke={labelColor()}
-                                  stroke-width={isSelected() ? 3 : isHovered() ? 2.5 : 2}
+                                  stroke-width={isSelected() || isHovered() ? 2 : 1.25}
                                   vector-effect="non-scaling-stroke"
                                   style={{
                                     'pointer-events': (canEditAnnotations() && !drawMode()) ? 'auto' : 'none',
@@ -2888,7 +2964,7 @@ export default function ViewerPage(props) {
                                     height={box.ybr - box.ytl}
                                     fill="none"
                                     stroke="#ffffff"
-                                    stroke-width={2}
+                                    stroke-width={1.25}
                                     vector-effect="non-scaling-stroke"
                                     stroke-dasharray="6 4"
                                     style={{ 'pointer-events': 'none' }}
@@ -2983,7 +3059,7 @@ export default function ViewerPage(props) {
                               height={h()}
                               fill="rgba(59, 130, 246, 0.18)"
                               stroke={color()}
-                              stroke-width={2}
+                              stroke-width={1.5}
                               vector-effect="non-scaling-stroke"
                               stroke-dasharray="6 3"
                               style={{ 'pointer-events': 'none' }}
@@ -3000,7 +3076,7 @@ export default function ViewerPage(props) {
                             height={draft().ybr - draft().ytl}
                             fill="rgba(59, 130, 246, 0.18)"
                             stroke={getLabelColor(draft().originalBox.label)}
-                            stroke-width={2}
+                            stroke-width={1.5}
                             vector-effect="non-scaling-stroke"
                             stroke-dasharray="6 3"
                             style={{ 'pointer-events': 'none' }}
@@ -3085,10 +3161,10 @@ export default function ViewerPage(props) {
                                   <rect
                                     class="resize-handle"
                                     data-handle={handle.id}
-                                    x={coords().hx - 4}
-                                    y={coords().hy - 4}
-                                    width={8}
-                                    height={8}
+                                    x={coords().hx - 3}
+                                    y={coords().hy - 3}
+                                    width={6}
+                                    height={6}
                                     fill="#ffffff"
                                     stroke={getLabelColor(box().label)}
                                     stroke-width={1.5}
