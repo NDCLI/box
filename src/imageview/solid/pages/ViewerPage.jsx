@@ -742,6 +742,26 @@ export default function ViewerPage(props) {
         }
       }
 
+      if (!event.ctrlKey && !event.metaKey && !event.altKey && /^[1-9]$/.test(event.key)) {
+        const digit = Number(event.key)
+        const nextOpt = labelOptions()[digit - 1]
+        if (nextOpt) {
+          if (showBoxes() && canResizeBox()) {
+            const targetBox = selectedBox() || (!drawMode() ? hoveredBox() : null)
+            if (targetBox) {
+              event.preventDefault()
+              void handleChangeBoxLabel(targetBox, nextOpt)
+              return
+            }
+          }
+          if (canDrawBox()) {
+            event.preventDefault()
+            handleSelectDrawLabel(nextOpt.name)
+            return
+          }
+        }
+      }
+
       if (!event.ctrlKey && !event.metaKey && !event.altKey && ['b', 'n'].includes(event.key.toLowerCase())) {
         if (canDrawBox()) {
           event.preventDefault()
@@ -1910,6 +1930,52 @@ export default function ViewerPage(props) {
     return keepBoxes
   }
 
+  async function handleChangeBoxLabel(targetBox, nextLabelOpt) {
+    const image = activeImage()
+    const imageKey = image ? (resolveAnnotationKey(image, viewerAnnotations()) ?? image.key) : ''
+    const navigateIndex = viewerIndex()
+    if (!canResizeBox() || !image || !targetBox || !nextLabelOpt || editBusy()) return
+    if (targetBox.label === nextLabelOpt.name && (targetBox.labelId == null || targetBox.labelId === nextLabelOpt.id)) {
+      handleSelectDrawLabel(nextLabelOpt.name)
+      return
+    }
+    setCopyNotice(null)
+    try {
+      await enqueueMutation(async () => {
+        const result = await props.source.updateBox({
+          image,
+          box: targetBox,
+          label: nextLabelOpt.name,
+          labelId: nextLabelOpt.id,
+          xtl: targetBox.xtl,
+          ytl: targetBox.ytl,
+          xbr: targetBox.xbr,
+          ybr: targetBox.ybr,
+        })
+        replaceBoxInAnnotations(imageKey, targetBox, result.box)
+        pushHistory({
+          kind: 'update',
+          label: `Đổi nhãn "${targetBox.label}" → "${nextLabelOpt.name}"`,
+          image,
+          imageKey,
+          beforeBox: targetBox,
+          afterBox: result.box,
+          navigateIndex,
+        })
+        handleSelectDrawLabel(nextLabelOpt.name)
+        setCopyNotice({
+          type: 'info',
+          text: `Đã đổi nhãn box thành "${nextLabelOpt.name}".`,
+        })
+      })
+    } catch (err) {
+      setCopyNotice({
+        type: 'error',
+        text: err instanceof Error ? err.message : String(err),
+      })
+    }
+  }
+
   async function runHistoryStep(direction) {
     const isUndo = direction === 'undo'
     const stack = isUndo ? undoStack() : redoStack()
@@ -1930,6 +1996,8 @@ export default function ViewerPage(props) {
           const result = await props.source.updateBox({
             image: action.image,
             box: currentBox,
+            label: targetBox.label,
+            labelId: targetBox.labelId,
             xtl: targetBox.xtl,
             ytl: targetBox.ytl,
             xbr: targetBox.xbr,
@@ -2445,6 +2513,28 @@ export default function ViewerPage(props) {
                       >
                         Xóa box
                       </button>
+                    </Show>
+                    <Show when={canResizeBox() && showBoxes() && selectedBox() && labelOptions().length > 0}>
+                      <select
+                        class="box-label-change-select"
+                        aria-label="Đổi nhãn box đang chọn"
+                        title="Đổi nhãn box đang chọn (hoặc nhấn phím 1-9)"
+                        disabled={editBusy()}
+                        value={String(selectedBox()?.labelId ?? selectedBox()?.label ?? '')}
+                        onChange={(e) => {
+                          const val = e.currentTarget.value
+                          const nextOpt = labelOptions().find((opt) => String(opt.id) === val || opt.name === val)
+                          if (nextOpt && selectedBox()) {
+                            void handleChangeBoxLabel(selectedBox(), nextOpt)
+                          }
+                          e.currentTarget.blur()
+                          viewerStage?.focus()
+                        }}
+                      >
+                        <For each={labelOptions()}>
+                          {(opt) => <option value={String(opt.id ?? opt.name)}>{opt.name}</option>}
+                        </For>
+                      </select>
                     </Show>
                     <Show when={hiddenBoxesCount() > 0}>
                       <button

@@ -118,6 +118,30 @@ describe('shared ImageView source', () => {
     expect(updated.box.xtl).toBe(5);
     expect(updated.box.xbr).toBe(80);
     expect(payload.annotations.shapes?.find(s => s.id === 11)?.points).toEqual([5, 6, 80, 90]);
+
+    const relabeledShape = {
+      ...updatedShape,
+      label_id: 4,
+    };
+    vi.mocked(updateCvatJobShapes).mockResolvedValueOnce([relabeledShape]);
+    const relabeled = await source.updateBox!({
+      image: targetImage,
+      box: updated.box,
+      label: 'person',
+      labelId: 4,
+      xtl: 5,
+      ytl: 6,
+      xbr: 80,
+      ybr: 90,
+    });
+    expect(updateCvatJobShapes).toHaveBeenLastCalledWith(
+      expect.objectContaining({ mode: 'electron' }),
+      10,
+      20,
+      [expect.objectContaining({ id: 11, frame: 0, label_id: 4, type: 'rectangle', points: [5, 6, 80, 90] })],
+    );
+    expect(relabeled.box.label).toBe('person');
+    expect(relabeled.box.labelId).toBe(4);
     source.dispose();
   });
 });

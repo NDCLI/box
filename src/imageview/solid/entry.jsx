@@ -77,6 +77,10 @@ export function mountViewer(host, source, translate = text => text) {
     .viewer-label-dot { width: 8px; height: 8px; border-radius: 999px; flex-shrink: 0; border: 1px solid var(--border-strong, rgba(255,255,255,0.35)); }
     .viewer-label-select { height: 22px; max-width: 180px; border: none; background: transparent; color: var(--text-primary, #f1f5f9); font-size: 11.5px; font-weight: 600; outline: none; cursor: pointer; }
     .viewer-label-select option { background: var(--bg-surface, #121824); color: var(--text-primary, #f1f5f9); }
+    .viewer-annotation-bar .box-label-change-select { height: 28px; max-width: 160px; padding: 2px 8px; border-radius: 6px; border: 1px solid var(--border-strong, #33415c); background: var(--bg-surface-elevated, #171f2e); color: var(--text-primary, #f1f5f9); font-size: 11.5px; font-weight: 600; outline: none; cursor: pointer; }
+    .viewer-annotation-bar .box-label-change-select:hover:not(:disabled) { border-color: var(--accent-border, rgba(59,130,246,0.45)); }
+    .viewer-annotation-bar .box-label-change-select:disabled { opacity: 0.45; cursor: not-allowed; }
+    .viewer-annotation-bar .box-label-change-select option { background: var(--bg-surface, #121824); color: var(--text-primary, #f1f5f9); }
     .viewer-annotation-bar .box-copy-btn { height: 28px; padding: 2px 10px; font-size: 11px; font-weight: 600; border-radius: 6px; border: 1px solid var(--status-success-border, rgba(16,185,129,0.45)); background: var(--status-success-subtle, rgba(16,185,129,0.16)); color: var(--status-success-text, #6ee7b7); }
     .viewer-annotation-bar .box-copy-btn:hover:not(:disabled) { background: var(--status-success, #10b981); border-color: var(--status-success, #10b981); color: #ffffff; }
     .viewer-annotation-bar .box-copy-btn.active { background: var(--status-success, #10b981); border-color: var(--status-success, #10b981); color: #ffffff; }

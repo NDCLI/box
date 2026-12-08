@@ -65,6 +65,8 @@ export interface CreateBoxResult {
 export interface UpdateBoxRequest {
   image: ViewerImage;
   box: ViewerBox;
+  label?: string;
+  labelId?: number;
   xtl: number;
   ytl: number;
   xbr: number;

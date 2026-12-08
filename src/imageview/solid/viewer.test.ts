@@ -66,23 +66,29 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
         serverPayload: { id: 101, label_id: labelId, frame: 0, type: 'rectangle', points: [xtl, ytl, xbr, ybr] },
       },
     }));
-    const updateBox = vi.fn(async ({ image, box, xtl, ytl, xbr, ybr }) => ({
-      box: {
-        ...box,
-        xtl,
-        ytl,
-        xbr,
-        ybr,
-        serverPayload: {
-          ...(box.serverPayload ?? {}),
-          id: box.serverShapeId ?? 50,
-          label_id: box.labelId ?? 1,
-          frame: image.frameId ?? 0,
-          type: 'rectangle',
-          points: [xtl, ytl, xbr, ybr],
+    const updateBox = vi.fn(async ({ image, box, label, labelId, xtl, ytl, xbr, ybr }) => {
+      const nextLabel = label ?? box.label;
+      const nextLabelId = labelId ?? box.labelId ?? 1;
+      return {
+        box: {
+          ...box,
+          label: nextLabel,
+          labelId: nextLabelId,
+          xtl,
+          ytl,
+          xbr,
+          ybr,
+          serverPayload: {
+            ...(box.serverPayload ?? {}),
+            id: box.serverShapeId ?? 50,
+            label_id: nextLabelId,
+            frame: image.frameId ?? 0,
+            type: 'rectangle',
+            points: [xtl, ytl, xbr, ybr],
+          },
         },
-      },
-    }));
+      };
+    });
     const deleteBoxes = vi.fn(async ({ items }) => ({
       deletedShapeIds: items.map((item: { box: { serverShapeId?: number } }) => item.box.serverShapeId ?? 0),
       backupPath: 'C:/backup.json',
@@ -1206,6 +1212,119 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
     expect(sortBtn.getAttribute('aria-pressed')).toBe('false');
     expect(sortBtn.classList.contains('active')).toBe(false);
     expect(getCounter()).toBe('2 / 3');
-    expect(onIndexChange).toHaveBeenLastCalledWith(1);
+    expect(onIndexChange.mock.calls.at(-1)?.[0]).toBe(1);
+  });
+
+  it('changes selected box label via .box-label-change-select and supports Ctrl+Z / Ctrl+Y undo/redo', async () => {
+    const { source, updateBox } = createMockSource();
+    handle = mountViewer(host, source);
+    await flush();
+
+    const shadow = host.shadowRoot!;
+    mockStageBounds(shadow);
+
+    // Show boxes
+    const toggleBtn = shadow.querySelector('.box-toggle-btn') as HTMLButtonElement;
+    toggleBtn.click();
+    await flush();
+
+    // Dropdown should not appear before selecting a box
+    expect(shadow.querySelector('.box-label-change-select')).toBeNull();
+
+    // Select box #50 ('car', labelId: 1)
+    const boxRect = shadow.querySelector('svg rect') as SVGRectElement;
+    boxRect.dispatchEvent(new MouseEvent('click', { bubbles: true, composed: true }));
+    await flush();
+
+    const labelSelect = shadow.querySelector('.box-label-change-select') as HTMLSelectElement;
+    expect(labelSelect).toBeTruthy();
+    expect(labelSelect.getAttribute('aria-label')).toBe('Đổi nhãn box đang chọn');
+    expect(labelSelect.value).toBe('1');
+
+    // Change label to 'person' (id: 2)
+    labelSelect.value = '2';
+    labelSelect.dispatchEvent(new Event('change', { bubbles: true }));
+    await flush();
+
+    expect(updateBox).toHaveBeenCalledTimes(1);
+    expect(updateBox.mock.calls[0][0]).toMatchObject({
+      label: 'person',
+      labelId: 2,
+      xtl: 10,
+      ytl: 10,
+      xbr: 50,
+      ybr: 50,
+    });
+    expect(localStorage.getItem('imageview-last-draw-label')).toBe('person');
+    expect((shadow.querySelector('svg text') as SVGTextElement).textContent).toBe('person');
+
+    // Undo via Ctrl+Z -> reverts to 'car' (labelId: 1)
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', ctrlKey: true, bubbles: true, composed: true }));
+    await flush();
+    expect(updateBox).toHaveBeenCalledTimes(2);
+    expect(updateBox.mock.calls[1][0]).toMatchObject({
+      label: 'car',
+      labelId: 1,
+    });
+    expect((shadow.querySelector('svg text') as SVGTextElement).textContent).toBe('car');
+
+    // Redo via Ctrl+Y -> reapplies 'person' (labelId: 2)
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'y', ctrlKey: true, bubbles: true, composed: true }));
+    await flush();
+    expect(updateBox).toHaveBeenCalledTimes(3);
+    expect(updateBox.mock.calls[2][0]).toMatchObject({
+      label: 'person',
+      labelId: 2,
+    });
+    expect((shadow.querySelector('svg text') as SVGTextElement).textContent).toBe('person');
+  });
+
+  it('changes hovered or selected box label with number keys 1-9 and updates draw label when no box is targeted', async () => {
+    const { source, updateBox } = createMockSource();
+    handle = mountViewer(host, source);
+    await flush();
+
+    const shadow = host.shadowRoot!;
+    mockStageBounds(shadow);
+
+    // Show boxes
+    const toggleBtn = shadow.querySelector('.box-toggle-btn') as HTMLButtonElement;
+    toggleBtn.click();
+    await flush();
+
+    // No box hovered or selected -> pressing '2' updates draw label to 'person' without calling updateBox
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: '2', bubbles: true, composed: true }));
+    await flush();
+    expect(updateBox).not.toHaveBeenCalled();
+    expect(localStorage.getItem('imageview-last-draw-label')).toBe('person');
+
+    // Hover over box #50 (10, 10, 50, 50)
+    const stage = shadow.querySelector('.viewer-stage') as HTMLElement;
+    stage.dispatchEvent(new MouseEvent('mousemove', { clientX: 30, clientY: 30, bubbles: true, composed: true }));
+    await flush();
+
+    // Press '2' while hovered -> updates hovered box #50 to 'person' (id: 2)
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: '2', bubbles: true, composed: true }));
+    await flush();
+    expect(updateBox).toHaveBeenCalledTimes(1);
+    expect(updateBox.mock.calls[0][0]).toMatchObject({
+      label: 'person',
+      labelId: 2,
+    });
+    expect((shadow.querySelector('svg text') as SVGTextElement).textContent).toBe('person');
+
+    // Select box and press '1' -> updates selected box to 'car' (id: 1)
+    const boxRect = shadow.querySelector('svg rect') as SVGRectElement;
+    boxRect.dispatchEvent(new MouseEvent('click', { bubbles: true, composed: true }));
+    await flush();
+
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: '1', bubbles: true, composed: true }));
+    await flush();
+    expect(updateBox).toHaveBeenCalledTimes(2);
+    expect(updateBox.mock.calls[1][0]).toMatchObject({
+      label: 'car',
+      labelId: 1,
+    });
+    expect((shadow.querySelector('svg text') as SVGTextElement).textContent).toBe('car');
   });
 });

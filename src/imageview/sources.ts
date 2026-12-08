@@ -210,7 +210,7 @@ export async function createCvatSource(
     return { box: shapeToViewerBox(created[0], label) };
   };
 
-  const updateBox = async ({ image, box, xtl, ytl, xbr, ybr }: UpdateBoxRequest): Promise<UpdateBoxResult> => {
+  const updateBox = async ({ image, box, label, labelId, xtl, ytl, xbr, ybr }: UpdateBoxRequest): Promise<UpdateBoxResult> => {
     if (!Number.isInteger(image.frameId) || image.frameId! < 0) {
       throw new Error(`Frame "${image.name}" không có Frame ID CVAT hợp lệ.`);
     }
@@ -218,16 +218,22 @@ export async function createCvatSource(
     if (!Number.isInteger(shapeId) || shapeId! < 1) {
       throw new Error('Box chưa có Shape ID CVAT hợp lệ để cập nhật.');
     }
-    const labelId = box.labelId ?? box.serverPayload?.label_id ?? labelIdByName.get(box.label);
-    if (!Number.isInteger(labelId)) {
-      throw new Error(`Không tìm thấy Label ID cho nhãn "${box.label}".`);
+    const nextLabel = label ?? box.label;
+    const nextLabelId =
+      labelId ??
+      (label && label !== box.label ? labelIdByName.get(nextLabel) : undefined) ??
+      box.labelId ??
+      box.serverPayload?.label_id ??
+      labelIdByName.get(nextLabel);
+    if (!Number.isInteger(nextLabelId)) {
+      throw new Error(`Không tìm thấy Label ID cho nhãn "${nextLabel}".`);
     }
     if (![xtl, ytl, xbr, ybr].every(Number.isFinite) || xbr <= xtl || ybr <= ytl) {
       throw new Error('Tọa độ box cập nhật không hợp lệ.');
     }
     const shapeInput: CvatUpdateShapeInput = {
       id: shapeId!,
-      label_id: labelId!,
+      label_id: nextLabelId!,
       frame: image.frameId!,
       type: 'rectangle',
       points: [xtl, ytl, xbr, ybr],
@@ -243,7 +249,7 @@ export async function createCvatSource(
       shape.id === shapeId ? updatedShape : shape,
     );
     onAnnotationsChanged?.(payload);
-    return { box: shapeToViewerBox(updatedShape, box.label) };
+    return { box: shapeToViewerBox(updatedShape, nextLabel) };
   };
 
   const restoreBoxes = async ({ items }: RestoreBoxesRequest): Promise<RestoreBoxesResult> => {
