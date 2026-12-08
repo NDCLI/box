@@ -2198,7 +2198,7 @@ export default function ViewerPage(props) {
                         stroke-linejoin="round"
                       />
                     </svg>
-                    <span>Thứ tự SV</span>
+                    <span>Theo Frame</span>
                   </button>
                   <div class="viewer-title-block">
                     <strong class="viewer-frame-title">Frame {displayedFrameName()}</strong>
@@ -2839,10 +2839,9 @@ export default function ViewerPage(props) {
                                 y1={pos.y}
                                 x2={maxW}
                                 y2={pos.y}
-                                stroke="rgba(255, 255, 255, 0.35)"
-                                stroke-width={1}
+                                stroke="rgba(0, 0, 0, 0.72)"
+                                stroke-width={2.5}
                                 vector-effect="non-scaling-stroke"
-                                stroke-dasharray="4 4"
                                 style={{ 'pointer-events': 'none' }}
                               />
                               <line
@@ -2850,10 +2849,29 @@ export default function ViewerPage(props) {
                                 y1={0}
                                 x2={pos.x}
                                 y2={maxH}
-                                stroke="rgba(255, 255, 255, 0.35)"
-                                stroke-width={1}
+                                stroke="rgba(0, 0, 0, 0.72)"
+                                stroke-width={2.5}
                                 vector-effect="non-scaling-stroke"
-                                stroke-dasharray="4 4"
+                                style={{ 'pointer-events': 'none' }}
+                              />
+                              <line
+                                x1={0}
+                                y1={pos.y}
+                                x2={maxW}
+                                y2={pos.y}
+                                stroke="rgba(255, 255, 255, 0.95)"
+                                stroke-width={1.25}
+                                vector-effect="non-scaling-stroke"
+                                style={{ 'pointer-events': 'none' }}
+                              />
+                              <line
+                                x1={pos.x}
+                                y1={0}
+                                x2={pos.x}
+                                y2={maxH}
+                                stroke="rgba(255, 255, 255, 0.95)"
+                                stroke-width={1.25}
+                                vector-effect="non-scaling-stroke"
                                 style={{ 'pointer-events': 'none' }}
                               />
                             </>
