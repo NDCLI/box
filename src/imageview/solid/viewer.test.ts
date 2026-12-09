@@ -1594,6 +1594,25 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
     expect(hideKeyBtn.textContent?.trim()).toBe('Space');
     expect(JSON.parse(localStorage.getItem('imageview:shortcuts:v1') || '{}').hideBox).toBe(' ');
 
+    // Capture chord 'g+b' and single key 'x' for toggleAllBoxes
+    const toggleAllBtn = popover!.querySelector('[data-shortcut-action="toggleAllBoxes"]') as HTMLButtonElement;
+    expect(toggleAllBtn.textContent?.trim()).toBe('T + H');
+    toggleAllBtn.click();
+    await flush();
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'g', bubbles: true, composed: true }));
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'b', bubbles: true, composed: true }));
+    await flush();
+    expect(toggleAllBtn.textContent?.trim()).toBe('G + B');
+    expect(JSON.parse(localStorage.getItem('imageview:shortcuts:v1') || '{}').toggleAllBoxes).toBe('g+b');
+
+    toggleAllBtn.click();
+    await flush();
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'x', bubbles: true, composed: true }));
+    window.dispatchEvent(new KeyboardEvent('keyup', { key: 'x', bubbles: true, composed: true }));
+    await flush();
+    expect(toggleAllBtn.textContent?.trim()).toBe('X');
+    expect(JSON.parse(localStorage.getItem('imageview:shortcuts:v1') || '{}').toggleAllBoxes).toBe('x');
+
     // Reset defaults via "Mặc định" button
     const resetBtn = popover!.querySelector('.shortcuts-settings-reset') as HTMLButtonElement;
     resetBtn.click();
@@ -1601,10 +1620,12 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
     expect(spaceCheckbox.checked).toBe(false);
     expect(drawKeyBtn.textContent?.trim()).toBe('N');
     expect(hideKeyBtn.textContent?.trim()).toBe('H');
+    expect(toggleAllBtn.textContent?.trim()).toBe('T + H');
     expect(JSON.parse(localStorage.getItem('imageview:shortcuts:v1') || '{}')).toMatchObject({
       drawBox: 'n',
       spaceToDraw: false,
       hideBox: 'h',
+      toggleAllBoxes: 't+h',
       prevImage: 'd',
       nextImage: 'f',
     });
@@ -1621,5 +1642,144 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
     document.body.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, composed: true }));
     await flush();
     expect(shadow.querySelector('.shortcuts-settings-popover')).toBeNull();
+  });
+
+  it('supports custom toggleAllBoxes chord and single-key shortcuts in ViewerPage', async () => {
+    const { source } = createMockSource(2);
+    handle = mountViewer(host, source);
+    await flush();
+
+    const shadow = host.shadowRoot!;
+    const boxToggleBtn = shadow.querySelector('.box-toggle-btn') as HTMLButtonElement;
+    expect(boxToggleBtn.getAttribute('aria-pressed')).toBe('false');
+
+    // Custom chord 'g+b'
+    saveImageViewShortcuts({ toggleAllBoxes: 'g+b' });
+    await flush();
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'g', bubbles: true, composed: true }));
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'b', bubbles: true, composed: true }));
+    window.dispatchEvent(new KeyboardEvent('keyup', { key: 'b', bubbles: true, composed: true }));
+    window.dispatchEvent(new KeyboardEvent('keyup', { key: 'g', bubbles: true, composed: true }));
+    await flush();
+    expect(boxToggleBtn.getAttribute('aria-pressed')).toBe('true');
+
+    // Custom single key 'v'
+    saveImageViewShortcuts({ toggleAllBoxes: 'v' });
+    await flush();
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'v', bubbles: true, composed: true }));
+    await flush();
+    expect(boxToggleBtn.getAttribute('aria-pressed')).toBe('false');
+
+    resetImageViewShortcuts();
+  });
+
+  it('supports Ctrl+Click and Ctrl+A multi-select, multi-box memorize/paste, multi-box Copy liên tiếp, and Ctrl+Z undo', async () => {
+    const { source, restoreBoxes, deleteBoxes } = createMockSource(3);
+    // Add a second box on frame 0 and a duplicate of box 0 on frame 1
+    source.annotations.images['0'].boxes.push({
+      serverShapeId: 11,
+      label: 'person',
+      labelId: 2,
+      xtl: 80,
+      ytl: 80,
+      xbr: 140,
+      ybr: 140,
+      serverPayload: { id: 11, label_id: 2, frame: 0, type: 'rectangle', points: [80, 80, 140, 140] },
+    });
+    source.annotations.images['1'] = {
+      id: 1,
+      width: 200,
+      height: 200,
+      boxes: [
+        {
+          serverShapeId: 12,
+          label: 'car',
+          labelId: 1,
+          xtl: 10,
+          ytl: 10,
+          xbr: 50,
+          ybr: 50,
+          serverPayload: { id: 12, label_id: 1, frame: 1, type: 'rectangle', points: [10, 10, 50, 50] },
+        },
+      ],
+    };
+
+    handle = mountViewer(host, source);
+    await flush();
+
+    const shadow = host.shadowRoot!;
+    const boxToggleBtn = shadow.querySelector('.box-toggle-btn') as HTMLButtonElement;
+    boxToggleBtn.click();
+    await flush();
+
+    const rects = () => Array.from(shadow.querySelectorAll('svg.viewer-annotations g > rect:not([fill="none"])')) as SVGRectElement[];
+    expect(rects().length).toBe(2);
+
+    // Ctrl+Click both boxes -> 2 selected
+    const [box0Rect, box1Rect] = rects();
+    box0Rect.dispatchEvent(new MouseEvent('click', { bubbles: true, composed: true, ctrlKey: true }));
+    await flush();
+    box1Rect.dispatchEvent(new MouseEvent('click', { bubbles: true, composed: true, ctrlKey: true }));
+    await flush();
+    expect(shadow.querySelector('.viewer-annot-hint')?.textContent).toContain('Đã chọn 2 box');
+    // Multiple selected and not hovered -> resize handles hidden
+    expect(shadow.querySelectorAll('.resize-handle').length).toBe(0);
+
+    // Memorize 2 boxes
+    const rememberBtn = shadow.querySelector('.box-remember-btn') as HTMLButtonElement;
+    expect(rememberBtn.textContent?.trim()).toBe('Ghi nhớ 2 box');
+    rememberBtn.click();
+    await flush();
+
+    // Navigate to frame 1 where 'person' box already exists -> Paste skips duplicate and pastes only 'car'
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, composed: true }));
+    await flush();
+    expect(shadow.textContent).toContain('2 / 3');
+    const pasteBtn = shadow.querySelector('.box-paste-btn') as HTMLButtonElement;
+    expect(pasteBtn.textContent?.trim()).toBe('Dán 2 box');
+    pasteBtn.click();
+    await flush();
+
+    expect(restoreBoxes).toHaveBeenCalledTimes(1);
+    expect(restoreBoxes.mock.calls[0][0].items).toHaveLength(1);
+    expect(restoreBoxes.mock.calls[0][0].items[0].box.label).toBe('person');
+    expect(restoreBoxes.mock.calls[0][0].items[0].image.key).toBe('1');
+
+    // Ctrl+Z undoes the pasted box
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', ctrlKey: true, bubbles: true, composed: true }));
+    await flush();
+    expect(deleteBoxes).toHaveBeenCalledTimes(1);
+    expect(deleteBoxes.mock.calls[0][0].items).toHaveLength(1);
+    expect(deleteBoxes.mock.calls[0][0].items[0].box.serverShapeId).toBe(200);
+
+    // Go back to frame 0, use Ctrl+A to select all 2 boxes, and Copy liên tiếp to next 2 frames
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true, composed: true }));
+    await flush();
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'a', ctrlKey: true, bubbles: true, composed: true }));
+    await flush();
+    expect(shadow.querySelector('.viewer-annot-hint')?.textContent).toContain('Đã chọn 2 box');
+
+    const copyBtn = shadow.querySelector('.box-copy-btn') as HTMLButtonElement;
+    copyBtn.click();
+    await flush();
+    const countInput = shadow.querySelector('#copy-frame-count') as HTMLInputElement;
+    countInput.value = '2';
+    countInput.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+    await flush();
+    const copyForm = shadow.querySelector('.copy-box-popover') as HTMLFormElement;
+    copyForm.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true, composed: true }));
+    await flush();
+
+    // Frame 1 had 'car' (skipped), so 1 box on frame 1 + 2 boxes on frame 2 = 3 items in one batch
+    expect(restoreBoxes).toHaveBeenCalledTimes(2);
+    expect(restoreBoxes.mock.calls[1][0].items).toHaveLength(3);
+    expect(restoreBoxes.mock.calls[1][0].items.map((i: { image: { key: string } }) => i.image.key)).toEqual(['1', '2', '2']);
+
+    // Ctrl+Z undoes the entire multi-box copy batch
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', ctrlKey: true, bubbles: true, composed: true }));
+    await flush();
+    expect(deleteBoxes).toHaveBeenCalledTimes(2);
+    expect(deleteBoxes.mock.calls[1][0].items).toHaveLength(3);
+    expect(deleteBoxes.mock.calls[1][0].items.map((i: { box: { serverShapeId?: number } }) => i.box.serverShapeId)).toEqual([201, 202, 203]);
   });
 });

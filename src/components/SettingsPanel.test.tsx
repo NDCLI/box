@@ -159,6 +159,31 @@ describe('SettingsPanel updates', () => {
     });
     expect(hideShortcutBtn.textContent).toBe('Space');
 
+    // Capture chord and single key for "Ẩn/hiện tất cả box"
+    expect(container.textContent).toContain('Ẩn/hiện tất cả box');
+    const toggleAllBtn = container.querySelector('[data-shortcut-action="toggleAllBoxes"]') as HTMLButtonElement;
+    expect(toggleAllBtn.textContent).toBe('T + H');
+    act(() => {
+      toggleAllBtn.click();
+    });
+    expect(toggleAllBtn.textContent).toBe('Nhấn phím mới… (Esc để hủy)');
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'g', bubbles: true, cancelable: true }));
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'b', bubbles: true, cancelable: true }));
+    });
+    expect(toggleAllBtn.textContent).toBe('G + B');
+    expect(loadImageViewShortcuts().toggleAllBoxes).toBe('g+b');
+
+    act(() => {
+      toggleAllBtn.click();
+    });
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'x', bubbles: true, cancelable: true }));
+      window.dispatchEvent(new KeyboardEvent('keyup', { key: 'x', bubbles: true, cancelable: true }));
+    });
+    expect(toggleAllBtn.textContent).toBe('X');
+    expect(loadImageViewShortcuts().toggleAllBoxes).toBe('x');
+
     // Reset defaults
     const resetBtn = Array.from(container.querySelectorAll('button')).find((btn) =>
       btn.textContent?.includes('Mặc định'),
@@ -169,13 +194,63 @@ describe('SettingsPanel updates', () => {
     expect(spaceSwitch.getAttribute('aria-checked')).toBe('false');
     expect(drawShortcutBtn.textContent).toBe('N');
     expect(hideShortcutBtn.textContent).toBe('H');
+    expect(toggleAllBtn.textContent).toBe('T + H');
     expect(JSON.parse(localStorage.getItem(IMAGEVIEW_SHORTCUTS_STORAGE_KEY)!)).toEqual({
       drawBox: 'n',
       spaceToDraw: false,
       hideBox: 'h',
+      toggleAllBoxes: 't+h',
       prevImage: 'd',
       nextImage: 'f',
     });
+
+    act(() => {
+      root.unmount();
+    });
+  });
+
+  it('defaults Auto-Update toggle to ON and calls setAutoUpdate when toggled OFF/ON', async () => {
+    localStorage.setItem('cvat-tools-locale', 'vi');
+    const setAutoUpdate = vi.fn().mockImplementation(async (enabled: boolean) => ({ autoUpdate: enabled }));
+
+    window.cvatDesktop = {
+      getAppInfo: vi.fn().mockResolvedValue({
+        version: '1.2.15',
+        executablePath: 'C:\\CVAT Tools.exe',
+        lastUpdate: null,
+      }),
+      setAutoUpdate,
+      request: vi.fn(),
+      getStoredToken: vi.fn(),
+      saveToken: vi.fn(),
+      hasDefaultToken: vi.fn(),
+    };
+
+    const { container, root } = renderSettingsPanel();
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    const toggleBtn = container.querySelector('button[aria-label="Tự động cập nhật khi mở app"]') as HTMLButtonElement;
+    expect(toggleBtn).not.toBeNull();
+    expect(toggleBtn.getAttribute('aria-pressed')).toBe('true');
+    expect(toggleBtn.textContent).toBe('Đang bật');
+
+    await act(async () => {
+      toggleBtn.click();
+      await Promise.resolve();
+    });
+    expect(setAutoUpdate).toHaveBeenNthCalledWith(1, false);
+    expect(toggleBtn.getAttribute('aria-pressed')).toBe('false');
+    expect(toggleBtn.textContent).toBe('Đang tắt');
+
+    await act(async () => {
+      toggleBtn.click();
+      await Promise.resolve();
+    });
+    expect(setAutoUpdate).toHaveBeenNthCalledWith(2, true);
+    expect(toggleBtn.getAttribute('aria-pressed')).toBe('true');
+    expect(toggleBtn.textContent).toBe('Đang bật');
 
     act(() => {
       root.unmount();

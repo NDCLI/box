@@ -14,6 +14,8 @@ import {
 import ImageViewCacheSettings from './ImageViewCacheSettings';
 import StatusPill from './ui/StatusPill';
 
+const AUTO_UPDATE_STORAGE_KEY = 'cvat-tools-auto-update';
+
 export default function SettingsPanel() {
   const { locale, setLocale } = useLocale();
   const { theme, setTheme } = useTheme();
@@ -25,34 +27,81 @@ export default function SettingsPanel() {
     phase: 'download' | 'prepare' | 'restart';
   } | null>(null);
   const [info, setInfo] = useState<Awaited<ReturnType<NonNullable<NonNullable<Window['cvatDesktop']>['getAppInfo']>>> | null>(null);
+  const [autoUpdate, setAutoUpdate] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(AUTO_UPDATE_STORAGE_KEY) !== 'false';
+    } catch {
+      return true;
+    }
+  });
   const [shortcuts, setShortcuts] = useState<ImageViewShortcuts>(() => loadImageViewShortcuts());
   const [listeningAction, setListeningAction] = useState<ImageViewShortcutAction | null>(null);
 
   useEffect(() => {
     if (!listeningAction) return;
     const ignoredKeys = new Set(['Shift', 'Control', 'Alt', 'Meta', 'CapsLock', 'Tab']);
+    let pendingChordFirstKey = '';
+    const commitCapturedKey = (nextKey: string) => {
+      const updated = saveImageViewShortcuts({ ...shortcuts, [listeningAction]: nextKey });
+      setShortcuts(updated);
+      setListeningAction(null);
+    };
+    const readNormalizedEventKey = (event: KeyboardEvent) => {
+      const rawKey = event.code === 'Space' || event.key === ' ' ? ' ' : event.key;
+      return normalizeShortcutKey(rawKey, '');
+    };
     const onKeyDown = (event: KeyboardEvent) => {
       if (ignoredKeys.has(event.key)) return;
       event.preventDefault();
       event.stopPropagation();
       if (event.key === 'Escape') {
+        pendingChordFirstKey = '';
         setListeningAction(null);
         return;
       }
-      const rawKey = event.code === 'Space' || event.key === ' ' ? ' ' : event.key;
-      const nextKey = normalizeShortcutKey(rawKey, shortcuts[listeningAction]);
-      const updated = saveImageViewShortcuts({ ...shortcuts, [listeningAction]: nextKey });
-      setShortcuts(updated);
-      setListeningAction(null);
+      const key = readNormalizedEventKey(event);
+      if (!key) return;
+      if (listeningAction === 'toggleAllBoxes') {
+        if (!pendingChordFirstKey) {
+          pendingChordFirstKey = key;
+          return;
+        }
+        if (key !== pendingChordFirstKey) {
+          const chord = normalizeShortcutKey(`${pendingChordFirstKey}+${key}`, shortcuts[listeningAction]);
+          pendingChordFirstKey = '';
+          commitCapturedKey(chord);
+        }
+        return;
+      }
+      commitCapturedKey(normalizeShortcutKey(key, shortcuts[listeningAction]));
+    };
+    const onKeyUp = (event: KeyboardEvent) => {
+      if (listeningAction !== 'toggleAllBoxes' || !pendingChordFirstKey) return;
+      const key = readNormalizedEventKey(event);
+      if (key === pendingChordFirstKey) {
+        const single = normalizeShortcutKey(pendingChordFirstKey, shortcuts[listeningAction]);
+        pendingChordFirstKey = '';
+        commitCapturedKey(single);
+      }
+    };
+    const onBlur = () => {
+      pendingChordFirstKey = '';
     };
     window.addEventListener('keydown', onKeyDown, true);
+    window.addEventListener('keyup', onKeyUp, true);
+    window.addEventListener('blur', onBlur);
     return () => {
       window.removeEventListener('keydown', onKeyDown, true);
+      window.removeEventListener('keyup', onKeyUp, true);
+      window.removeEventListener('blur', onBlur);
     };
   }, [listeningAction, shortcuts]);
 
   useEffect(() => {
-    void window.cvatDesktop?.getAppInfo?.().then(setInfo).catch(() => {});
+    void window.cvatDesktop?.getAppInfo?.().then((data) => {
+      setInfo(data);
+      setAutoUpdate(data.autoUpdate !== false);
+    }).catch(() => {});
     const unsubscribe = window.cvatDesktop?.onUpdateProgress?.((progress) => {
       setUpdateProgress(progress);
     });
@@ -60,6 +109,30 @@ export default function SettingsPanel() {
       unsubscribe?.();
     };
   }, []);
+
+  const toggleAutoUpdate = async () => {
+    const next = !autoUpdate;
+    setAutoUpdate(next);
+    setInfo((prev) => (prev ? { ...prev, autoUpdate: next } : prev));
+    if (window.cvatDesktop?.setAutoUpdate) {
+      try {
+        const res = await window.cvatDesktop.setAutoUpdate(next);
+        if (typeof res?.autoUpdate === 'boolean') {
+          setAutoUpdate(res.autoUpdate);
+          setInfo((prev) => (prev ? { ...prev, autoUpdate: res.autoUpdate } : prev));
+        }
+      } catch {
+        setAutoUpdate(!next);
+        setInfo((prev) => (prev ? { ...prev, autoUpdate: !next } : prev));
+      }
+    } else {
+      try {
+        localStorage.setItem(AUTO_UPDATE_STORAGE_KEY, String(next));
+      } catch {
+        /* Ignore storage errors in restricted environments. */
+      }
+    }
+  };
 
   const check = async () => {
     setChecking(true);
@@ -231,6 +304,7 @@ export default function SettingsPanel() {
                 [
                   { action: 'drawBox', label: vi ? 'Vẽ box' : 'Draw box' },
                   { action: 'hideBox', label: vi ? 'Ẩn box' : 'Hide box' },
+                  { action: 'toggleAllBoxes', label: vi ? 'Ẩn/hiện tất cả box' : 'Toggle all boxes' },
                   { action: 'prevImage', label: vi ? 'Ảnh trước' : 'Previous image' },
                   { action: 'nextImage', label: vi ? 'Ảnh sau' : 'Next image' },
                 ] as const
@@ -304,6 +378,32 @@ export default function SettingsPanel() {
                 — {info.lastUpdate.message}
               </p>
             )}
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] px-3 py-2.5">
+            <div className="space-y-0.5">
+              <p className="font-semibold text-[var(--text-primary)]">
+                {vi ? 'Tự động cập nhật khi mở app' : 'Auto-update on startup'}
+              </p>
+              <p className="text-[11px] text-[var(--text-secondary)]">
+                {vi
+                  ? 'Tự động kiểm tra và cài đặt bản cập nhật mới sau khi khởi động.'
+                  : 'Automatically check for and install updates after startup.'}
+              </p>
+            </div>
+            <button
+              type="button"
+              aria-pressed={autoUpdate}
+              aria-label={vi ? 'Tự động cập nhật khi mở app' : 'Auto-update on startup'}
+              onClick={() => void toggleAutoUpdate()}
+              className={`inline-flex min-w-[82px] items-center justify-center rounded-md px-2.5 py-1.5 text-xs font-semibold transition-colors ${
+                autoUpdate
+                  ? 'bg-[var(--accent-primary)] text-white'
+                  : 'border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+              }`}
+            >
+              {autoUpdate ? (vi ? 'Đang bật' : 'On') : (vi ? 'Đang tắt' : 'Off')}
+            </button>
           </div>
 
           <div className="flex flex-col gap-2.5 border-t border-[var(--border-subtle)] pt-3">

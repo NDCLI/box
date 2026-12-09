@@ -5,25 +5,28 @@ export interface ImageViewShortcuts {
   drawBox: string;
   spaceToDraw: boolean;
   hideBox: string;
+  toggleAllBoxes: string;
   prevImage: string;
   nextImage: string;
 }
 
-export type ImageViewShortcutAction = 'drawBox' | 'hideBox' | 'prevImage' | 'nextImage';
+export type ImageViewShortcutAction =
+  | 'drawBox'
+  | 'hideBox'
+  | 'toggleAllBoxes'
+  | 'prevImage'
+  | 'nextImage';
 
 export const DEFAULT_IMAGEVIEW_SHORTCUTS: ImageViewShortcuts = {
   drawBox: 'n',
   spaceToDraw: false,
   hideBox: 'h',
+  toggleAllBoxes: 't+h',
   prevImage: 'd',
   nextImage: 'f',
 };
 
-/**
- * Normalizes a keyboard key string for consistent shortcut storage and matching.
- */
-export function normalizeShortcutKey(rawKey: unknown, fallback: string): string {
-  if (typeof rawKey !== 'string') return fallback;
+function normalizeSingleShortcutKey(rawKey: string, fallback: string): string {
   if (rawKey === ' ' || rawKey === 'Spacebar' || rawKey.toLowerCase() === 'space') {
     return ' ';
   }
@@ -31,6 +34,36 @@ export function normalizeShortcutKey(rawKey: unknown, fallback: string): string 
   if (!trimmed) return fallback;
   if (trimmed.length === 1) return trimmed.toLowerCase();
   return trimmed;
+}
+
+/**
+ * Parses a two-key chord shortcut like `'t+h'` into `[firstKey, secondKey]`, or returns null.
+ */
+export function parseChordShortcut(configuredKey: string): [string, string] | null {
+  if (typeof configuredKey !== 'string' || !configuredKey.includes('+') || configuredKey.trim().length <= 1) {
+    return null;
+  }
+  const parts = configuredKey.split('+');
+  if (parts.length !== 2) return null;
+  const first = normalizeSingleShortcutKey(parts[0], '');
+  const second = normalizeSingleShortcutKey(parts[1], '');
+  if (!first || !second || first === second) return null;
+  return [first, second];
+}
+
+/**
+ * Normalizes a keyboard key string (single key or `a+b` chord) for consistent shortcut storage and matching.
+ */
+export function normalizeShortcutKey(rawKey: unknown, fallback: string): string {
+  if (typeof rawKey !== 'string') return fallback;
+  if (rawKey === ' ' || rawKey === 'Spacebar' || rawKey.toLowerCase() === 'space') {
+    return ' ';
+  }
+  const chord = parseChordShortcut(rawKey);
+  if (chord) {
+    return `${chord[0]}+${chord[1]}`;
+  }
+  return normalizeSingleShortcutKey(rawKey, fallback);
 }
 
 /**
@@ -46,6 +79,10 @@ export function normalizeImageViewShortcuts(
         ? candidate.spaceToDraw
         : DEFAULT_IMAGEVIEW_SHORTCUTS.spaceToDraw,
     hideBox: normalizeShortcutKey(candidate?.hideBox, DEFAULT_IMAGEVIEW_SHORTCUTS.hideBox),
+    toggleAllBoxes: normalizeShortcutKey(
+      candidate?.toggleAllBoxes,
+      DEFAULT_IMAGEVIEW_SHORTCUTS.toggleAllBoxes,
+    ),
     prevImage: normalizeShortcutKey(candidate?.prevImage, DEFAULT_IMAGEVIEW_SHORTCUTS.prevImage),
     nextImage: normalizeShortcutKey(candidate?.nextImage, DEFAULT_IMAGEVIEW_SHORTCUTS.nextImage),
   };
@@ -95,10 +132,7 @@ export function resetImageViewShortcuts(): ImageViewShortcuts {
   return saveImageViewShortcuts({ ...DEFAULT_IMAGEVIEW_SHORTCUTS });
 }
 
-/**
- * Formats a normalized shortcut key for display in UI badges and hints.
- */
-export function formatShortcutKey(key: string): string {
+function formatSingleShortcutKey(key: string): string {
   if (key === ' ' || key === 'Spacebar' || key.toLowerCase() === 'space') {
     return 'Space';
   }
@@ -108,6 +142,17 @@ export function formatShortcutKey(key: string): string {
   if (key === 'ArrowDown') return '↓';
   if (key.length === 1) return key.toUpperCase();
   return key;
+}
+
+/**
+ * Formats a normalized shortcut key or chord (`t+h` -> `T + H`) for display in UI badges and hints.
+ */
+export function formatShortcutKey(key: string): string {
+  const chord = parseChordShortcut(key);
+  if (chord) {
+    return `${formatSingleShortcutKey(chord[0])} + ${formatSingleShortcutKey(chord[1])}`;
+  }
+  return formatSingleShortcutKey(key);
 }
 
 /**

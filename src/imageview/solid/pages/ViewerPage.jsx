@@ -19,6 +19,7 @@ import {
   matchesShortcutEvent,
   normalizeImageViewShortcuts,
   normalizeShortcutKey,
+  parseChordShortcut,
   resetImageViewShortcuts,
   saveImageViewShortcuts,
 } from '../../shortcuts'
@@ -39,6 +40,7 @@ const DEFAULT_COLOR_SETTINGS = { brightness: 100, contrast: 100, saturation: 100
 const SHORTCUT_ITEMS = [
   { key: 'drawBox', label: 'Vẽ box' },
   { key: 'hideBox', label: 'Ẩn box' },
+  { key: 'toggleAllBoxes', label: 'Ẩn/hiện tất cả box' },
   { key: 'prevImage', label: 'Ảnh trước' },
   { key: 'nextImage', label: 'Ảnh sau' },
 ]
@@ -90,7 +92,7 @@ export default function ViewerPage(props) {
   const [viewerAnnotations, setViewerAnnotations] = createSignal(props.source.annotations)
   const [showBoxes, setShowBoxes] = createSignal(false)
   const [hiddenBoxKeys, setHiddenBoxKeys] = createSignal(new Set())
-  const [selectedBoxIndex, setSelectedBoxIndex] = createSignal(null)
+  const [selectedBoxIndices, setSelectedBoxIndices] = createSignal([])
   const [hoveredBoxIndex, setHoveredBoxIndex] = createSignal(null)
   const [copyDialogOpen, setCopyDialogOpen] = createSignal(false)
   const [colorPanelOpen, setColorPanelOpen] = createSignal(false)
@@ -107,11 +109,12 @@ export default function ViewerPage(props) {
   const [skipDuplicateCopy, setSkipDuplicateCopy] = createSignal(true)
   const [mutationCount, setMutationCount] = createSignal(0)
   const [copyNotice, setCopyNotice] = createSignal(null)
-  const [copiedBox, setCopiedBox] = createSignal(null)
+  const [copiedBoxes, setCopiedBoxes] = createSignal([])
   const [drawMode, setDrawMode] = createSignal(false)
   const [selectedDrawLabel, setSelectedDrawLabel] = createSignal('')
   const [drawDraft, setDrawDraft] = createSignal(null)
   const [resizeDraft, setResizeDraft] = createSignal(null)
+  const [marqueeDraft, setMarqueeDraft] = createSignal(null)
   const [cursorImagePos, setCursorImagePos] = createSignal(null)
   const [spacePanning, setSpacePanning] = createSignal(false)
   const [shortcuts, setShortcuts] = createSignal(loadImageViewShortcuts())
@@ -247,6 +250,7 @@ export default function ViewerPage(props) {
   let viewerTouch = null
   let activeDrawCleanup = null
   let activeResizeCleanup = null
+  let activeMarqueeCleanup = null
   let suppressNextContextMenu = false
   let mutationQueue = Promise.resolve()
   let lastFitScale = 1
@@ -269,6 +273,14 @@ export default function ViewerPage(props) {
     if (!viewerDrag) document.body.style.cursor = ''
   }
 
+  function cancelActiveMarquee() {
+    if (activeMarqueeCleanup) {
+      activeMarqueeCleanup()
+      activeMarqueeCleanup = null
+    }
+    setMarqueeDraft(null)
+  }
+
   const activeImage = () => {
     const list = viewerImages()
     if (list.length === 0) return null
@@ -288,6 +300,7 @@ export default function ViewerPage(props) {
     disposed = true
     cancelActiveDraw()
     cancelActiveResize()
+    cancelActiveMarquee()
     for (const request of requests.values()) request.controller.abort()
     requests.clear()
     Object.values(extractedUrls()).forEach(releaseUrl)
@@ -556,6 +569,7 @@ export default function ViewerPage(props) {
       if (pane.hidden) {
         cancelActiveDraw()
         cancelActiveResize()
+        cancelActiveMarquee()
         setCursorImagePos(null)
         setSpacePanning(false)
         suppressNextContextMenu = false
@@ -644,8 +658,33 @@ export default function ViewerPage(props) {
 
   // Keyboard navigation
   onMount(() => {
-    let tKeyHeld = false
-    let lastTPressedAt = 0
+    let chordFirstHeld = false
+    let lastChordFirstPressedAt = 0
+    let pendingCaptureChordFirstKey = ''
+
+    function readCapturedKey(event) {
+      const isSpaceCapture = event.code === 'Space' || event.key === ' ' || event.key === 'Spacebar'
+      return isSpaceCapture ? ' ' : normalizeShortcutKey(event.key, '')
+    }
+
+    function commitCapturedShortcut(action, key) {
+      const updated = saveImageViewShortcuts({
+        ...shortcuts(),
+        [action]: key,
+      })
+      setShortcuts(updated)
+      setCapturingShortcutAction(null)
+    }
+
+    function toggleAllBoxesVisibility() {
+      const nextShowBoxes = !showBoxes()
+      setShowBoxes(nextShowBoxes)
+      if (!nextShowBoxes) {
+        cancelActiveResize()
+        cancelActiveMarquee()
+        setHoveredBoxIndex(null)
+      }
+    }
 
     function onKeyDown(event) {
       const host = viewerStage?.getRootNode()?.host
@@ -667,22 +706,29 @@ export default function ViewerPage(props) {
         event.preventDefault()
         event.stopPropagation()
         if (event.key === 'Escape') {
+          pendingCaptureChordFirstKey = ''
           setCapturingShortcutAction(null)
           return
         }
         if (['Shift', 'Control', 'Alt', 'Meta', 'CapsLock', 'Dead', 'Process'].includes(event.key)) {
           return
         }
-        const isSpaceCapture = event.code === 'Space' || event.key === ' ' || event.key === 'Spacebar'
-        const capturedKey = isSpaceCapture ? ' ' : normalizeShortcutKey(event.key, '')
-        if (capturedKey) {
-          const updated = saveImageViewShortcuts({
-            ...shortcuts(),
-            [activeCapture]: capturedKey,
-          })
-          setShortcuts(updated)
-          setCapturingShortcutAction(null)
+        const capturedKey = readCapturedKey(event)
+        if (!capturedKey) return
+        if (activeCapture === 'toggleAllBoxes') {
+          if (!pendingCaptureChordFirstKey) {
+            pendingCaptureChordFirstKey = capturedKey
+            return
+          }
+          if (capturedKey !== pendingCaptureChordFirstKey) {
+            const chord = normalizeShortcutKey(`${pendingCaptureChordFirstKey}+${capturedKey}`, shortcuts().toggleAllBoxes)
+            pendingCaptureChordFirstKey = ''
+            commitCapturedShortcut(activeCapture, chord)
+          }
+          return
         }
+        pendingCaptureChordFirstKey = ''
+        commitCapturedShortcut(activeCapture, capturedKey)
         return
       }
 
@@ -692,6 +738,7 @@ export default function ViewerPage(props) {
         if (copyDialogOpen()) setCopyDialogOpen(false)
         else if (colorPanelOpen()) setColorPanelOpen(false)
         else {
+          pendingCaptureChordFirstKey = ''
           setCapturingShortcutAction(null)
           setShortcutsPanelOpen(false)
         }
@@ -701,30 +748,38 @@ export default function ViewerPage(props) {
 
       if (isInputTarget) return
 
-      if (!event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 't') {
-        tKeyHeld = true
-        if (!event.repeat) lastTPressedAt = Date.now()
-      }
-
-      const isTHCombo =
+      const currentShortcuts = shortcuts()
+      const toggleAllChord = parseChordShortcut(currentShortcuts.toggleAllBoxes)
+      if (toggleAllChord) {
+        const [firstKey, secondKey] = toggleAllChord
+        if (!event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && matchesShortcutEvent(event, firstKey)) {
+          chordFirstHeld = true
+          if (!event.repeat) lastChordFirstPressedAt = Date.now()
+        }
+        const isChordMatch =
+          !event.ctrlKey &&
+          !event.metaKey &&
+          !event.altKey &&
+          matchesShortcutEvent(event, secondKey) &&
+          (chordFirstHeld || (lastChordFirstPressedAt > 0 && Date.now() - lastChordFirstPressedAt <= 600))
+        if (isChordMatch) {
+          event.preventDefault()
+          lastChordFirstPressedAt = 0
+          toggleAllBoxesVisibility()
+          return
+        }
+      } else if (
         !event.ctrlKey &&
         !event.metaKey &&
         !event.altKey &&
-        event.key.toLowerCase() === 'h' &&
-        (tKeyHeld || (lastTPressedAt > 0 && Date.now() - lastTPressedAt <= 600))
-      if (isTHCombo) {
+        !event.shiftKey &&
+        matchesShortcutEvent(event, currentShortcuts.toggleAllBoxes)
+      ) {
         event.preventDefault()
-        lastTPressedAt = 0
-        const nextShowBoxes = !showBoxes()
-        setShowBoxes(nextShowBoxes)
-        if (!nextShowBoxes) {
-          cancelActiveResize()
-          setHoveredBoxIndex(null)
-        }
+        toggleAllBoxesVisibility()
         return
       }
 
-      const currentShortcuts = shortcuts()
       const isSpaceKey = event.code === 'Space' || event.key === ' ' || event.key === 'Spacebar'
 
       if (isSpaceKey && drawMode()) {
@@ -748,8 +803,24 @@ export default function ViewerPage(props) {
         return
       }
 
+      if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'a') {
+        if (showBoxes() && canEditAnnotations() && !drawMode()) {
+          event.preventDefault()
+          event.stopPropagation()
+          const boxes = currentBoxes()
+          const imageKey = currentImageKey()
+          const visibleIndices = []
+          for (let i = 0; i < boxes.length; i += 1) {
+            if (!isBoxHidden(boxes[i], imageKey)) visibleIndices.push(i)
+          }
+          setSelectedBoxIndices(visibleIndices)
+          setCopyNotice(null)
+          return
+        }
+      }
+
       if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'v') {
-        if (canCopyBox() && copiedBox()) {
+        if (canCopyBox() && copiedBoxes().length > 0) {
           event.preventDefault()
           event.stopPropagation()
           void handlePasteBox()
@@ -760,16 +831,24 @@ export default function ViewerPage(props) {
       if ((event.key === 'Delete' || event.key === 'Backspace') && !event.ctrlKey && !event.metaKey && !event.altKey) {
         if (showBoxes() && canDeleteBox()) {
           const boxes = currentBoxes()
-          const selIdx = selectedBoxIndex()
-          const hoverIdx = !drawMode() ? hoveredBoxIndex() : null
-          const targetIdx = (selIdx != null && selIdx >= 0 && selIdx < boxes.length && !isBoxHidden(boxes[selIdx]))
-            ? selIdx
-            : (hoverIdx != null && hoverIdx >= 0 && hoverIdx < boxes.length && !isBoxHidden(boxes[hoverIdx]) ? hoverIdx : null)
-          const targetBox = targetIdx != null ? boxes[targetIdx] : null
-          if (targetBox) {
+          const imageKey = currentImageKey()
+          const selTargets = selectedBoxIndices()
+            .filter((idx) => idx >= 0 && idx < boxes.length && !isBoxHidden(boxes[idx], imageKey))
+            .map((idx) => ({ box: boxes[idx], boxIndex: idx }))
+          if (selTargets.length > 0) {
             event.preventDefault()
             event.stopPropagation()
-            void deleteBoxAt(targetBox, targetIdx)
+            void deleteBoxesAt(selTargets)
+            return
+          }
+          const hoverIdx = !drawMode() ? hoveredBoxIndex() : null
+          const hoverBox = hoverIdx != null && hoverIdx >= 0 && hoverIdx < boxes.length && !isBoxHidden(boxes[hoverIdx], imageKey)
+            ? boxes[hoverIdx]
+            : null
+          if (hoverBox) {
+            event.preventDefault()
+            event.stopPropagation()
+            void deleteBoxesAt([{ box: hoverBox, boxIndex: hoverIdx }])
             return
           }
         }
@@ -783,13 +862,16 @@ export default function ViewerPage(props) {
             return
           }
         } else if (showBoxes()) {
-          const selBox = selectedBox()
-          const hovBox = !drawMode() ? hoveredBox() : null
-          const targetBox = selBox || hovBox
-          if (targetBox) {
+          const selBoxes = selectedBoxes()
+          if (selBoxes.length > 0) {
             event.preventDefault()
-            const targetIdx = selBox ? selectedBoxIndex() : hoveredBoxIndex()
-            hideBox(targetBox, targetIdx)
+            hideBoxes(selBoxes)
+            return
+          }
+          const hovBox = !drawMode() ? hoveredBox() : null
+          if (hovBox) {
+            event.preventDefault()
+            hideBox(hovBox, hoveredBoxIndex())
             return
           }
           if (hiddenBoxesCount() > 0) {
@@ -801,6 +883,11 @@ export default function ViewerPage(props) {
       }
 
       if (event.key === 'Escape') {
+        if (marqueeDraft()) {
+          event.preventDefault()
+          cancelActiveMarquee()
+          return
+        }
         if (resizeDraft()) {
           event.preventDefault()
           cancelActiveResize()
@@ -816,9 +903,9 @@ export default function ViewerPage(props) {
           toggleDrawMode(false)
           return
         }
-        if (selectedBoxIndex() != null) {
+        if (selectedBoxIndices().length > 0) {
           event.preventDefault()
-          setSelectedBoxIndex(null)
+          setSelectedBoxIndices([])
           return
         }
       }
@@ -861,6 +948,7 @@ export default function ViewerPage(props) {
       const bAliasFree = ![
         currentShortcuts.drawBox,
         currentShortcuts.hideBox,
+        currentShortcuts.toggleAllBoxes,
         currentShortcuts.prevImage,
         currentShortcuts.nextImage,
       ].includes('b')
@@ -897,13 +985,26 @@ export default function ViewerPage(props) {
 
     function onKeyUp(event) {
       if (event.code === 'Space') setSpacePanning(false)
-      if (event.key?.toLowerCase() === 't') tKeyHeld = false
+      const activeCapture = capturingShortcutAction()
+      if (shortcutsPanelOpen() && activeCapture === 'toggleAllBoxes' && pendingCaptureChordFirstKey) {
+        const releasedKey = readCapturedKey(event)
+        if (releasedKey === pendingCaptureChordFirstKey) {
+          const single = normalizeShortcutKey(pendingCaptureChordFirstKey, shortcuts().toggleAllBoxes)
+          pendingCaptureChordFirstKey = ''
+          commitCapturedShortcut(activeCapture, single)
+        }
+      }
+      const toggleAllChord = parseChordShortcut(shortcuts().toggleAllBoxes)
+      if (toggleAllChord && matchesShortcutEvent(event, toggleAllChord[0])) {
+        chordFirstHeld = false
+      }
     }
 
     function onWindowBlur() {
       setSpacePanning(false)
-      tKeyHeld = false
-      lastTPressedAt = 0
+      chordFirstHeld = false
+      lastChordFirstPressedAt = 0
+      pendingCaptureChordFirstKey = ''
     }
 
     function onShortcutsChanged(event) {
@@ -1006,7 +1107,7 @@ export default function ViewerPage(props) {
       event.preventDefault()
       const pt = toImageCoords(event.clientX, event.clientY)
       if (!pt) return
-      setSelectedBoxIndex(null)
+      setSelectedBoxIndices([])
       setCopyDialogOpen(false)
 
       const existingDraft = untrack(drawDraft)
@@ -1045,9 +1146,71 @@ export default function ViewerPage(props) {
       return
     }
 
+    if (event.shiftKey && !drawMode() && !spacePanning() && event.button === 0 && showBoxes() && canEditAnnotations()) {
+      const pt = toImageCoords(event.clientX, event.clientY)
+      if (pt) {
+        event.preventDefault()
+        cancelActiveMarquee()
+        setMarqueeDraft({
+          startX: pt.x,
+          startY: pt.y,
+          currentX: pt.x,
+          currentY: pt.y,
+        })
+        const onWindowMouseMove = (moveEvent) => {
+          const nextPt = toImageCoords(moveEvent.clientX, moveEvent.clientY)
+          if (!nextPt) return
+          setMarqueeDraft((prev) => (prev ? { ...prev, currentX: nextPt.x, currentY: nextPt.y } : null))
+        }
+        const onWindowMouseUp = (upEvent) => {
+          if (upEvent.button !== 0) {
+            cancelActiveMarquee()
+            return
+          }
+          const finalPt = toImageCoords(upEvent.clientX, upEvent.clientY)
+          const draft = untrack(marqueeDraft)
+          cancelActiveMarquee()
+          if (!draft) return
+          const endX = finalPt ? finalPt.x : draft.currentX
+          const endY = finalPt ? finalPt.y : draft.currentY
+          const mx1 = Math.min(draft.startX, endX)
+          const my1 = Math.min(draft.startY, endY)
+          const mx2 = Math.max(draft.startX, endX)
+          const my2 = Math.max(draft.startY, endY)
+          if (mx2 - mx1 < 1 && my2 - my1 < 1) return
+          const boxes = currentBoxes()
+          const imageKey = currentImageKey()
+          const matchedIndices = []
+          for (let i = 0; i < boxes.length; i += 1) {
+            const box = boxes[i]
+            if (isBoxHidden(box, imageKey)) continue
+            if (!(box.xbr < mx1 || box.xtl > mx2 || box.ybr < my1 || box.ytl > my2)) {
+              matchedIndices.push(i)
+            }
+          }
+          setSelectedBoxIndices(matchedIndices)
+          setCopyNotice(null)
+        }
+        window.addEventListener('mousemove', onWindowMouseMove)
+        window.addEventListener('mouseup', onWindowMouseUp)
+        activeMarqueeCleanup = () => {
+          window.removeEventListener('mousemove', onWindowMouseMove)
+          window.removeEventListener('mouseup', onWindowMouseUp)
+        }
+        return
+      }
+    }
+
     if (event.button !== 0 && event.button !== 1) return
     event.preventDefault()
-    viewerDrag = { lastX: event.clientX, lastY: event.clientY }
+    viewerDrag = {
+      lastX: event.clientX,
+      lastY: event.clientY,
+      startX: event.clientX,
+      startY: event.clientY,
+      moved: false,
+      clearOnUp: event.button === 0 && !event.ctrlKey && !event.metaKey && !event.shiftKey,
+    }
     document.body.style.cursor = 'grabbing'
   }
 
@@ -1055,7 +1218,11 @@ export default function ViewerPage(props) {
     if (viewerDrag) {
       const dx = event.clientX - viewerDrag.lastX
       const dy = event.clientY - viewerDrag.lastY
-      viewerDrag = { lastX: event.clientX, lastY: event.clientY }
+      if (!viewerDrag.moved && Math.hypot(event.clientX - viewerDrag.startX, event.clientY - viewerDrag.startY) >= 3) {
+        viewerDrag.moved = true
+      }
+      viewerDrag.lastX = event.clientX
+      viewerDrag.lastY = event.clientY
 
       const { scale, panX, panY } = viewerTx()
       const newTx = { scale, panX: panX + dx, panY: panY + dy }
@@ -1097,6 +1264,9 @@ export default function ViewerPage(props) {
   }
 
   function handleViewerMouseUp() {
+    if (viewerDrag && !viewerDrag.moved && viewerDrag.clearOnUp) {
+      setSelectedBoxIndices([])
+    }
     viewerDrag = null
     document.body.style.cursor = ''
   }
@@ -1321,27 +1491,38 @@ export default function ViewerPage(props) {
     return count
   })
 
-  function hideBox(box, boxIndex = null) {
-    if (!box) return
-    const key = getBoxVisibilityKey(currentImageKey(), box)
-    if (!key) return
+  function hideBoxes(boxesToHide) {
+    const list = (boxesToHide || []).filter(Boolean)
+    if (list.length === 0) return
+    const imageKey = currentImageKey()
+    const keys = list.map((box) => getBoxVisibilityKey(imageKey, box)).filter(Boolean)
+    if (keys.length === 0) return
     setHiddenBoxKeys((prev) => {
-      if (prev.has(key)) return prev
       const next = new Set(prev)
-      next.add(key)
+      for (const key of keys) next.add(key)
       return next
     })
-    if (boxIndex != null) {
-      if (selectedBoxIndex() === boxIndex) setSelectedBoxIndex(null)
-      if (hoveredBoxIndex() === boxIndex) setHoveredBoxIndex(null)
-    } else {
-      if (selectedBox() === box) setSelectedBoxIndex(null)
-      if (hoveredBox() === box) setHoveredBoxIndex(null)
+    const allBoxes = currentBoxes()
+    const hiddenSet = new Set(list)
+    setSelectedBoxIndices((prev) =>
+      prev.filter((idx) => idx >= 0 && idx < allBoxes.length && !hiddenSet.has(allBoxes[idx])),
+    )
+    const hovIdx = hoveredBoxIndex()
+    if (hovIdx != null && hovIdx >= 0 && hovIdx < allBoxes.length && hiddenSet.has(allBoxes[hovIdx])) {
+      setHoveredBoxIndex(null)
     }
+    const hideKeyLabel = formatShortcutKey(shortcuts().hideBox)
     setCopyNotice({
       type: 'info',
-      text: `Đã ẩn box "${box.label}" (nhấn H hoặc Shift+H khi không chọn box để hiện lại).`,
+      text: list.length === 1
+        ? `Đã ẩn box "${list[0].label}" (nhấn ${hideKeyLabel} hoặc Shift+${hideKeyLabel} khi không chọn box để hiện lại).`
+        : `Đã ẩn ${list.length} box (nhấn ${hideKeyLabel} hoặc Shift+${hideKeyLabel} khi không chọn box để hiện lại).`,
     })
+  }
+
+  function hideBox(box) {
+    if (!box) return
+    hideBoxes([box])
   }
 
   function unhideCurrentFrameBoxes() {
@@ -1427,11 +1608,31 @@ export default function ViewerPage(props) {
     Math.max(0, viewerImages().length - 1 - viewerIndex()),
   )
 
-  const selectedBox = createMemo(() => {
-    const idx = selectedBoxIndex()
+  const selectedBoxes = createMemo(() => {
     const boxes = currentBoxes()
-    const box = idx != null && idx >= 0 && idx < boxes.length ? boxes[idx] : null
-    return box && !isBoxHidden(box) ? box : null
+    const imageKey = currentImageKey()
+    return selectedBoxIndices()
+      .map((idx) => (idx >= 0 && idx < boxes.length ? boxes[idx] : null))
+      .filter((box) => box && !isBoxHidden(box, imageKey))
+  })
+
+  const primarySelectedBoxIndex = createMemo(() => {
+    const indices = selectedBoxIndices()
+    const boxes = currentBoxes()
+    const imageKey = currentImageKey()
+    for (let i = indices.length - 1; i >= 0; i -= 1) {
+      const idx = indices[i]
+      if (idx >= 0 && idx < boxes.length && !isBoxHidden(boxes[idx], imageKey)) {
+        return idx
+      }
+    }
+    return null
+  })
+
+  const selectedBox = createMemo(() => {
+    const idx = primarySelectedBoxIndex()
+    const boxes = currentBoxes()
+    return idx != null && idx >= 0 && idx < boxes.length ? boxes[idx] : null
   })
 
   const hoveredBox = createMemo(() => {
@@ -1451,9 +1652,12 @@ export default function ViewerPage(props) {
     if (hoverIdx != null && hoverIdx >= 0 && hoverIdx < boxes.length && !isBoxHidden(boxes[hoverIdx])) {
       return hoverIdx
     }
-    const selIdx = selectedBoxIndex()
-    if (selIdx != null && selIdx >= 0 && selIdx < boxes.length && !isBoxHidden(boxes[selIdx])) {
-      return selIdx
+    const indices = selectedBoxIndices()
+    if (indices.length === 1) {
+      const selIdx = indices[0]
+      if (selIdx != null && selIdx >= 0 && selIdx < boxes.length && !isBoxHidden(boxes[selIdx])) {
+        return selIdx
+      }
     }
     return null
   })
@@ -1466,22 +1670,24 @@ export default function ViewerPage(props) {
 
   createEffect(() => {
     viewerIndex()
-    setSelectedBoxIndex(null)
+    setSelectedBoxIndices([])
     setHoveredBoxIndex(null)
     setCopyDialogOpen(false)
     cancelActiveDraw()
     cancelActiveResize()
+    cancelActiveMarquee()
     setCursorImagePos(null)
   })
 
   createEffect(() => {
     if (!showBoxes()) {
-      setSelectedBoxIndex(null)
+      setSelectedBoxIndices([])
       setHoveredBoxIndex(null)
       setCopyDialogOpen(false)
       setDrawMode(false)
       cancelActiveDraw()
       cancelActiveResize()
+      cancelActiveMarquee()
       setCursorImagePos(null)
     }
   })
@@ -1669,7 +1875,7 @@ export default function ViewerPage(props) {
     }
   }
 
-  function startBoxResize(event, handleId, targetBoxIndex = hoveredBoxIndex() ?? selectedBoxIndex()) {
+  function startBoxResize(event, handleId, targetBoxIndex = hoveredBoxIndex() ?? primarySelectedBoxIndex()) {
     if (event.button !== 0 || !showBoxes() || !canResizeBox() || drawDraft() || spacePanning() || editBusy()) return
     const img = displayedImage()
     const ann = currentAnnotation()
@@ -1680,7 +1886,7 @@ export default function ViewerPage(props) {
 
     event.stopPropagation()
     event.preventDefault()
-    setSelectedBoxIndex(boxIndex)
+    setSelectedBoxIndices([boxIndex])
 
     const imageKey = resolveAnnotationKey(img, viewerAnnotations()) ?? img.key
     const maxW = ann && ann.width ? ann.width : (img.width || 0)
@@ -1741,6 +1947,7 @@ export default function ViewerPage(props) {
   function handleBoxMouseDown(event, boxIndex) {
     if (!canEditAnnotations() || drawMode()) return
     event.stopPropagation()
+    if (event.ctrlKey || event.metaKey || event.shiftKey) return
     if (event.button !== 0 || spacePanning() || !canResizeBox() || editBusy()) return
     const img = displayedImage()
     const ann = currentAnnotation()
@@ -1765,7 +1972,7 @@ export default function ViewerPage(props) {
         if (dist < 3) return
         moved = true
         suppressNextBoxClick = true
-        setSelectedBoxIndex(boxIndex)
+        setSelectedBoxIndices([boxIndex])
         document.body.style.cursor = 'move'
         setResizeDraft({
           image: img,
@@ -1929,7 +2136,7 @@ export default function ViewerPage(props) {
   }
 
   function openCopyDialog() {
-    if (!selectedBox() || remainingFramesCount() <= 0 || editBusy()) return
+    if (selectedBoxes().length === 0 || remainingFramesCount() <= 0 || editBusy()) return
     const max = remainingFramesCount()
     if (copyFrameCount() > max || copyFrameCount() < 1) {
       setCopyFrameCount(Math.min(5, max))
@@ -1942,12 +2149,14 @@ export default function ViewerPage(props) {
   }
 
   function handleRememberBox() {
-    const box = selectedBox()
-    if (!box || !canCopyBox()) return
-    setCopiedBox(box)
+    const boxes = selectedBoxes()
+    if (boxes.length === 0 || !canCopyBox()) return
+    setCopiedBoxes(boxes)
     setCopyNotice({
       type: 'info',
-      text: `Đã ghi nhớ "${box.label}". Chuyển tới ảnh cần dán rồi bấm "Dán box".`,
+      text: boxes.length === 1
+        ? `Đã ghi nhớ "${boxes[0].label}". Chuyển tới ảnh cần dán rồi bấm "Dán box".`
+        : `Đã ghi nhớ ${boxes.length} box. Chuyển tới ảnh cần dán rồi bấm "Dán ${boxes.length} box".`,
     })
   }
 
@@ -2024,11 +2233,12 @@ export default function ViewerPage(props) {
     })
   }
 
-  async function deleteBoxAt(box, boxIndex) {
+  async function deleteBoxesAt(entries) {
     const target = displayedImage()
     const targetIndex = displayedViewerIndex()
-    if (!box || !target || !canDeleteBox() || editBusy()) return
-    if (!Number.isInteger(box.serverShapeId) || !box.serverPayload) {
+    const list = (entries || []).filter((entry) => entry?.box)
+    if (list.length === 0 || !target || !canDeleteBox() || editBusy()) return
+    if (list.some(({ box }) => !Number.isInteger(box.serverShapeId) || !box.serverPayload)) {
       setCopyNotice({
         type: 'error',
         text: 'Box này chưa có ID server từ CVAT, hãy tải lại trước khi xóa.',
@@ -2036,7 +2246,8 @@ export default function ViewerPage(props) {
       return
     }
     const targetKey = resolveAnnotationKey(target, viewerAnnotations()) ?? target.key
-    if (selectedBoxIndex() === boxIndex) setSelectedBoxIndex(null)
+    const deletedIndexSet = new Set(list.map((entry) => entry.boxIndex).filter((idx) => idx != null))
+    setSelectedBoxIndices((prev) => prev.filter((idx) => !deletedIndexSet.has(idx)))
     setHoveredBoxIndex(null)
     setCopyDialogOpen(false)
     setCopyNotice(null)
@@ -2044,23 +2255,29 @@ export default function ViewerPage(props) {
     try {
       await enqueueMutation(async () => {
         const ann = findAnnotationForImage(target, viewerAnnotations())
+        const deletedIds = new Set(list.map(({ box }) => box.serverShapeId))
         const keepBoxes = (ann?.boxes || []).filter(
-          (candidate) => candidate.serverShapeId !== box.serverShapeId && Number.isInteger(candidate.serverShapeId) && candidate.serverPayload,
+          (candidate) => !deletedIds.has(candidate.serverShapeId) && Number.isInteger(candidate.serverShapeId) && candidate.serverPayload,
         )
         await props.source.deleteBoxes({
-          items: [{ image: target, box }],
+          items: list.map(({ box }) => ({ image: target, box })),
           keepBoxes,
         })
-        removeBoxesFromAnnotations([{ key: targetKey, box }])
+        removeBoxesFromAnnotations(list.map(({ box }) => ({ key: targetKey, box })))
+        const frameLabel = target.frameId ?? targetIndex + 1
         pushHistory({
           kind: 'delete',
-          label: `xóa "${box.label}" (Frame ${target.frameId ?? targetIndex + 1})`,
-          items: [{ imageKey: targetKey, image: target, box }],
+          label: list.length === 1
+            ? `xóa "${list[0].box.label}" (Frame ${frameLabel})`
+            : `xóa ${list.length} box (Frame ${frameLabel})`,
+          items: list.map(({ box }) => ({ imageKey: targetKey, image: target, box })),
           navigateIndex: targetIndex,
         })
         setCopyNotice({
           type: 'success',
-          text: `Đã xóa "${box.label}" trên Frame ${target.frameId ?? targetIndex + 1}.`,
+          text: list.length === 1
+            ? `Đã xóa "${list[0].box.label}" trên Frame ${frameLabel}.`
+            : `Đã xóa ${list.length} box trên Frame ${frameLabel}.`,
         })
       })
     } catch (err) {
@@ -2071,13 +2288,18 @@ export default function ViewerPage(props) {
     }
   }
 
-  async function handleDeleteSelectedBox() {
-    await deleteBoxAt(selectedBox(), selectedBoxIndex())
+  async function handleDeleteSelectedBoxes() {
+    const boxes = currentBoxes()
+    const imageKey = currentImageKey()
+    const entries = selectedBoxIndices()
+      .filter((idx) => idx >= 0 && idx < boxes.length && !isBoxHidden(boxes[idx], imageKey))
+      .map((idx) => ({ box: boxes[idx], boxIndex: idx }))
+    await deleteBoxesAt(entries)
   }
 
   function focusActionFrame(action) {
     if (!showBoxes()) setShowBoxes(true)
-    setSelectedBoxIndex(null)
+    setSelectedBoxIndices([])
     setCopyDialogOpen(false)
     if (
       Number.isInteger(action.navigateIndex) &&
@@ -2226,17 +2448,25 @@ export default function ViewerPage(props) {
   const handleRedo = () => runHistoryStep('redo')
 
   async function handlePasteBox() {
-    const box = copiedBox()
+    const boxes = copiedBoxes()
     const target = activeImage()
     const targetIndex = viewerIndex()
-    if (!box || !target || !canCopyBox() || editBusy()) return
+    if (boxes.length === 0 || !target || !canCopyBox() || editBusy()) return
 
     const currentAnns = viewerAnnotations()
     const ann = findAnnotationForImage(target, currentAnns)
-    if ((ann?.boxes || []).some((existing) => isSameBox(existing, box))) {
+    const existingBoxes = ann?.boxes || []
+    const boxesToPaste = boxes.filter(
+      (box) => !existingBoxes.some((existing) => isSameBox(existing, box)),
+    )
+    const frameLabel = target.frameId ?? targetIndex + 1
+
+    if (boxesToPaste.length === 0) {
       setCopyNotice({
         type: 'info',
-        text: `Frame ${target.frameId ?? targetIndex + 1} đã có box giống hệt.`,
+        text: boxes.length === 1
+          ? `Frame ${frameLabel} đã có box giống hệt.`
+          : `Frame ${frameLabel} đã có tất cả ${boxes.length} box giống hệt.`,
       })
       return
     }
@@ -2244,16 +2474,29 @@ export default function ViewerPage(props) {
     setCopyNotice(null)
     try {
       await enqueueMutation(async () => {
-        const result = await props.source.copyBoxToFrames({ box, targetImages: [target] })
-        const createdEntries = Object.entries(result.createdBoxesByKey || {}).map(([key, createdBox]) => ({
-          key,
-          box: createdBox,
-        }))
+        let createdEntries = []
+        if (canRestoreBoxes()) {
+          const result = await props.source.restoreBoxes({
+            items: boxesToPaste.map((box) => ({ image: target, box })),
+          })
+          createdEntries = (result.restored || [])
+            .map((entry) => ({ key: entry.key, box: entry.box }))
+            .filter((entry) => entry.box)
+        } else {
+          for (const box of boxesToPaste) {
+            const result = await props.source.copyBoxToFrames({ box, targetImages: [target] })
+            for (const [key, createdBox] of Object.entries(result.createdBoxesByKey || {})) {
+              if (createdBox) createdEntries.push({ key, box: createdBox })
+            }
+          }
+        }
         appendBoxesToAnnotations(createdEntries)
         if (createdEntries.length > 0) {
           pushHistory({
             kind: 'create',
-            label: `dán "${box.label}" (Frame ${target.frameId ?? targetIndex + 1})`,
+            label: createdEntries.length === 1
+              ? `dán "${createdEntries[0].box.label}" (Frame ${frameLabel})`
+              : `dán ${createdEntries.length} box (Frame ${frameLabel})`,
             items: createdEntries.map(({ key, box: createdBox }) => ({
               imageKey: key,
               image: target,
@@ -2262,9 +2505,14 @@ export default function ViewerPage(props) {
             navigateIndex: targetIndex,
           })
         }
+        const skipped = boxes.length - boxesToPaste.length
         setCopyNotice({
           type: 'success',
-          text: `Đã dán "${box.label}" vào Frame ${target.frameId ?? targetIndex + 1}.`,
+          text: createdEntries.length === 1
+            ? `Đã dán "${createdEntries[0].box.label}" vào Frame ${frameLabel}.`
+            : skipped > 0
+              ? `Đã dán ${createdEntries.length} box vào Frame ${frameLabel} (bỏ qua ${skipped} box trùng).`
+              : `Đã dán ${createdEntries.length} box vào Frame ${frameLabel}.`,
         })
       })
     } catch (err) {
@@ -2277,25 +2525,94 @@ export default function ViewerPage(props) {
 
   async function handleCopyBoxSubmit(event) {
     event.preventDefault()
-    const box = selectedBox()
+    const boxes = selectedBoxes()
     const targetIndex = viewerIndex()
-    if (!box || !canCopyBox() || editBusy()) return
+    if (boxes.length === 0 || !canCopyBox() || editBusy()) return
 
     const candidates = copyPreviewTargets()
     if (candidates.length === 0) return
 
     const currentAnns = viewerAnnotations()
-    const targetImages = skipDuplicateCopy()
-      ? candidates.filter((img) => {
-          const ann = findAnnotationForImage(img, currentAnns)
-          return !(ann?.boxes || []).some((existing) => isSameBox(existing, box))
-        })
-      : candidates
 
-    if (targetImages.length === 0) {
+    if (boxes.length === 1) {
+      const box = boxes[0]
+      const targetImages = skipDuplicateCopy()
+        ? candidates.filter((img) => {
+            const ann = findAnnotationForImage(img, currentAnns)
+            return !(ann?.boxes || []).some((existing) => isSameBox(existing, box))
+          })
+        : candidates
+
+      if (targetImages.length === 0) {
+        setCopyNotice({
+          type: 'info',
+          text: `Cả ${candidates.length} frame kế tiếp đã có box giống hệt.`,
+        })
+        setCopyDialogOpen(false)
+        return
+      }
+
+      setCopyNotice(null)
+      try {
+        await enqueueMutation(async () => {
+          const result = await props.source.copyBoxToFrames({ box, targetImages })
+          const createdEntries = targetImages
+            .map((img) => ({
+              key: img.key,
+              image: img,
+              box: result.createdBoxesByKey?.[img.key],
+            }))
+            .filter((entry) => entry.box)
+          appendBoxesToAnnotations(createdEntries.map(({ key, box: createdBox }) => ({ key, box: createdBox })))
+          if (createdEntries.length > 0) {
+            pushHistory({
+              kind: 'create',
+              label: `copy "${box.label}" (${createdEntries.length} frame)`,
+              items: createdEntries.map(({ key, image, box: createdBox }) => ({
+                imageKey: key,
+                image,
+                box: createdBox,
+              })),
+              navigateIndex: targetIndex,
+            })
+          }
+          const skipped = candidates.length - targetImages.length
+          setCopyDialogOpen(false)
+          setCopyNotice({
+            type: 'success',
+            text:
+              skipped > 0
+                ? `Đã copy "${box.label}" sang ${result.createdCount} frame (bỏ qua ${skipped} frame đã có).`
+                : `Đã copy "${box.label}" sang ${result.createdCount} frame kế tiếp.`,
+          })
+        })
+      } catch (err) {
+        setCopyNotice({
+          type: 'error',
+          text: err instanceof Error ? err.message : String(err),
+        })
+      }
+      return
+    }
+
+    const items = []
+    let skippedCount = 0
+    for (const img of candidates) {
+      const ann = findAnnotationForImage(img, currentAnns)
+      const existing = ann?.boxes || []
+      for (const box of boxes) {
+        if (skipDuplicateCopy() && existing.some((candidate) => isSameBox(candidate, box))) {
+          skippedCount += 1
+          continue
+        }
+        items.push({ image: img, box })
+      }
+    }
+
+    if (items.length === 0) {
       setCopyNotice({
         type: 'info',
-        text: `Cả ${candidates.length} frame kế tiếp đã có box giống hệt.`,
+        text: `Cả ${candidates.length} frame kế tiếp đã có tất cả ${boxes.length} box giống hệt.`,
       })
       setCopyDialogOpen(false)
       return
@@ -2304,19 +2621,34 @@ export default function ViewerPage(props) {
     setCopyNotice(null)
     try {
       await enqueueMutation(async () => {
-        const result = await props.source.copyBoxToFrames({ box, targetImages })
-        const createdEntries = targetImages
-          .map((img) => ({
-            key: img.key,
-            image: img,
-            box: result.createdBoxesByKey?.[img.key],
-          }))
-          .filter((entry) => entry.box)
+        let createdEntries = []
+        if (canRestoreBoxes()) {
+          const result = await props.source.restoreBoxes({ items })
+          createdEntries = (result.restored || [])
+            .map((entry, idx) => ({
+              key: entry.key,
+              image: items[idx]?.image ?? candidates[0],
+              box: entry.box,
+            }))
+            .filter((entry) => entry.box)
+        } else {
+          for (const box of boxes) {
+            const boxTargets = items.filter((item) => item.box === box).map((item) => item.image)
+            if (boxTargets.length === 0) continue
+            const result = await props.source.copyBoxToFrames({ box, targetImages: boxTargets })
+            for (const img of boxTargets) {
+              const createdBox = result.createdBoxesByKey?.[img.key]
+              if (createdBox) {
+                createdEntries.push({ key: img.key, image: img, box: createdBox })
+              }
+            }
+          }
+        }
         appendBoxesToAnnotations(createdEntries.map(({ key, box: createdBox }) => ({ key, box: createdBox })))
         if (createdEntries.length > 0) {
           pushHistory({
             kind: 'create',
-            label: `copy "${box.label}" (${createdEntries.length} frame)`,
+            label: `copy ${boxes.length} box (${candidates.length} frame)`,
             items: createdEntries.map(({ key, image, box: createdBox }) => ({
               imageKey: key,
               image,
@@ -2325,14 +2657,12 @@ export default function ViewerPage(props) {
             navigateIndex: targetIndex,
           })
         }
-        const skipped = candidates.length - targetImages.length
         setCopyDialogOpen(false)
         setCopyNotice({
           type: 'success',
-          text:
-            skipped > 0
-              ? `Đã copy "${box.label}" sang ${result.createdCount} frame (bỏ qua ${skipped} frame đã có).`
-              : `Đã copy "${box.label}" sang ${result.createdCount} frame kế tiếp.`,
+          text: skippedCount > 0
+            ? `Đã copy ${createdEntries.length} box sang ${candidates.length} frame (bỏ qua ${skippedCount} box trùng).`
+            : `Đã copy ${boxes.length} box sang ${candidates.length} frame kế tiếp (${createdEntries.length} box).`,
         })
       })
     } catch (err) {
@@ -2616,7 +2946,7 @@ export default function ViewerPage(props) {
                 </div>
               </div>
 
-              <Show when={canEditAnnotations() && (showBoxes() || drawMode() || copiedBox())}>
+              <Show when={canEditAnnotations() && (showBoxes() || drawMode() || copiedBoxes().length > 0)}>
                 <div class="viewer-annotation-bar" aria-label="Công cụ chỉnh sửa box">
                   <div class="viewer-annot-group">
                     <Show when={canDrawBox()}>
@@ -2672,14 +3002,16 @@ export default function ViewerPage(props) {
                       <button
                         type="button"
                         class={`box-copy-btn ${copyDialogOpen() ? 'active' : ''}`}
-                        disabled={!selectedBox() || remainingFramesCount() <= 0 || editBusy()}
+                        disabled={selectedBoxes().length === 0 || remainingFramesCount() <= 0 || editBusy()}
                         onClick={openCopyDialog}
                         title={
-                          !selectedBox()
-                            ? 'Click chọn 1 box trên ảnh trước khi copy'
+                          selectedBoxes().length === 0
+                            ? 'Click chọn 1 hoặc nhiều box trên ảnh trước khi copy'
                             : remainingFramesCount() <= 0
                               ? 'Đang ở frame cuối cùng trong danh sách'
-                              : 'Copy box đang chọn sang nhiều frame kế tiếp'
+                              : selectedBoxes().length > 1
+                                ? `Copy ${selectedBoxes().length} box đang chọn sang nhiều frame kế tiếp`
+                                : 'Copy box đang chọn sang nhiều frame kế tiếp'
                         }
                       >
                         Copy liên tiếp
@@ -2687,33 +3019,41 @@ export default function ViewerPage(props) {
                       <button
                         type="button"
                         class="box-remember-btn"
-                        disabled={!selectedBox() || editBusy()}
+                        disabled={selectedBoxes().length === 0 || editBusy()}
                         onClick={handleRememberBox}
                         title={
-                          !selectedBox()
-                            ? 'Click chọn 1 box trên ảnh để ghi nhớ'
-                            : 'Ghi nhớ box đang chọn để dán thủ công sang các ảnh bất kỳ'
+                          selectedBoxes().length === 0
+                            ? 'Click chọn 1 hoặc nhiều box trên ảnh để ghi nhớ'
+                            : selectedBoxes().length > 1
+                              ? `Ghi nhớ ${selectedBoxes().length} box đang chọn để dán thủ công sang các ảnh bất kỳ`
+                              : 'Ghi nhớ box đang chọn để dán thủ công sang các ảnh bất kỳ'
                         }
                       >
-                        Ghi nhớ box
+                        {selectedBoxes().length > 1 ? `Ghi nhớ ${selectedBoxes().length} box` : 'Ghi nhớ box'}
                       </button>
                     </Show>
                     <Show when={canDeleteBox() && showBoxes()}>
                       <button
                         type="button"
                         class="box-delete-btn"
-                        disabled={!selectedBox() || !Number.isInteger(selectedBox()?.serverShapeId) || editBusy()}
-                        onClick={() => void handleDeleteSelectedBox()}
+                        disabled={
+                          selectedBoxes().length === 0 ||
+                          selectedBoxes().some((box) => !Number.isInteger(box.serverShapeId)) ||
+                          editBusy()
+                        }
+                        onClick={() => void handleDeleteSelectedBoxes()}
                         title={
-                          !selectedBox()
-                            ? 'Click chọn 1 box trên ảnh để xóa (Delete)'
-                            : 'Xóa box đang chọn trên CVAT (Delete)'
+                          selectedBoxes().length === 0
+                            ? 'Click chọn 1 hoặc nhiều box trên ảnh để xóa (Delete)'
+                            : selectedBoxes().length > 1
+                              ? `Xóa ${selectedBoxes().length} box đang chọn trên CVAT (Delete)`
+                              : 'Xóa box đang chọn trên CVAT (Delete)'
                         }
                       >
-                        Xóa box
+                        {selectedBoxes().length > 1 ? `Xóa ${selectedBoxes().length} box` : 'Xóa box'}
                       </button>
                     </Show>
-                    <Show when={canResizeBox() && showBoxes() && selectedBox() && labelOptions().length > 0}>
+                    <Show when={canResizeBox() && showBoxes() && selectedBoxes().length === 1 && selectedBox() && labelOptions().length > 0}>
                       <select
                         class="box-label-change-select"
                         aria-label="Đổi nhãn box đang chọn"
@@ -2745,22 +3085,30 @@ export default function ViewerPage(props) {
                         {`Hiện ${hiddenBoxesCount()} box ẩn (${formatShortcutKey(shortcuts().hideBox)})`}
                       </button>
                     </Show>
-                    <Show when={canCopyBox() && copiedBox()}>
+                    <Show when={canCopyBox() && copiedBoxes().length > 0}>
                       <div class="box-paste-group">
                         <button
                           type="button"
                           class="box-paste-btn"
                           disabled={editBusy()}
                           onClick={handlePasteBox}
-                          title={`Dán "${copiedBox().label}" vào ảnh đang xem (Ctrl+V)`}
+                          title={
+                            copiedBoxes().length === 1
+                              ? `Dán "${copiedBoxes()[0].label}" vào ảnh đang xem (Ctrl+V)`
+                              : `Dán ${copiedBoxes().length} box vào ảnh đang xem (Ctrl+V)`
+                          }
                         >
-                          {editBusy() ? 'Đang xử lý…' : `Dán "${copiedBox().label}"`}
+                          {editBusy()
+                            ? 'Đang xử lý…'
+                            : copiedBoxes().length === 1
+                              ? `Dán "${copiedBoxes()[0].label}"`
+                              : `Dán ${copiedBoxes().length} box`}
                         </button>
                         <button
                           type="button"
                           class="box-paste-clear"
                           disabled={editBusy()}
-                          onClick={() => setCopiedBox(null)}
+                          onClick={() => setCopiedBoxes([])}
                           title="Bỏ ghi nhớ box"
                           aria-label="Bỏ ghi nhớ box"
                         >
@@ -2779,20 +3127,25 @@ export default function ViewerPage(props) {
                         when={drawMode()}
                         fallback={
                           <Show
-                            when={selectedBox()}
+                            when={selectedBoxes().length > 0}
                             fallback={
                               <span>
                                 Hover/click box để sửa ·{' '}
                                 {shortcuts().spaceToDraw && shortcuts().drawBox !== ' '
                                   ? `Space / ${formatShortcutKey(shortcuts().drawBox)}`
                                   : formatShortcutKey(shortcuts().drawBox)}{' '}
-                                vẽ · {formatShortcutKey(shortcuts().hideBox)} ẩn box · T+H ẩn tất cả · Del xóa · Ctrl+Z hoàn tác
+                                vẽ · {formatShortcutKey(shortcuts().hideBox)} ẩn box · {formatShortcutKey(shortcuts().toggleAllBoxes)} ẩn tất cả · Del xóa · Ctrl+Z hoàn tác
                               </span>
                             }
                           >
-                            <span>
-                              {selectedBox().label} · {Math.round(selectedBox().xbr - selectedBox().xtl)}×{Math.round(selectedBox().ybr - selectedBox().ytl)}px
-                            </span>
+                            <Show
+                              when={selectedBoxes().length === 1 && selectedBox()}
+                              fallback={<span>Đã chọn {selectedBoxes().length} box · Ctrl+A chọn hết · Shift+kéo khoanh vùng</span>}
+                            >
+                              <span>
+                                {selectedBox().label} · {Math.round(selectedBox().xbr - selectedBox().xtl)}×{Math.round(selectedBox().ybr - selectedBox().ytl)}px
+                              </span>
+                            </Show>
                           </Show>
                         }
                       >
@@ -2936,10 +3289,14 @@ export default function ViewerPage(props) {
                   </div>
                 </Show>
 
-                <Show when={copyDialogOpen() && selectedBox()}>
+                <Show when={copyDialogOpen() && selectedBoxes().length > 0}>
                   <form class="copy-box-popover" onSubmit={handleCopyBoxSubmit}>
                     <div class="copy-box-header">
-                      <strong>Copy box "{selectedBox().label}"</strong>
+                      <strong>
+                        {selectedBoxes().length === 1 && selectedBox()
+                          ? `Copy box "${selectedBox().label}"`
+                          : `Copy ${selectedBoxes().length} box`}
+                      </strong>
                       <span class="copy-box-sub">
                         Từ vị trí {viewerIndex() + 1}/{viewerImages().length} (Frame {displayedFrameName()})
                       </span>
@@ -3195,7 +3552,7 @@ export default function ViewerPage(props) {
                         {(box, index) => {
                           const hidden = () => isBoxHidden(box)
                           const labelColor = () => getLabelColor(box.label)
-                          const isSelected = () => selectedBoxIndex() === index()
+                          const isSelected = () => selectedBoxIndices().includes(index())
                           const isHovered = () => !drawMode() && hoveredBoxIndex() === index()
                           return (
                             <Show when={!hidden()}>
@@ -3229,7 +3586,17 @@ export default function ViewerPage(props) {
                                       suppressNextBoxClick = false
                                       return
                                     }
-                                    setSelectedBoxIndex(isSelected() ? null : index())
+                                    if (e.ctrlKey || e.metaKey || e.shiftKey) {
+                                      setSelectedBoxIndices((prev) =>
+                                        prev.includes(index())
+                                          ? prev.filter((i) => i !== index())
+                                          : [...prev, index()],
+                                      )
+                                    } else {
+                                      setSelectedBoxIndices((prev) =>
+                                        prev.length === 1 && prev[0] === index() ? [] : [index()],
+                                      )
+                                    }
                                     setCopyNotice(null)
                                   }}
                                 />
@@ -3344,6 +3711,29 @@ export default function ViewerPage(props) {
                           )
                         }}
                       </Show>
+                      <Show when={marqueeDraft()}>
+                        {(draft) => {
+                          const xtl = () => Math.min(draft().startX, draft().currentX)
+                          const ytl = () => Math.min(draft().startY, draft().currentY)
+                          const w = () => Math.abs(draft().currentX - draft().startX)
+                          const h = () => Math.abs(draft().currentY - draft().startY)
+                          return (
+                            <rect
+                              class="viewer-marquee-rect"
+                              x={xtl()}
+                              y={ytl()}
+                              width={w()}
+                              height={h()}
+                              fill="rgba(59, 130, 246, 0.14)"
+                              stroke="#3b82f6"
+                              stroke-width={1}
+                              vector-effect="non-scaling-stroke"
+                              stroke-dasharray="4 3"
+                              style={{ 'pointer-events': 'none' }}
+                            />
+                          )
+                        }}
+                      </Show>
                       <Show when={resizeDraft()}>
                         {(draft) => (
                           <rect
@@ -3398,6 +3788,29 @@ export default function ViewerPage(props) {
                               y={ytl()}
                               color={color()}
                               text={`${label()} · ${Math.round(w())}×${Math.round(h())}`}
+                            />
+                          )
+                        }}
+                      </Show>
+                      <Show when={marqueeDraft()}>
+                        {(draft) => {
+                          const xtl = () => Math.min(draft().startX, draft().currentX)
+                          const ytl = () => Math.min(draft().startY, draft().currentY)
+                          const w = () => Math.abs(draft().currentX - draft().startX)
+                          const h = () => Math.abs(draft().currentY - draft().startY)
+                          return (
+                            <rect
+                              class="viewer-marquee-rect"
+                              x={xtl()}
+                              y={ytl()}
+                              width={w()}
+                              height={h()}
+                              fill="rgba(59, 130, 246, 0.14)"
+                              stroke="#3b82f6"
+                              stroke-width={1}
+                              vector-effect="non-scaling-stroke"
+                              stroke-dasharray="4 3"
+                              style={{ 'pointer-events': 'none' }}
                             />
                           )
                         }}

@@ -234,16 +234,42 @@ async function cleanupUpdaterArtifacts() {
     await removeIfEmpty(legacyUpdateDirectory);
   }
 }
+const APP_SETTINGS_FILENAME = 'app-settings.json';
+
+async function readAppSettings() {
+  try {
+    const raw = await fs.readFile(path.join(app.getPath('userData'), APP_SETTINGS_FILENAME), 'utf8');
+    const parsed = JSON.parse(raw.replace(/^\uFEFF/, ''));
+    return { autoUpdate: parsed?.autoUpdate !== false };
+  } catch {
+    return { autoUpdate: true };
+  }
+}
+
+async function writeAppSettings(partial) {
+  const current = await readAppSettings();
+  const next = {
+    autoUpdate: (partial && typeof partial.autoUpdate === 'boolean' ? partial.autoUpdate : current.autoUpdate) !== false,
+  };
+  const userDataDir = app.getPath('userData');
+  await fs.mkdir(userDataDir, { recursive: true });
+  await fs.writeFile(path.join(userDataDir, APP_SETTINGS_FILENAME), JSON.stringify(next, null, 2), 'utf8');
+  return next;
+}
+
 ipcMain.handle('app:info', async () => {
   let lastUpdate = null;
   try { lastUpdate = JSON.parse((await fs.readFile(path.join(app.getPath('userData'), 'updates', 'status.json'), 'utf8')).replace(/^\uFEFF/, '')); } catch { /* No update has run yet. */ }
-  return { version: app.getVersion(), executablePath: process.env.PORTABLE_EXECUTABLE_FILE || process.execPath, lastUpdate };
+  const { autoUpdate } = await readAppSettings();
+  return { version: app.getVersion(), executablePath: process.env.PORTABLE_EXECUTABLE_FILE || process.execPath, lastUpdate, autoUpdate };
 });
+ipcMain.handle('app:update:set-auto', async (_event, enabled) => writeAppSettings({ autoUpdate: Boolean(enabled) }));
 ipcMain.handle('app:update:check', () => checkForPortableUpdate('manual'));
 ipcMain.handle('app:update:install', () => checkForPortableUpdate('install'));
 async function checkForPortableUpdate(mode = 'automatic') {
   const manual = mode === 'manual';
   const automatic = mode === 'automatic';
+  if (automatic && !(await readAppSettings()).autoUpdate) return { available: false, skipped: true };
   if (updateCheckRunning) return { message: 'Đang kiểm tra cập nhật…' };
   if (process.platform !== 'win32' || !app.isPackaged || process.windowsStore) return { message: 'Kiểm tra cập nhật chỉ dùng trong bản Windows chạy độc lập.' };
   updateCheckRunning = true;
@@ -459,7 +485,11 @@ app.whenReady().then(async () => {
   }
   Menu.setApplicationMenu(null);
   createWindow();
-  setTimeout(() => void checkForPortableUpdate(), 8000);
+  setTimeout(() => {
+    void readAppSettings().then((settings) => {
+      if (settings.autoUpdate) void checkForPortableUpdate();
+    }).catch(() => {});
+  }, 8000);
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();

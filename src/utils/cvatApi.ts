@@ -37,7 +37,8 @@ export interface JobCacheProgress {
 declare global {
   interface Window {
     cvatDesktop?: {
-      getAppInfo?: () => Promise<{ version: string; executablePath: string; lastUpdate: { state: string; message: string; fromVersion: string; toVersion: string } | null }>;
+      getAppInfo?: () => Promise<{ version: string; executablePath: string; lastUpdate: { state: string; message: string; fromVersion: string; toVersion: string } | null; autoUpdate?: boolean }>;
+      setAutoUpdate?: (enabled: boolean) => Promise<{ autoUpdate: boolean }>;
       checkForUpdates?: () => Promise<{ message?: string; available?: boolean; version?: string }>;
       installUpdate?: () => Promise<{ message?: string; available?: boolean }>;
       onUpdateProgress?: (callback: (progress: { percent: number; phase: 'download' | 'prepare' | 'restart' }) => void) => () => void;

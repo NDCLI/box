@@ -2,6 +2,7 @@ const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('cvatDesktop', {
   getAppInfo: () => ipcRenderer.invoke('app:info'),
+  setAutoUpdate: (enabled) => ipcRenderer.invoke('app:update:set-auto', enabled),
   checkForUpdates: () => ipcRenderer.invoke('app:update:check'),
   installUpdate: () => ipcRenderer.invoke('app:update:install'),
   onUpdateProgress: (callback) => {
