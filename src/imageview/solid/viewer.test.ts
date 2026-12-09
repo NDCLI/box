@@ -1782,4 +1782,76 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
     expect(deleteBoxes.mock.calls[1][0].items).toHaveLength(3);
     expect(deleteBoxes.mock.calls[1][0].items.map((i: { box: { serverShapeId?: number } }) => i.box.serverShapeId)).toEqual([201, 202, 203]);
   });
+
+  it('allows starting a 2-click box draw on Frame 0 and finishing it on Frame 1', async () => {
+    const origDecode = HTMLImageElement.prototype.decode;
+    Object.defineProperty(HTMLImageElement.prototype, 'decode', {
+      value: vi.fn(async () => {}),
+      configurable: true,
+    });
+    try {
+      const { source, createBox } = createMockSource(2);
+      source.getImage = vi.fn(async () => new Blob(['img'], { type: 'image/png' }));
+      handle = mountViewer(host, source);
+      await flush();
+
+      const shadow = host.shadowRoot!;
+      const stage = mockStageBounds(shadow);
+      const drawBtn = shadow.querySelector('.box-draw-btn') as HTMLButtonElement;
+
+      // Enter Draw mode via N shortcut
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'n', bubbles: true, composed: true }));
+      await flush();
+      expect(drawBtn.getAttribute('aria-pressed')).toBe('true');
+
+      // Click point 1 on Frame 0 at (25, 35) and move to (80, 90)
+      stage.dispatchEvent(new MouseEvent('mousedown', { button: 0, clientX: 25, clientY: 35, bubbles: true, composed: true }));
+      stage.dispatchEvent(new MouseEvent('mouseup', { button: 0, clientX: 25, clientY: 35, bubbles: true, composed: true }));
+      window.dispatchEvent(new MouseEvent('mousemove', { clientX: 80, clientY: 90, bubbles: true, composed: true }));
+      await flush();
+
+      // Frame 0 has 1 existing box + 1 drawDraft preview rect
+      expect(shadow.querySelectorAll('svg rect').length).toBe(2);
+      expect(createBox).not.toHaveBeenCalled();
+
+      // Navigate to Frame 1 via ArrowRight
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, composed: true }));
+      await flush();
+
+      // drawMode and drawDraft preview rect stay active on Frame 1 with same startX/startY
+      expect(drawBtn.getAttribute('aria-pressed')).toBe('true');
+      const previewRects = shadow.querySelectorAll('svg rect');
+      expect(previewRects.length).toBe(1);
+      expect(previewRects[0].getAttribute('x')).toBe('25');
+      expect(previewRects[0].getAttribute('y')).toBe('35');
+
+      // Move & click point 2 on Frame 1 at (130, 145)
+      window.dispatchEvent(new MouseEvent('mousemove', { clientX: 130, clientY: 145, bubbles: true, composed: true }));
+      stage.dispatchEvent(new MouseEvent('mousedown', { button: 0, clientX: 130, clientY: 145, bubbles: true, composed: true }));
+      stage.dispatchEvent(new MouseEvent('mouseup', { button: 0, clientX: 130, clientY: 145, bubbles: true, composed: true }));
+      await flush();
+
+      expect(createBox).toHaveBeenCalledTimes(1);
+      expect(createBox).toHaveBeenCalledWith(expect.objectContaining({
+        targetImage: expect.objectContaining({ key: '1', frameId: 1 }),
+        xtl: 25,
+        ytl: 35,
+        xbr: 130,
+        ybr: 145,
+      }));
+
+      // Box appears on Frame 1
+      const frame1Rects = shadow.querySelectorAll('svg rect');
+      expect(frame1Rects.length).toBe(1);
+      expect(frame1Rects[0].getAttribute('x')).toBe('25');
+      expect(frame1Rects[0].getAttribute('y')).toBe('35');
+      expect(frame1Rects[0].getAttribute('width')).toBe('105');
+      expect(frame1Rects[0].getAttribute('height')).toBe('110');
+    } finally {
+      Object.defineProperty(HTMLImageElement.prototype, 'decode', {
+        value: origDecode,
+        configurable: true,
+      });
+    }
+  });
 });

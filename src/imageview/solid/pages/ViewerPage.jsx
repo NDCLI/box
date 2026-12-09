@@ -1673,10 +1673,9 @@ export default function ViewerPage(props) {
     setSelectedBoxIndices([])
     setHoveredBoxIndex(null)
     setCopyDialogOpen(false)
-    cancelActiveDraw()
     cancelActiveResize()
     cancelActiveMarquee()
-    setCursorImagePos(null)
+    if (!untrack(drawDraft)) setCursorImagePos(null)
   })
 
   createEffect(() => {
@@ -2166,10 +2165,18 @@ export default function ViewerPage(props) {
     const targetIndex = displayedViewerIndex()
     if (!target || !labelOpt || !canDrawBox()) return
 
-    const xtl = Math.round(Math.min(draft.startX, draft.currentX) * 100) / 100
-    const ytl = Math.round(Math.min(draft.startY, draft.currentY) * 100) / 100
-    const xbr = Math.round(Math.max(draft.startX, draft.currentX) * 100) / 100
-    const ybr = Math.round(Math.max(draft.startY, draft.currentY) * 100) / 100
+    const ann = currentAnnotation()
+    const maxW = ann && ann.width ? ann.width : (target.width || 0)
+    const maxH = ann && ann.height ? ann.height : (target.height || 0)
+    const startX = maxW > 0 ? clamp(draft.startX, 0, maxW) : draft.startX
+    const currentX = maxW > 0 ? clamp(draft.currentX, 0, maxW) : draft.currentX
+    const startY = maxH > 0 ? clamp(draft.startY, 0, maxH) : draft.startY
+    const currentY = maxH > 0 ? clamp(draft.currentY, 0, maxH) : draft.currentY
+
+    const xtl = Math.round(Math.min(startX, currentX) * 100) / 100
+    const ytl = Math.round(Math.min(startY, currentY) * 100) / 100
+    const xbr = Math.round(Math.max(startX, currentX) * 100) / 100
+    const ybr = Math.round(Math.max(startY, currentY) * 100) / 100
     if (xbr - xtl < 1 || ybr - ytl < 1) return
 
     const targetKey = resolveAnnotationKey(target, viewerAnnotations()) ?? target.key
