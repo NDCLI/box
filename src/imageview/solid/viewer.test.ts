@@ -1688,6 +1688,48 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
     expect(shadow.querySelector('.color-settings-popover')).toBeNull();
   });
 
+  it('closes .shortcuts-settings-popover when clicking outside and keeps it open when clicking inside', async () => {
+    const { source } = createMockSource(2);
+    handle = mountViewer(host, source);
+    await flush();
+
+    const shadow = host.shadowRoot!;
+    const stage = mockStageBounds(shadow);
+    const shortcutsBtn = shadow.querySelector('.viewer-shortcuts-btn') as HTMLButtonElement;
+
+    shortcutsBtn.click();
+    await flush();
+    const popover = shadow.querySelector('.shortcuts-settings-popover') as HTMLElement;
+    expect(popover).not.toBeNull();
+
+    // Clicking inside multiple elements in the popover keeps it open
+    const insideTargets = [
+      popover.querySelector('.shortcuts-settings-header') as HTMLElement,
+      popover.querySelector('.shortcuts-space-checkbox') as HTMLElement,
+      popover.querySelector('[data-shortcut-action="drawBox"]') as HTMLElement,
+      popover.querySelector('.shortcuts-settings-reset') as HTMLElement,
+    ];
+    for (const target of insideTargets) {
+      expect(target).not.toBeNull();
+      target.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, composed: true }));
+      await flush();
+      expect(shadow.querySelector('.shortcuts-settings-popover')).not.toBeNull();
+    }
+
+    // Clicking outside on .viewer-stage closes it
+    stage.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, composed: true }));
+    await flush();
+    expect(shadow.querySelector('.shortcuts-settings-popover')).toBeNull();
+
+    // Re-open and click outside on document.body -> closes it
+    shortcutsBtn.click();
+    await flush();
+    expect(shadow.querySelector('.shortcuts-settings-popover')).not.toBeNull();
+    document.body.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, composed: true }));
+    await flush();
+    expect(shadow.querySelector('.shortcuts-settings-popover')).toBeNull();
+  });
+
   it('supports Space to draw when spaceToDraw is enabled, keeps Space panning during draw, and applies custom shortcuts live', async () => {
     const { source } = createMockSource(2);
     handle = mountViewer(host, source);

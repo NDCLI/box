@@ -1130,19 +1130,28 @@ export default function ViewerPage(props) {
     }
 
     function onDocumentMouseDown(event) {
-      const path = typeof event.composedPath === 'function' ? event.composedPath() : [event.target]
-      if (
-        colorPanelOpen() &&
-        !(colorPopoverRef && path.includes(colorPopoverRef)) &&
-        !(colorBtnRef && path.includes(colorBtnRef))
-      ) {
+      const composed = typeof event.composedPath === 'function' ? event.composedPath() : []
+      const path = composed.length > 0 ? composed : [event.target]
+      const inColorPopoverOrBtn =
+        (colorPopoverRef && path.includes(colorPopoverRef)) ||
+        (colorBtnRef && path.includes(colorBtnRef)) ||
+        path.some(
+          (el) =>
+            el?.classList?.contains?.('color-settings-popover') ||
+            el?.classList?.contains?.('box-color-btn')
+        )
+      if (colorPanelOpen() && !inColorPopoverOrBtn) {
         setColorPanelOpen(false)
       }
-      if (
-        shortcutsPanelOpen() &&
-        !(shortcutsPopoverRef && path.includes(shortcutsPopoverRef)) &&
-        !(shortcutsBtnRef && path.includes(shortcutsBtnRef))
-      ) {
+      const inShortcutsPopoverOrBtn =
+        (shortcutsPopoverRef && path.includes(shortcutsPopoverRef)) ||
+        (shortcutsBtnRef && path.includes(shortcutsBtnRef)) ||
+        path.some(
+          (el) =>
+            el?.classList?.contains?.('shortcuts-settings-popover') ||
+            el?.classList?.contains?.('viewer-shortcuts-btn')
+        )
+      if (shortcutsPanelOpen() && !inShortcutsPopoverOrBtn) {
         setCapturingShortcutAction(null)
         setShortcutsPanelOpen(false)
       }
@@ -3437,7 +3446,7 @@ export default function ViewerPage(props) {
 
               <div class="viewer-stage-wrap">
                 <Show when={colorPanelOpen()}>
-                  <div ref={(el) => { colorPopoverRef = el }} class="color-settings-popover" role="dialog" aria-label="Chỉnh màu & ánh sáng">
+                  <div ref={(el) => { colorPopoverRef = el }} class="color-settings-popover" role="dialog" aria-label="Chỉnh màu & ánh sáng" onMouseDown={(e) => e.stopPropagation()}>
                     <div class="color-settings-header">
                       <strong>Chỉnh màu & ánh sáng</strong>
                       <div class="color-settings-header-actions">
@@ -3496,6 +3505,7 @@ export default function ViewerPage(props) {
                     class="shortcuts-settings-popover"
                     role="dialog"
                     aria-label="Cài đặt phím tắt ImageView"
+                    onMouseDown={(e) => e.stopPropagation()}
                   >
                     <div class="shortcuts-settings-header">
                       <strong>Phím tắt ImageView</strong>
@@ -3650,6 +3660,7 @@ export default function ViewerPage(props) {
                     class="shortcuts-settings-popover"
                     role="dialog"
                     aria-label="Cài đặt phím tắt ImageView"
+                    onMouseDown={(e) => e.stopPropagation()}
                   >
                     <div class="shortcuts-settings-header">
                       <strong>Phím tắt ImageView</strong>
@@ -4146,6 +4157,7 @@ export default function ViewerPage(props) {
                     class="shortcuts-settings-popover"
                     role="dialog"
                     aria-label="Cài đặt phím tắt ImageView"
+                    onMouseDown={(e) => e.stopPropagation()}
                   >
                     <div class="shortcuts-settings-header">
                       <strong>Phím tắt ImageView</strong>
