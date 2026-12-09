@@ -312,6 +312,7 @@ export default function SettingsPanel() {
                   { action: 'toggleAllBoxes', label: vi ? 'Ẩn/hiện tất cả box' : 'Toggle all boxes' },
                   { action: 'prevImage', label: vi ? 'Ảnh trước' : 'Previous image' },
                   { action: 'nextImage', label: vi ? 'Ảnh sau' : 'Next image' },
+                  { action: 'toggleFrameSort', label: vi ? 'Sắp xếp theo Frame' : 'Sort by Frame' },
                 ] as const
               ).map(({ action, label }) => {
                 const isListening = listeningAction === action;

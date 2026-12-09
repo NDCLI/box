@@ -1431,6 +1431,79 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
     expect(onIndexChange.mock.calls.at(-1)?.[0]).toBe(1);
   });
 
+  it('toggles Theo Frame sorting with toggleFrameSort shortcut and supports rebinding', async () => {
+    const { source } = createMockSource(3);
+    source.images = [
+      { id: 'b', key: 'b', name: 'b.png', frameId: 2, width: 200, height: 200 },
+      { id: 'a', key: 'a', name: 'a.png', frameId: 0, width: 200, height: 200 },
+      { id: 'c', key: 'c', name: 'c.png', frameId: 1, width: 200, height: 200 },
+    ];
+    source.annotations = {
+      labels: { car: '#ff0000', person: '#00ff00' },
+      images: {
+        b: { id: 2, width: 200, height: 200, boxes: [] },
+        a: { id: 0, width: 200, height: 200, boxes: [] },
+        c: { id: 1, width: 200, height: 200, boxes: [] },
+      },
+    };
+
+    handle = mountViewer(host, source);
+    await flush();
+
+    const shadow = host.shadowRoot!;
+    const sortBtn = shadow.querySelector('.viewer-sort-btn') as HTMLButtonElement;
+    const getCounter = () => shadow.querySelector('.viewer-counter')?.textContent?.replace(/\s+/g, ' ').trim();
+
+    expect(sortBtn.getAttribute('aria-pressed')).toBe('false');
+    expect(sortBtn.getAttribute('title')).toContain('(S)');
+    expect(getCounter()).toBe('1 / 3');
+
+    // Pressing 's' turns Theo Frame sort ON and reorders frames (b.png moves from 1/3 to 3/3)
+    const sKeyDown1 = new KeyboardEvent('keydown', { key: 's', bubbles: true, composed: true, cancelable: true });
+    window.dispatchEvent(sKeyDown1);
+    await flush();
+    expect(sKeyDown1.defaultPrevented).toBe(true);
+    expect(sortBtn.getAttribute('aria-pressed')).toBe('true');
+    expect(getCounter()).toBe('3 / 3');
+
+    // Pressing 's' again turns Theo Frame sort OFF (b.png returns to 1/3)
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 's', bubbles: true, composed: true, cancelable: true }));
+    await flush();
+    expect(sortBtn.getAttribute('aria-pressed')).toBe('false');
+    expect(getCounter()).toBe('1 / 3');
+
+    // Rebind toggleFrameSort to 'o' via shortcuts popover
+    (shadow.querySelector('.viewer-shortcuts-btn') as HTMLButtonElement).click();
+    await flush();
+    const popover = shadow.querySelector('.shortcuts-settings-popover')!;
+    expect(popover.textContent).toContain('Sắp xếp theo Frame');
+    const sortKeyBtn = popover.querySelector('[data-shortcut-action="toggleFrameSort"]') as HTMLButtonElement;
+    expect(sortKeyBtn.textContent?.trim()).toBe('S');
+    sortKeyBtn.click();
+    await flush();
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'o', bubbles: true, composed: true }));
+    await flush();
+    expect(sortKeyBtn.textContent?.trim()).toBe('O');
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, composed: true }));
+    await flush();
+
+    expect(sortBtn.getAttribute('title')).toContain('(O)');
+
+    // Old key 's' no longer toggles sort; new key 'o' toggles immediately
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 's', bubbles: true, composed: true, cancelable: true }));
+    await flush();
+    expect(sortBtn.getAttribute('aria-pressed')).toBe('false');
+
+    const oKeyDown = new KeyboardEvent('keydown', { key: 'o', bubbles: true, composed: true, cancelable: true });
+    window.dispatchEvent(oKeyDown);
+    await flush();
+    expect(oKeyDown.defaultPrevented).toBe(true);
+    expect(sortBtn.getAttribute('aria-pressed')).toBe('true');
+    expect(getCounter()).toBe('3 / 3');
+
+    resetImageViewShortcuts();
+  });
+
   it('changes selected box label via .box-label-change-select and supports Ctrl+Z / Ctrl+Y undo/redo', async () => {
     const { source, updateBox } = createMockSource();
     handle = mountViewer(host, source);
@@ -1636,6 +1709,27 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
     expect(spaceDrawEv.defaultPrevented).toBe(true);
     expect(drawBtn.getAttribute('aria-pressed')).toBe('true');
 
+    // Pressing Space again with !drawDraft() exits draw mode instead of panning
+    const spaceExitEv = new KeyboardEvent('keydown', {
+      code: 'Space',
+      key: ' ',
+      bubbles: true,
+      composed: true,
+      cancelable: true,
+    });
+    window.dispatchEvent(spaceExitEv);
+    await flush();
+    expect(spaceExitEv.defaultPrevented).toBe(true);
+    expect(drawBtn.getAttribute('aria-pressed')).toBe('false');
+    expect(stage.style.cursor).not.toBe('grab');
+    window.dispatchEvent(new KeyboardEvent('keyup', { code: 'Space', key: ' ', bubbles: true, composed: true }));
+    await flush();
+
+    // Pressing Space again enters draw mode
+    window.dispatchEvent(new KeyboardEvent('keydown', { code: 'Space', key: ' ', bubbles: true, composed: true, cancelable: true }));
+    await flush();
+    expect(drawBtn.getAttribute('aria-pressed')).toBe('true');
+
     // Start 2-click draw draft and hold Space -> still pans instead of exiting draw mode
     stage.dispatchEvent(new MouseEvent('mousedown', { button: 0, clientX: 20, clientY: 30, bubbles: true, composed: true }));
     stage.dispatchEvent(new MouseEvent('mouseup', { button: 0, clientX: 20, clientY: 30, bubbles: true, composed: true }));
@@ -1715,6 +1809,7 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
     expect(popover!.textContent).toContain('Ẩn box lẻ');
     expect(popover!.textContent).toContain('Xóa box');
     expect(popover!.textContent).toContain('Hiện box ẩn');
+    expect(popover!.textContent).toContain('Sắp xếp theo Frame');
     expect(popover!.textContent).toContain('Ctrl+Z Hoàn tác · Ctrl+Y Làm lại · Ctrl+V Dán · Ctrl+A Chọn tất cả · Esc Hủy');
 
     // Toggle "Dùng phím Space để vẽ box"
@@ -1803,6 +1898,7 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
     expect(hideKeyBtn.textContent?.trim()).toBe('H');
     expect(unhideBoxesBtn.textContent?.trim()).toBe('Shift + H');
     expect(toggleAllBtn.textContent?.trim()).toBe('T + H');
+    expect((popover!.querySelector('[data-shortcut-action="toggleFrameSort"]') as HTMLButtonElement).textContent?.trim()).toBe('S');
     expect(JSON.parse(localStorage.getItem('imageview:shortcuts:v1') || '{}')).toMatchObject({
       drawBox: 'n',
       spaceToDraw: false,
@@ -1812,6 +1908,7 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
       toggleAllBoxes: 't+h',
       prevImage: 'd',
       nextImage: 'f',
+      toggleFrameSort: 's',
     });
 
     // Pressing Esc when not capturing closes the popover
@@ -2102,5 +2199,43 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
         configurable: true,
       });
     }
+  });
+
+  it('removes deleted box optimistically from UI and rolls back if source.deleteBoxes rejects', async () => {
+    let rejectDelete!: (err: Error) => void;
+    const { source, deleteBoxes } = createMockSource();
+    deleteBoxes.mockImplementationOnce(
+      () => new Promise((_, reject) => { rejectDelete = reject; }),
+    );
+
+    handle = mountViewer(host, source);
+    await flush();
+
+    const shadow = host.shadowRoot!;
+    mockStageBounds(shadow);
+    (shadow.querySelector('.box-toggle-btn') as HTMLButtonElement).click();
+    await flush();
+    expect(shadow.querySelectorAll('svg rect').length).toBe(1);
+
+    // Select the box and click Delete
+    const firstBoxRect = shadow.querySelector('svg rect') as SVGRectElement;
+    firstBoxRect.dispatchEvent(new MouseEvent('click', { bubbles: true, composed: true }));
+    await flush();
+
+    const deleteBtn = shadow.querySelector('.box-delete-btn') as HTMLButtonElement;
+    expect(deleteBtn.disabled).toBe(false);
+    deleteBtn.click();
+    await flush();
+
+    // Box is removed immediately in UI BEFORE source.deleteBoxes settles
+    expect(deleteBoxes).toHaveBeenCalledTimes(1);
+    expect(shadow.querySelectorAll('svg rect').length).toBe(0);
+
+    // Reject the server delete -> box is rolled back and error notice is shown
+    rejectDelete(new Error('Network timeout'));
+    await flush();
+
+    expect(shadow.querySelectorAll('svg rect').length).toBe(1);
+    expect(shadow.textContent).toContain('Network timeout');
   });
 });

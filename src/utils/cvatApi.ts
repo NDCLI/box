@@ -435,6 +435,7 @@ export async function deleteCvatJobShapes(
   jobId: number | undefined,
   deleteBoxes: CVATBox[],
   keepBoxes: CVATBox[],
+  options?: { skipVerification?: boolean },
 ): Promise<CvatDeleteResult> {
   if (connection.mode !== 'electron') throw new Error('Xóa annotation CVAT chỉ được phép trên bản desktop.');
   if (!window.cvatDesktop?.saveBackup) throw new Error('Bản desktop hiện không hỗ trợ lưu bản sao phục hồi.');
@@ -450,12 +451,14 @@ export async function deleteCvatJobShapes(
     throw new Error('Một Shape đang vừa được chọn giữ vừa được chọn xóa. Hãy kiểm tra lại lựa chọn.');
   }
 
-  const before = await getAnnotations(connection, taskId, jobId);
-  const beforeShapes = new Map((before.shapes ?? []).filter(shape => Number.isInteger(shape.id)).map(shape => [shape.id!, shape]));
-  for (const box of allBoxes) {
-    const current = beforeShapes.get(box.serverShapeId!);
-    if (!current || !shapeMatches(box.serverPayload, current)) {
-      throw new Error(`Dữ liệu Shape #${box.serverShapeId} đã thay đổi trên CVAT. Hãy tải lại trước khi xóa.`);
+  if (!options?.skipVerification) {
+    const before = await getAnnotations(connection, taskId, jobId);
+    const beforeShapes = new Map((before.shapes ?? []).filter(shape => Number.isInteger(shape.id)).map(shape => [shape.id!, shape]));
+    for (const box of allBoxes) {
+      const current = beforeShapes.get(box.serverShapeId!);
+      if (!current || !shapeMatches(box.serverPayload, current)) {
+        throw new Error(`Dữ liệu Shape #${box.serverShapeId} đã thay đổi trên CVAT. Hãy tải lại trước khi xóa.`);
+      }
     }
   }
 
@@ -469,6 +472,18 @@ export async function deleteCvatJobShapes(
   });
 
   const patchPath = jobId ? `/jobs/${jobId}/annotations?action=delete` : `/tasks/${taskId}/annotations?action=delete`;
+  if (options?.skipVerification) {
+    await cvatFetch<unknown>(connection, patchPath, {
+      method: 'PATCH',
+      body: {
+        shapes: deleteBoxes.map(box => box.serverPayload),
+        tracks: [],
+        tags: [],
+      },
+    });
+    return { backupPath: backup.path, deletedShapeIds: uniqueDeleteIds };
+  }
+
   let patchError: unknown = null;
   try {
     await cvatFetch<unknown>(connection, patchPath, {

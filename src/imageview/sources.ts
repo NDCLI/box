@@ -296,7 +296,9 @@ export async function createCvatSource(
         .filter(b => Number.isInteger(b.serverShapeId) && b.serverPayload && !deleteIds.has(b.serverShapeId!))
         .map((b, index) => [b.serverShapeId!, viewerBoxToCvatBox(b, index)]),
     ).values()];
-    const result = await deleteCvatJobShapes(connection, taskId, jobId, deleteCvatBoxes, keepCvatBoxes);
+    const result = await deleteCvatJobShapes(connection, taskId, jobId, deleteCvatBoxes, keepCvatBoxes, {
+      skipVerification: true,
+    });
     const removedSet = new Set(result.deletedShapeIds);
     payload.annotations.shapes = (payload.annotations.shapes ?? []).filter(
       shape => !Number.isInteger(shape.id) || !removedSet.has(shape.id!),

@@ -45,6 +45,7 @@ const SHORTCUT_ITEMS = [
   { key: 'toggleAllBoxes', label: 'Ẩn/hiện tất cả box' },
   { key: 'prevImage', label: 'Ảnh trước' },
   { key: 'nextImage', label: 'Ảnh sau' },
+  { key: 'toggleFrameSort', label: 'Sắp xếp theo Frame' },
 ]
 const COLOR_SLIDERS = [
   { key: 'brightness', label: 'Độ sáng', min: 25, max: 200, step: 5, format: (v) => `${v}%` },
@@ -824,11 +825,19 @@ export default function ViewerPage(props) {
       }
 
       const isSpaceKey = event.code === 'Space' || event.key === ' ' || event.key === 'Spacebar'
+      const spaceConfiguredForDraw = currentShortcuts.spaceToDraw || currentShortcuts.drawBox === ' '
 
       if (isSpaceKey && drawMode()) {
-        event.preventDefault()
-        if (!event.repeat) setSpacePanning(true)
-        return
+        if (spaceConfiguredForDraw && !drawDraft() && !event.ctrlKey && !event.metaKey && !event.altKey) {
+          event.preventDefault()
+          if (!event.repeat) toggleDrawMode(false)
+          return
+        }
+        if (drawDraft() || !spaceConfiguredForDraw) {
+          event.preventDefault()
+          if (!event.repeat) setSpacePanning(true)
+          return
+        }
       }
 
       if ((event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === 'z') {
@@ -979,7 +988,7 @@ export default function ViewerPage(props) {
         !event.altKey &&
         isSpaceKey &&
         !drawMode() &&
-        (currentShortcuts.spaceToDraw || currentShortcuts.drawBox === ' ')
+        spaceConfiguredForDraw
       ) {
         if (canDrawBox()) {
           event.preventDefault()
@@ -996,6 +1005,7 @@ export default function ViewerPage(props) {
         currentShortcuts.toggleAllBoxes,
         currentShortcuts.prevImage,
         currentShortcuts.nextImage,
+        currentShortcuts.toggleFrameSort,
       ].includes('b')
       const matchesDrawShortcut =
         matchesShortcutEvent(event, currentShortcuts.drawBox) ||
@@ -1025,6 +1035,14 @@ export default function ViewerPage(props) {
       ) {
         event.preventDefault()
         goToPreviousImage()
+      } else if (
+        !event.ctrlKey &&
+        !event.metaKey &&
+        !event.altKey &&
+        matchesShortcutEvent(event, currentShortcuts.toggleFrameSort)
+      ) {
+        event.preventDefault()
+        toggleServerSortOrder()
       }
     }
 
@@ -2312,24 +2330,27 @@ export default function ViewerPage(props) {
       return
     }
     const targetKey = resolveAnnotationKey(target, viewerAnnotations()) ?? target.key
-    const deletedIndexSet = new Set(list.map((entry) => entry.boxIndex).filter((idx) => idx != null))
-    setSelectedBoxIndices((prev) => prev.filter((idx) => !deletedIndexSet.has(idx)))
+    const ann = findAnnotationForImage(target, viewerAnnotations())
+    const deletedIds = new Set(list.map(({ box }) => box.serverShapeId))
+    const keepBoxes = (ann?.boxes || []).filter(
+      (candidate) => !deletedIds.has(candidate.serverShapeId) && Number.isInteger(candidate.serverShapeId) && candidate.serverPayload,
+    )
+    const removedEntries = list.map(({ box }) => ({ key: targetKey, box }))
+
+    setSelectedBoxIndices([])
     setHoveredBoxIndex(null)
+    cancelActiveResize()
+    cancelActiveMarquee()
     setCopyDialogOpen(false)
     setCopyNotice(null)
+    removeBoxesFromAnnotations(removedEntries)
 
     try {
       await enqueueMutation(async () => {
-        const ann = findAnnotationForImage(target, viewerAnnotations())
-        const deletedIds = new Set(list.map(({ box }) => box.serverShapeId))
-        const keepBoxes = (ann?.boxes || []).filter(
-          (candidate) => !deletedIds.has(candidate.serverShapeId) && Number.isInteger(candidate.serverShapeId) && candidate.serverPayload,
-        )
         await props.source.deleteBoxes({
           items: list.map(({ box }) => ({ image: target, box })),
           keepBoxes,
         })
-        removeBoxesFromAnnotations(list.map(({ box }) => ({ key: targetKey, box })))
         const frameLabel = target.frameId ?? targetIndex + 1
         pushHistory({
           kind: 'delete',
@@ -2347,6 +2368,7 @@ export default function ViewerPage(props) {
         })
       })
     } catch (err) {
+      appendBoxesToAnnotations(removedEntries)
       setCopyNotice({
         type: 'error',
         text: err instanceof Error ? err.message : String(err),
@@ -2821,8 +2843,8 @@ export default function ViewerPage(props) {
                     aria-pressed={serverSortOrder()}
                     title={
                       serverSortOrder()
-                        ? 'Đang sắp xếp theo thứ tự mặc định của server CVAT (bấm để tắt)'
-                        : 'Đang sắp xếp theo thứ tự hiện tại (bấm để bật thứ tự mặc định của server CVAT)'
+                        ? `Đang sắp xếp theo thứ tự mặc định của server CVAT (bấm để tắt) (${formatShortcutKey(shortcuts().toggleFrameSort)})`
+                        : `Đang sắp xếp theo thứ tự hiện tại (bấm để bật thứ tự mặc định của server CVAT) (${formatShortcutKey(shortcuts().toggleFrameSort)})`
                     }
                   >
                     <svg class="viewer-sort-icon" viewBox="0 0 16 16" width="13" height="13" fill="none" aria-hidden="true">

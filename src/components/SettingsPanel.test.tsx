@@ -221,6 +221,18 @@ describe('SettingsPanel updates', () => {
     expect(unhideBoxesBtn.textContent).toBe('Shift + U');
     expect(loadImageViewShortcuts().unhideBoxes).toBe('shift+u');
 
+    expect(container.textContent).toContain('Sắp xếp theo Frame');
+    const toggleFrameSortBtn = container.querySelector('[data-shortcut-action="toggleFrameSort"]') as HTMLButtonElement;
+    expect(toggleFrameSortBtn.textContent).toBe('S');
+    act(() => {
+      toggleFrameSortBtn.click();
+    });
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'o', bubbles: true, cancelable: true }));
+    });
+    expect(toggleFrameSortBtn.textContent).toBe('O');
+    expect(loadImageViewShortcuts().toggleFrameSort).toBe('o');
+
     // Reset defaults
     const resetBtn = Array.from(container.querySelectorAll('button')).find((btn) =>
       btn.textContent?.includes('Mặc định'),
@@ -234,6 +246,7 @@ describe('SettingsPanel updates', () => {
     expect(hideShortcutBtn.textContent).toBe('H');
     expect(unhideBoxesBtn.textContent).toBe('Shift + H');
     expect(toggleAllBtn.textContent).toBe('T + H');
+    expect(toggleFrameSortBtn.textContent).toBe('S');
     expect(JSON.parse(localStorage.getItem(IMAGEVIEW_SHORTCUTS_STORAGE_KEY)!)).toEqual({
       drawBox: 'n',
       spaceToDraw: false,
@@ -243,6 +256,7 @@ describe('SettingsPanel updates', () => {
       toggleAllBoxes: 't+h',
       prevImage: 'd',
       nextImage: 'f',
+      toggleFrameSort: 's',
     });
 
     act(() => {

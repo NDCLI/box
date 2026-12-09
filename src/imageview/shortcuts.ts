@@ -10,6 +10,7 @@ export interface ImageViewShortcuts {
   toggleAllBoxes: string;
   prevImage: string;
   nextImage: string;
+  toggleFrameSort: string;
 }
 
 export type ImageViewShortcutAction =
@@ -19,7 +20,8 @@ export type ImageViewShortcutAction =
   | 'unhideBoxes'
   | 'toggleAllBoxes'
   | 'prevImage'
-  | 'nextImage';
+  | 'nextImage'
+  | 'toggleFrameSort';
 
 export const DEFAULT_IMAGEVIEW_SHORTCUTS: ImageViewShortcuts = {
   drawBox: 'n',
@@ -30,6 +32,7 @@ export const DEFAULT_IMAGEVIEW_SHORTCUTS: ImageViewShortcuts = {
   toggleAllBoxes: 't+h',
   prevImage: 'd',
   nextImage: 'f',
+  toggleFrameSort: 's',
 };
 
 function normalizeSingleShortcutKey(rawKey: string, fallback: string): string {
@@ -115,6 +118,10 @@ export function normalizeImageViewShortcuts(
     ),
     prevImage: normalizeShortcutKey(candidate?.prevImage, DEFAULT_IMAGEVIEW_SHORTCUTS.prevImage),
     nextImage: normalizeShortcutKey(candidate?.nextImage, DEFAULT_IMAGEVIEW_SHORTCUTS.nextImage),
+    toggleFrameSort: normalizeShortcutKey(
+      candidate?.toggleFrameSort,
+      DEFAULT_IMAGEVIEW_SHORTCUTS.toggleFrameSort,
+    ),
   };
 }
 

@@ -81,6 +81,7 @@ describe('shared ImageView source', () => {
       20,
       [expect.objectContaining({ serverShapeId: 12 })],
       [expect.objectContaining({ serverShapeId: 11 })],
+      { skipVerification: true },
     );
     expect(payload.annotations.shapes).toHaveLength(1);
 
@@ -143,5 +144,79 @@ describe('shared ImageView source', () => {
     expect(relabeled.box.label).toBe('person');
     expect(relabeled.box.labelId).toBe(4);
     source.dispose();
+  });
+
+  it('skips GET /annotations roundtrips when deleteCvatJobShapes is called with skipVerification: true', async () => {
+    const actualCvatApi = await vi.importActual<typeof import('../utils/cvatApi')>('../utils/cvatApi');
+    const request = vi.fn().mockResolvedValue({ status: 200, data: {} });
+    const saveBackup = vi.fn().mockResolvedValue({ path: 'C:/backup.json' });
+    window.cvatDesktop = {
+      viewerOpen: vi.fn(),
+      viewerClose: vi.fn(),
+      viewerFrame: vi.fn(),
+      request,
+      saveBackup,
+      getStoredToken: vi.fn(),
+      saveToken: vi.fn(),
+      hasDefaultToken: vi.fn(),
+    };
+
+    const deleteBox = {
+      id: 'box-12',
+      label: 'car',
+      labelId: 3,
+      xtl: 20,
+      ytl: 30,
+      xbr: 50,
+      ybr: 60,
+      occluded: false,
+      attributes: [],
+      originalIndex: 0,
+      globalIndex: 0,
+      annotationKind: 'shape' as const,
+      serverShapeId: 12,
+      serverPayload: { id: 12, frame: 0, type: 'rectangle' as const, label_id: 3, points: [20, 30, 50, 60] },
+    };
+    const keepBox = {
+      id: 'box-11',
+      label: 'car',
+      labelId: 3,
+      xtl: 1,
+      ytl: 2,
+      xbr: 10,
+      ybr: 12,
+      occluded: false,
+      attributes: [],
+      originalIndex: 1,
+      globalIndex: 1,
+      annotationKind: 'shape' as const,
+      serverShapeId: 11,
+      serverPayload: { id: 11, frame: 0, type: 'rectangle' as const, label_id: 3, points: [1, 2, 10, 12] },
+    };
+
+    const result = await actualCvatApi.deleteCvatJobShapes(
+      { mode: 'electron', serverUrl: 'http://cvat.test', token: 'test' },
+      10,
+      20,
+      [deleteBox],
+      [keepBox],
+      { skipVerification: true },
+    );
+
+    expect(saveBackup).toHaveBeenCalledTimes(1);
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(request).toHaveBeenCalledWith(
+      expect.objectContaining({
+        resource: 'jobAnnotationsDelete',
+        jobId: 20,
+        method: 'PATCH',
+        body: {
+          shapes: [deleteBox.serverPayload],
+          tracks: [],
+          tags: [],
+        },
+      }),
+    );
+    expect(result).toEqual({ backupPath: 'C:/backup.json', deletedShapeIds: [12] });
   });
 });
