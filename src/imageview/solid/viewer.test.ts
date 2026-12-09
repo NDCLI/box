@@ -1219,7 +1219,7 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
     expect(shadow.querySelectorAll('svg rect:not(.resize-handle)').length).toBe(1);
     const unhideAllBtn = shadow.querySelector('.box-unhide-btn') as HTMLButtonElement;
     expect(unhideAllBtn).toBeTruthy();
-    expect(unhideAllBtn.textContent).toContain('Đang ẩn tất cả box (T + H)');
+    expect(unhideAllBtn.textContent).toContain('Đang ẩn 1 box (T + H)');
 
     // Finish drawing (Escape cancels draft & drawMode for clean state check)
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, composed: true }));
@@ -1245,6 +1245,104 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
     (shadow.querySelector('.box-unhide-btn') as HTMLButtonElement).click();
     await flush();
     expect(shadow.querySelectorAll('svg rect:not(.resize-handle)').length).toBe(1);
+    expect(shadow.querySelector('.box-unhide-btn')).toBeNull();
+  });
+
+  it('keeps newly drawn boxes visible when T+H hide-all is active and reveals all boxes on next T+H', async () => {
+    const { source, createBox } = createMockSource();
+    handle = mountViewer(host, source);
+    await flush();
+
+    const shadow = host.shadowRoot!;
+    const stage = mockStageBounds(shadow);
+    (shadow.querySelector('.box-toggle-btn') as HTMLButtonElement).click();
+    await flush();
+    expect(shadow.querySelectorAll('svg rect:not(.resize-handle)').length).toBe(1);
+
+    // Press T+H to hide existing box ('car')
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 't', bubbles: true, composed: true }));
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'h', bubbles: true, composed: true }));
+    window.dispatchEvent(new KeyboardEvent('keyup', { key: 't', bubbles: true, composed: true }));
+    await flush();
+
+    expect(shadow.querySelectorAll('svg rect:not(.resize-handle)').length).toBe(0);
+    expect(shadow.querySelector('.box-unhide-btn')?.textContent).toContain('Đang ẩn 1 box (T + H)');
+
+    // Activate Draw Box mode (N) and draw a new box while T+H hide-all is active
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'n', bubbles: true, composed: true }));
+    await flush();
+    stage.dispatchEvent(new MouseEvent('mousedown', { button: 0, clientX: 80, clientY: 80, bubbles: true, composed: true }));
+    stage.dispatchEvent(new MouseEvent('mouseup', { button: 0, clientX: 80, clientY: 80, bubbles: true, composed: true }));
+    window.dispatchEvent(new MouseEvent('mousemove', { clientX: 140, clientY: 140, bubbles: true, composed: true }));
+    await flush();
+    stage.dispatchEvent(new MouseEvent('mousedown', { button: 0, clientX: 140, clientY: 140, bubbles: true, composed: true }));
+    stage.dispatchEvent(new MouseEvent('mouseup', { button: 0, clientX: 140, clientY: 140, bubbles: true, composed: true }));
+    await flush();
+
+    expect(createBox).toHaveBeenCalledTimes(1);
+    // Newly drawn box is immediately visible while old box ('car') remains hidden
+    expect(shadow.querySelectorAll('svg rect:not(.resize-handle)').length).toBe(1);
+    expect(shadow.querySelector('.box-unhide-btn')?.textContent).toContain('Đang ẩn 1 box (T + H)');
+
+    // Press T+H again -> reveals all boxes (both old and newly drawn)
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 't', bubbles: true, composed: true }));
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'h', bubbles: true, composed: true }));
+    window.dispatchEvent(new KeyboardEvent('keyup', { key: 't', bubbles: true, composed: true }));
+    await flush();
+
+    expect(shadow.querySelectorAll('svg rect:not(.resize-handle)').length).toBe(2);
+    expect(shadow.querySelector('.box-unhide-btn')).toBeNull();
+  });
+
+  it('unifies T+H Show All with individually H-hidden boxes', async () => {
+    const { source } = createMockSource();
+    source.annotations.images['0'].boxes.push({
+      serverShapeId: 51,
+      label: 'person',
+      labelId: 2,
+      xtl: 100,
+      ytl: 100,
+      xbr: 150,
+      ybr: 150,
+      serverPayload: { id: 51, label_id: 2, frame: 0, type: 'rectangle', points: [100, 100, 150, 150] },
+    });
+
+    handle = mountViewer(host, source);
+    await flush();
+
+    const shadow = host.shadowRoot!;
+    const stage = mockStageBounds(shadow);
+    (shadow.querySelector('.box-toggle-btn') as HTMLButtonElement).click();
+    await flush();
+    expect(shadow.querySelectorAll('svg rect:not(.resize-handle)').length).toBe(2);
+
+    // Hide Box 1 ('car') individually with H
+    stage.dispatchEvent(new MouseEvent('mousemove', { clientX: 25, clientY: 25, bubbles: true, composed: true }));
+    await flush();
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'h', bubbles: true, composed: true }));
+    await flush();
+
+    expect(shadow.querySelectorAll('svg rect:not(.resize-handle)').length).toBe(1);
+    expect(Array.from(shadow.querySelectorAll('svg text')).map((el) => el.textContent)).toEqual(['person']);
+    expect(shadow.querySelector('.box-unhide-btn')?.textContent).toContain('Hiện 1 box ẩn (Shift+H)');
+
+    // Press T+H -> hides remaining box ('person') too
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 't', bubbles: true, composed: true }));
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'h', bubbles: true, composed: true }));
+    window.dispatchEvent(new KeyboardEvent('keyup', { key: 't', bubbles: true, composed: true }));
+    await flush();
+
+    expect(shadow.querySelectorAll('svg rect:not(.resize-handle)').length).toBe(0);
+    expect(shadow.querySelector('.box-unhide-btn')?.textContent).toContain('Đang ẩn 2 box (T + H)');
+
+    // Press T+H again -> reveals ALL boxes including individually H-hidden Box 1 (without Shift+H)
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 't', bubbles: true, composed: true }));
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'h', bubbles: true, composed: true }));
+    window.dispatchEvent(new KeyboardEvent('keyup', { key: 't', bubbles: true, composed: true }));
+    await flush();
+
+    expect(shadow.querySelectorAll('svg rect:not(.resize-handle)').length).toBe(2);
+    expect(Array.from(shadow.querySelectorAll('svg text')).map((el) => el.textContent)).toEqual(['car', 'person']);
     expect(shadow.querySelector('.box-unhide-btn')).toBeNull();
   });
 

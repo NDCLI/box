@@ -91,7 +91,7 @@ export default function ViewerPage(props) {
   const [viewerTx, setViewerTx] = createSignal({ scale: 1, panX: 0, panY: 0 })
   const [viewerAnnotations, setViewerAnnotations] = createSignal(props.source.annotations)
   const [showBoxes, setShowBoxes] = createSignal(false)
-  const [hideAllBoxes, setHideAllBoxes] = createSignal(false)
+  const [hideAllFrameKeys, setHideAllFrameKeys] = createSignal(new Set())
   const [hiddenBoxKeys, setHiddenBoxKeys] = createSignal(new Set())
   const [selectedBoxIndices, setSelectedBoxIndices] = createSignal([])
   const [hoveredBoxIndex, setHoveredBoxIndex] = createSignal(null)
@@ -678,14 +678,46 @@ export default function ViewerPage(props) {
     }
 
     function toggleAllBoxesVisibility() {
+      const imageKey = currentImageKey()
+      const boxes = currentBoxes()
       if (!showBoxes()) {
         setShowBoxes(true)
-        setHideAllBoxes(false)
+        clearFrameHiddenBoxes(imageKey, boxes)
         return
       }
-      const nextHideAll = !hideAllBoxes()
-      setHideAllBoxes(nextHideAll)
-      if (nextHideAll) {
+      const hidden = hiddenBoxKeys()
+      const isHideAllActive = Boolean(imageKey && hideAllFrameKeys().has(imageKey))
+      const allCurrentlyHidden =
+        boxes.length > 0 &&
+        boxes.every((box) => {
+          const key = getBoxVisibilityKey(imageKey, box)
+          return Boolean(key && hidden.has(key))
+        })
+      if (isHideAllActive || allCurrentlyHidden) {
+        clearFrameHiddenBoxes(imageKey, boxes)
+      } else {
+        if (imageKey) {
+          setHideAllFrameKeys((prev) => {
+            if (prev.has(imageKey)) return prev
+            const next = new Set(prev)
+            next.add(imageKey)
+            return next
+          })
+        }
+        if (boxes.length > 0) {
+          setHiddenBoxKeys((prev) => {
+            let changed = false
+            const next = new Set(prev)
+            for (const box of boxes) {
+              const key = getBoxVisibilityKey(imageKey, box)
+              if (key && !next.has(key)) {
+                next.add(key)
+                changed = true
+              }
+            }
+            return changed ? next : prev
+          })
+        }
         setSelectedBoxIndices([])
         setHoveredBoxIndex(null)
         cancelActiveResize()
@@ -1478,23 +1510,17 @@ export default function ViewerPage(props) {
     return `${prefix}:box:${box.label}:${box.xtl}:${box.ytl}:${box.xbr}:${box.ybr}`
   }
 
-  function isBoxIndividuallyHidden(box, imageKey = currentImageKey()) {
+  function isBoxHidden(box, imageKey = currentImageKey()) {
     const key = getBoxVisibilityKey(imageKey, box)
     return Boolean(key && hiddenBoxKeys().has(key))
   }
 
-  function isBoxHidden(box, imageKey = currentImageKey()) {
-    if (hideAllBoxes()) return true
-    return isBoxIndividuallyHidden(box, imageKey)
-  }
-
   const hiddenBoxesCount = createMemo(() => {
-    if (hideAllBoxes()) return 0
     const imageKey = currentImageKey()
     const boxes = currentBoxes()
     let count = 0
     for (const box of boxes) {
-      if (isBoxIndividuallyHidden(box, imageKey)) count += 1
+      if (isBoxHidden(box, imageKey)) count += 1
     }
     return count
   })
@@ -1533,10 +1559,16 @@ export default function ViewerPage(props) {
     hideBoxes([box])
   }
 
-  function unhideCurrentFrameBoxes() {
-    const imageKey = currentImageKey()
-    const boxes = currentBoxes()
-    if (boxes.length === 0) return 0
+  function clearFrameHiddenBoxes(imageKey, boxes) {
+    if (imageKey) {
+      setHideAllFrameKeys((prev) => {
+        if (!prev.has(imageKey)) return prev
+        const next = new Set(prev)
+        next.delete(imageKey)
+        return next
+      })
+    }
+    if (!boxes || boxes.length === 0) return 0
     let restoredCount = 0
     setHiddenBoxKeys((prev) => {
       const next = new Set(prev)
@@ -1548,6 +1580,13 @@ export default function ViewerPage(props) {
       }
       return restoredCount > 0 ? next : prev
     })
+    return restoredCount
+  }
+
+  function unhideCurrentFrameBoxes() {
+    const imageKey = currentImageKey()
+    const boxes = currentBoxes()
+    const restoredCount = clearFrameHiddenBoxes(imageKey, boxes)
     if (restoredCount > 0) {
       setCopyNotice({
         type: 'info',
@@ -1688,7 +1727,7 @@ export default function ViewerPage(props) {
 
   createEffect(() => {
     if (!showBoxes()) {
-      setHideAllBoxes(false)
+      setHideAllFrameKeys((prev) => (prev.size > 0 ? new Set() : prev))
       setSelectedBoxIndices([])
       setHoveredBoxIndex(null)
       setCopyDialogOpen(false)
@@ -3091,24 +3130,20 @@ export default function ViewerPage(props) {
                         </For>
                       </select>
                     </Show>
-                    <Show when={showBoxes() && hideAllBoxes()}>
-                      <button
-                        type="button"
-                        class="box-unhide-btn"
-                        onClick={() => setHideAllBoxes(false)}
-                        title={`Hiện lại tất cả box đang ẩn (${formatShortcutKey(shortcuts().toggleAllBoxes)})`}
-                      >
-                        {`Đang ẩn tất cả box (${formatShortcutKey(shortcuts().toggleAllBoxes)})`}
-                      </button>
-                    </Show>
-                    <Show when={hiddenBoxesCount() > 0}>
+                    <Show when={showBoxes() && hiddenBoxesCount() > 0}>
                       <button
                         type="button"
                         class="box-unhide-btn"
                         onClick={() => unhideCurrentFrameBoxes()}
-                        title={`Hiện lại tất cả box đang ẩn trên frame này (Shift+${formatShortcutKey(shortcuts().hideBox)})`}
+                        title={
+                          hideAllFrameKeys().has(currentImageKey())
+                            ? `Hiện lại các box đang ẩn (${formatShortcutKey(shortcuts().toggleAllBoxes)})`
+                            : `Hiện lại tất cả box đang ẩn trên frame này (Shift+${formatShortcutKey(shortcuts().hideBox)})`
+                        }
                       >
-                        {`Hiện ${hiddenBoxesCount()} box ẩn (Shift+${formatShortcutKey(shortcuts().hideBox)})`}
+                        {hideAllFrameKeys().has(currentImageKey())
+                          ? `Đang ẩn ${hiddenBoxesCount()} box (${formatShortcutKey(shortcuts().toggleAllBoxes)})`
+                          : `Hiện ${hiddenBoxesCount()} box ẩn (Shift+${formatShortcutKey(shortcuts().hideBox)})`}
                       </button>
                     </Show>
                     <Show when={canCopyBox() && copiedBoxes().length > 0}>
