@@ -41,7 +41,6 @@ const SHORTCUT_ITEMS = [
   { key: 'drawBox', label: 'Vẽ box' },
   { key: 'deleteBox', label: 'Xóa box' },
   { key: 'hideBox', label: 'Ẩn box lẻ' },
-  { key: 'unhideBoxes', label: 'Hiện box ẩn' },
   { key: 'toggleAllBoxes', label: 'Ẩn/hiện tất cả box' },
   { key: 'prevImage', label: 'Ảnh trước' },
   { key: 'nextImage', label: 'Ảnh sau' },
@@ -816,7 +815,6 @@ export default function ViewerPage(props) {
         !event.ctrlKey &&
         !event.metaKey &&
         !event.altKey &&
-        !event.shiftKey &&
         matchesShortcutEvent(event, currentShortcuts.toggleAllBoxes)
       ) {
         event.preventDefault()
@@ -909,14 +907,6 @@ export default function ViewerPage(props) {
         }
       }
 
-      if (matchesShortcutEvent(event, currentShortcuts.unhideBoxes) && !event.ctrlKey && !event.metaKey && !event.altKey) {
-        if (hiddenBoxesCount() > 0) {
-          event.preventDefault()
-          unhideCurrentFrameBoxes()
-          return
-        }
-      }
-
       if (matchesShortcutEvent(event, currentShortcuts.hideBox) && !event.ctrlKey && !event.metaKey && !event.altKey) {
         if (showBoxes()) {
           const selBoxes = selectedBoxes()
@@ -1001,7 +991,6 @@ export default function ViewerPage(props) {
         currentShortcuts.drawBox,
         currentShortcuts.deleteBox,
         currentShortcuts.hideBox,
-        currentShortcuts.unhideBoxes,
         currentShortcuts.toggleAllBoxes,
         currentShortcuts.prevImage,
         currentShortcuts.nextImage,
@@ -1574,12 +1563,12 @@ export default function ViewerPage(props) {
     if (hovIdx != null && hovIdx >= 0 && hovIdx < allBoxes.length && hiddenSet.has(allBoxes[hovIdx])) {
       setHoveredBoxIndex(null)
     }
-    const hideKeyLabel = formatShortcutKey(shortcuts().hideBox)
+    const toggleAllKeyLabel = formatShortcutKey(shortcuts().toggleAllBoxes)
     setCopyNotice({
       type: 'info',
       text: list.length === 1
-        ? `Đã ẩn box "${list[0].label}" (nhấn Shift+${hideKeyLabel} để hiện lại).`
-        : `Đã ẩn ${list.length} box (nhấn Shift+${hideKeyLabel} để hiện lại).`,
+        ? `Đã ẩn box "${list[0].label}" (nhấn ${toggleAllKeyLabel} để hiện lại).`
+        : `Đã ẩn ${list.length} box (nhấn ${toggleAllKeyLabel} để hiện lại).`,
     })
   }
 
@@ -1918,6 +1907,14 @@ export default function ViewerPage(props) {
     if (!canResizeBox() || !draft?.image) return
     setCopyNotice(null)
     const isMove = draft.handle === 'move'
+    const optimisticBox = {
+      ...draft.originalBox,
+      xtl: draft.xtl,
+      ytl: draft.ytl,
+      xbr: draft.xbr,
+      ybr: draft.ybr,
+    }
+    replaceBoxInAnnotations(draft.imageKey, draft.originalBox, optimisticBox)
     try {
       await enqueueMutation(async () => {
         const result = await props.source.updateBox({
@@ -1928,7 +1925,7 @@ export default function ViewerPage(props) {
           xbr: draft.xbr,
           ybr: draft.ybr,
         })
-        replaceBoxInAnnotations(draft.imageKey, draft.originalBox, result.box)
+        replaceBoxInAnnotations(draft.imageKey, optimisticBox, result.box)
         pushHistory({
           kind: 'update',
           label: `${isMove ? 'Di chuyển' : 'Đổi kích thước'} box "${draft.originalBox.label}"`,
@@ -1944,6 +1941,7 @@ export default function ViewerPage(props) {
         })
       })
     } catch (err) {
+      replaceBoxInAnnotations(draft.imageKey, optimisticBox, draft.originalBox)
       setCopyNotice({
         type: 'error',
         text: err instanceof Error ? err.message : String(err),
@@ -1952,7 +1950,7 @@ export default function ViewerPage(props) {
   }
 
   function startBoxResize(event, handleId, targetBoxIndex = hoveredBoxIndex() ?? primarySelectedBoxIndex()) {
-    if (event.button !== 0 || !showBoxes() || !canResizeBox() || drawDraft() || spacePanning() || editBusy()) return
+    if (event.button !== 0 || !showBoxes() || !canResizeBox() || drawDraft() || spacePanning()) return
     const img = displayedImage()
     const ann = currentAnnotation()
     const boxes = currentBoxes()
@@ -2024,7 +2022,7 @@ export default function ViewerPage(props) {
     if (!canEditAnnotations() || drawMode()) return
     event.stopPropagation()
     if (event.ctrlKey || event.metaKey || event.shiftKey) return
-    if (event.button !== 0 || spacePanning() || !canResizeBox() || editBusy()) return
+    if (event.button !== 0 || spacePanning() || !canResizeBox()) return
     const img = displayedImage()
     const ann = currentAnnotation()
     const boxes = currentBoxes()
@@ -2321,7 +2319,7 @@ export default function ViewerPage(props) {
     const target = displayedImage()
     const targetIndex = displayedViewerIndex()
     const list = (entries || []).filter((entry) => entry?.box)
-    if (list.length === 0 || !target || !canDeleteBox() || editBusy()) return
+    if (list.length === 0 || !target || !canDeleteBox()) return
     if (list.some(({ box }) => !Number.isInteger(box.serverShapeId) || !box.serverPayload)) {
       setCopyNotice({
         type: 'error',
@@ -2418,11 +2416,17 @@ export default function ViewerPage(props) {
     const image = activeImage()
     const imageKey = image ? (resolveAnnotationKey(image, viewerAnnotations()) ?? image.key) : ''
     const navigateIndex = viewerIndex()
-    if (!canResizeBox() || !image || !targetBox || !nextLabelOpt || editBusy()) return
+    if (!canResizeBox() || !image || !targetBox || !nextLabelOpt) return
     if (targetBox.label === nextLabelOpt.name && (targetBox.labelId == null || targetBox.labelId === nextLabelOpt.id)) {
       return
     }
     setCopyNotice(null)
+    const optimisticBox = {
+      ...targetBox,
+      label: nextLabelOpt.name,
+      labelId: nextLabelOpt.id ?? targetBox.labelId,
+    }
+    replaceBoxInAnnotations(imageKey, targetBox, optimisticBox)
     try {
       await enqueueMutation(async () => {
         const result = await props.source.updateBox({
@@ -2435,7 +2439,7 @@ export default function ViewerPage(props) {
           xbr: targetBox.xbr,
           ybr: targetBox.ybr,
         })
-        replaceBoxInAnnotations(imageKey, targetBox, result.box)
+        replaceBoxInAnnotations(imageKey, optimisticBox, result.box)
         pushHistory({
           kind: 'update',
           label: `Đổi nhãn "${targetBox.label}" → "${nextLabelOpt.name}"`,
@@ -2451,6 +2455,7 @@ export default function ViewerPage(props) {
         })
       })
     } catch (err) {
+      replaceBoxInAnnotations(imageKey, optimisticBox, targetBox)
       setCopyNotice({
         type: 'error',
         text: err instanceof Error ? err.message : String(err),
@@ -3168,15 +3173,9 @@ export default function ViewerPage(props) {
                         type="button"
                         class="box-unhide-btn"
                         onClick={() => unhideCurrentFrameBoxes()}
-                        title={
-                          hideAllFrameKeys().has(currentImageKey())
-                            ? `Hiện lại các box đang ẩn (${formatShortcutKey(shortcuts().toggleAllBoxes)})`
-                            : `Hiện lại tất cả box đang ẩn trên frame này (${formatShortcutKey(shortcuts().unhideBoxes)})`
-                        }
+                        title={`Hiện lại tất cả box đang ẩn trên frame này (${formatShortcutKey(shortcuts().toggleAllBoxes)})`}
                       >
-                        {hideAllFrameKeys().has(currentImageKey())
-                          ? `Đang ẩn ${hiddenBoxesCount()} box (${formatShortcutKey(shortcuts().toggleAllBoxes)})`
-                          : `Hiện ${hiddenBoxesCount()} box ẩn (${formatShortcutKey(shortcuts().unhideBoxes)})`}
+                        {`Hiện ${hiddenBoxesCount()} box ẩn (${formatShortcutKey(shortcuts().toggleAllBoxes)})`}
                       </button>
                     </Show>
                     <Show when={canCopyBox() && copiedBoxes().length > 0}>

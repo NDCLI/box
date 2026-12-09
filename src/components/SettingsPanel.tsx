@@ -308,7 +308,6 @@ export default function SettingsPanel() {
                   { action: 'drawBox', label: vi ? 'Vẽ box' : 'Draw box' },
                   { action: 'deleteBox', label: vi ? 'Xóa box' : 'Delete box' },
                   { action: 'hideBox', label: vi ? 'Ẩn box lẻ' : 'Hide box' },
-                  { action: 'unhideBoxes', label: vi ? 'Hiện box ẩn' : 'Unhide boxes' },
                   { action: 'toggleAllBoxes', label: vi ? 'Ẩn/hiện tất cả box' : 'Toggle all boxes' },
                   { action: 'prevImage', label: vi ? 'Ảnh trước' : 'Previous image' },
                   { action: 'nextImage', label: vi ? 'Ảnh sau' : 'Next image' },

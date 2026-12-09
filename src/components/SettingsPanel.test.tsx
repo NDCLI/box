@@ -115,7 +115,8 @@ describe('SettingsPanel updates', () => {
     // Toggle spaceToDraw on
     expect(container.textContent).toContain('Ẩn box lẻ');
     expect(container.textContent).toContain('Xóa box');
-    expect(container.textContent).toContain('Hiện box ẩn');
+    expect(container.textContent).not.toContain('Hiện box ẩn');
+    expect(container.textContent).toContain('Ẩn/hiện tất cả box');
     expect(container.textContent).toContain('Ctrl+Z Hoàn tác · Ctrl+Y Làm lại · Ctrl+V Dán · Ctrl+A Chọn tất cả · Esc Hủy');
 
     const spaceSwitch = container.querySelector('[role="switch"]') as HTMLButtonElement;
@@ -189,7 +190,8 @@ describe('SettingsPanel updates', () => {
     expect(toggleAllBtn.textContent).toBe('X');
     expect(loadImageViewShortcuts().toggleAllBoxes).toBe('x');
 
-    // Capture Backspace / Delete and Shift+<key> for "Xóa box" and "Hiện box ẩn"
+    // Capture Backspace / Delete for "Xóa box" and verify unhideBoxes row is removed
+    expect(container.querySelector('[data-shortcut-action="unhideBoxes"]')).toBeNull();
     const deleteBoxBtn = container.querySelector('[data-shortcut-action="deleteBox"]') as HTMLButtonElement;
     expect(deleteBoxBtn.textContent).toBe('Del');
     act(() => {
@@ -209,17 +211,6 @@ describe('SettingsPanel updates', () => {
     });
     expect(deleteBoxBtn.textContent).toBe('Del');
     expect(loadImageViewShortcuts().deleteBox).toBe('Delete');
-
-    const unhideBoxesBtn = container.querySelector('[data-shortcut-action="unhideBoxes"]') as HTMLButtonElement;
-    expect(unhideBoxesBtn.textContent).toBe('Shift + H');
-    act(() => {
-      unhideBoxesBtn.click();
-    });
-    act(() => {
-      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'U', shiftKey: true, bubbles: true, cancelable: true }));
-    });
-    expect(unhideBoxesBtn.textContent).toBe('Shift + U');
-    expect(loadImageViewShortcuts().unhideBoxes).toBe('shift+u');
 
     expect(container.textContent).toContain('Sắp xếp theo Frame');
     const toggleFrameSortBtn = container.querySelector('[data-shortcut-action="toggleFrameSort"]') as HTMLButtonElement;
@@ -244,7 +235,6 @@ describe('SettingsPanel updates', () => {
     expect(drawShortcutBtn.textContent).toBe('N');
     expect(deleteBoxBtn.textContent).toBe('Del');
     expect(hideShortcutBtn.textContent).toBe('H');
-    expect(unhideBoxesBtn.textContent).toBe('Shift + H');
     expect(toggleAllBtn.textContent).toBe('T + H');
     expect(toggleFrameSortBtn.textContent).toBe('S');
     expect(JSON.parse(localStorage.getItem(IMAGEVIEW_SHORTCUTS_STORAGE_KEY)!)).toEqual({
@@ -252,7 +242,6 @@ describe('SettingsPanel updates', () => {
       spaceToDraw: false,
       deleteBox: 'Delete',
       hideBox: 'h',
-      unhideBoxes: 'shift+h',
       toggleAllBoxes: 't+h',
       prevImage: 'd',
       nextImage: 'f',

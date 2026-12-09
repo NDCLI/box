@@ -1049,7 +1049,7 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
     }
   });
 
-  it('hides only hovered or selected box with H key and restores with Shift+H or .box-unhide-btn', async () => {
+  it('hides only hovered or selected box with H key and restores with T+H or .box-unhide-btn', async () => {
     const { source, deleteBoxes } = createMockSource();
     source.annotations.images['0'].boxes.push({
       serverShapeId: 51,
@@ -1084,7 +1084,7 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
     expect(Array.from(shadow.querySelectorAll('svg text')).map((el) => el.textContent)).toEqual(['person']);
     const unhideBtn = shadow.querySelector('.box-unhide-btn') as HTMLButtonElement;
     expect(unhideBtn).toBeTruthy();
-    expect(unhideBtn.textContent).toContain('Hiện 1 box ẩn (Shift + H)');
+    expect(unhideBtn.textContent).toContain('Hiện 1 box ẩn (T + H)');
 
     // Hidden box must not be hovered or deleted at (25, 25)
     stage.dispatchEvent(new MouseEvent('mousemove', { clientX: 25, clientY: 25, bubbles: true, composed: true }));
@@ -1103,8 +1103,17 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
     expect(Array.from(shadow.querySelectorAll('svg text')).map((el) => el.textContent)).toEqual(['person']);
     expect(shadow.querySelector('.box-unhide-btn')).toBeTruthy();
 
-    // Press Shift+H with no box hovered -> restores all hidden boxes on frame
-    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'H', shiftKey: true, bubbles: true, composed: true }));
+    // Press T+H twice (hide remaining, then reveal all) with no box hovered -> restores all hidden boxes on frame
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 't', bubbles: true, composed: true }));
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'h', bubbles: true, composed: true }));
+    window.dispatchEvent(new KeyboardEvent('keyup', { key: 'h', bubbles: true, composed: true }));
+    window.dispatchEvent(new KeyboardEvent('keyup', { key: 't', bubbles: true, composed: true }));
+    await flush();
+    expect(shadow.querySelectorAll('svg rect:not(.resize-handle)').length).toBe(0);
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 't', bubbles: true, composed: true }));
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'h', bubbles: true, composed: true }));
+    window.dispatchEvent(new KeyboardEvent('keyup', { key: 'h', bubbles: true, composed: true }));
+    window.dispatchEvent(new KeyboardEvent('keyup', { key: 't', bubbles: true, composed: true }));
     await flush();
 
     expect(shadow.querySelectorAll('svg rect:not(.resize-handle)').length).toBe(2);
@@ -1122,16 +1131,26 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
     expect(Array.from(shadow.querySelectorAll('svg text')).map((el) => el.textContent)).toEqual(['car']);
     expect(shadow.querySelector('.box-unhide-btn')).toBeTruthy();
 
-    // Press Shift+H -> restores all hidden boxes even if another box is hovered
+    // Press T+H twice -> restores all hidden boxes even if another box is hovered
     stage.dispatchEvent(new MouseEvent('mousemove', { clientX: 25, clientY: 25, bubbles: true, composed: true }));
     await flush();
-    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'H', shiftKey: true, bubbles: true, composed: true }));
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 't', bubbles: true, composed: true }));
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'h', bubbles: true, composed: true }));
+    window.dispatchEvent(new KeyboardEvent('keyup', { key: 'h', bubbles: true, composed: true }));
+    window.dispatchEvent(new KeyboardEvent('keyup', { key: 't', bubbles: true, composed: true }));
+    await flush();
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 't', bubbles: true, composed: true }));
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'h', bubbles: true, composed: true }));
+    window.dispatchEvent(new KeyboardEvent('keyup', { key: 'h', bubbles: true, composed: true }));
+    window.dispatchEvent(new KeyboardEvent('keyup', { key: 't', bubbles: true, composed: true }));
     await flush();
 
     expect(shadow.querySelectorAll('svg rect:not(.resize-handle)').length).toBe(2);
     expect(shadow.querySelector('.box-unhide-btn')).toBeNull();
 
     // Hide 'car' again and click .box-unhide-btn -> restores all hidden boxes
+    stage.dispatchEvent(new MouseEvent('mousemove', { clientX: 25, clientY: 25, bubbles: true, composed: true }));
+    await flush();
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'h', bubbles: true, composed: true }));
     await flush();
     expect(shadow.querySelectorAll('svg rect:not(.resize-handle)').length).toBe(1);
@@ -1187,8 +1206,11 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
     expect(shadow.querySelectorAll('svg rect:not(.resize-handle)').length).toBe(0);
     expect(shadow.querySelector('.box-unhide-btn')).toBeTruthy();
 
-    // Pressing Shift+H restores the individual box and still does NOT toggle showBoxes
-    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'H', shiftKey: true, bubbles: true, composed: true }));
+    // Pressing T+H restores the individual box and still does NOT toggle showBoxes
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 't', bubbles: true, composed: true }));
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'h', bubbles: true, composed: true }));
+    window.dispatchEvent(new KeyboardEvent('keyup', { key: 'h', bubbles: true, composed: true }));
+    window.dispatchEvent(new KeyboardEvent('keyup', { key: 't', bubbles: true, composed: true }));
     await flush();
 
     expect(toggleBtn.getAttribute('aria-pressed')).toBe('true');
@@ -1219,7 +1241,7 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
     expect(shadow.querySelectorAll('svg rect:not(.resize-handle)').length).toBe(1);
     const unhideAllBtn = shadow.querySelector('.box-unhide-btn') as HTMLButtonElement;
     expect(unhideAllBtn).toBeTruthy();
-    expect(unhideAllBtn.textContent).toContain('Đang ẩn 1 box (T + H)');
+    expect(unhideAllBtn.textContent).toContain('Hiện 1 box ẩn (T + H)');
 
     // Finish drawing (Escape cancels draft & drawMode for clean state check)
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, composed: true }));
@@ -1266,7 +1288,7 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
     await flush();
 
     expect(shadow.querySelectorAll('svg rect:not(.resize-handle)').length).toBe(0);
-    expect(shadow.querySelector('.box-unhide-btn')?.textContent).toContain('Đang ẩn 1 box (T + H)');
+    expect(shadow.querySelector('.box-unhide-btn')?.textContent).toContain('Hiện 1 box ẩn (T + H)');
 
     // Activate Draw Box mode (N) and draw a new box while T+H hide-all is active
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'n', bubbles: true, composed: true }));
@@ -1282,7 +1304,7 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
     expect(createBox).toHaveBeenCalledTimes(1);
     // Newly drawn box is immediately visible while old box ('car') remains hidden
     expect(shadow.querySelectorAll('svg rect:not(.resize-handle)').length).toBe(1);
-    expect(shadow.querySelector('.box-unhide-btn')?.textContent).toContain('Đang ẩn 1 box (T + H)');
+    expect(shadow.querySelector('.box-unhide-btn')?.textContent).toContain('Hiện 1 box ẩn (T + H)');
 
     // Press T+H again -> reveals all boxes (both old and newly drawn)
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 't', bubbles: true, composed: true }));
@@ -1324,7 +1346,7 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
 
     expect(shadow.querySelectorAll('svg rect:not(.resize-handle)').length).toBe(1);
     expect(Array.from(shadow.querySelectorAll('svg text')).map((el) => el.textContent)).toEqual(['person']);
-    expect(shadow.querySelector('.box-unhide-btn')?.textContent).toContain('Hiện 1 box ẩn (Shift + H)');
+    expect(shadow.querySelector('.box-unhide-btn')?.textContent).toContain('Hiện 1 box ẩn (T + H)');
 
     // Press T+H -> hides remaining box ('person') too
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 't', bubbles: true, composed: true }));
@@ -1333,7 +1355,7 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
     await flush();
 
     expect(shadow.querySelectorAll('svg rect:not(.resize-handle)').length).toBe(0);
-    expect(shadow.querySelector('.box-unhide-btn')?.textContent).toContain('Đang ẩn 2 box (T + H)');
+    expect(shadow.querySelector('.box-unhide-btn')?.textContent).toContain('Hiện 2 box ẩn (T + H)');
 
     // Press T+H again -> reveals ALL boxes including individually H-hidden Box 1 (without Shift+H)
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 't', bubbles: true, composed: true }));
@@ -1754,7 +1776,7 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
       drawBox: 'q',
       spaceToDraw: false,
       hideBox: 'v',
-      unhideBoxes: 'shift+v',
+      toggleAllBoxes: 'shift+v',
       prevImage: 'j',
       nextImage: 'k',
     });
@@ -1808,7 +1830,8 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
     expect(shortcutsBtn.getAttribute('aria-pressed')).toBe('true');
     expect(popover!.textContent).toContain('Ẩn box lẻ');
     expect(popover!.textContent).toContain('Xóa box');
-    expect(popover!.textContent).toContain('Hiện box ẩn');
+    expect(popover!.textContent).not.toContain('Hiện box ẩn');
+    expect(popover!.textContent).toContain('Ẩn/hiện tất cả box');
     expect(popover!.textContent).toContain('Sắp xếp theo Frame');
     expect(popover!.textContent).toContain('Ctrl+Z Hoàn tác · Ctrl+Y Làm lại · Ctrl+V Dán · Ctrl+A Chọn tất cả · Esc Hủy');
 
@@ -1869,7 +1892,8 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
     expect(toggleAllBtn.textContent?.trim()).toBe('X');
     expect(JSON.parse(localStorage.getItem('imageview:shortcuts:v1') || '{}').toggleAllBoxes).toBe('x');
 
-    // Capture Backspace / Delete for deleteBox and Shift+<key> for unhideBoxes
+    // Capture Backspace / Delete for deleteBox and verify unhideBoxes row is removed
+    expect(popover!.querySelector('[data-shortcut-action="unhideBoxes"]')).toBeNull();
     const deleteBoxBtn = popover!.querySelector('[data-shortcut-action="deleteBox"]') as HTMLButtonElement;
     expect(deleteBoxBtn.textContent?.trim()).toBe('Del');
     deleteBoxBtn.click();
@@ -1879,15 +1903,6 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
     expect(deleteBoxBtn.textContent?.trim()).toBe('Backspace');
     expect(JSON.parse(localStorage.getItem('imageview:shortcuts:v1') || '{}').deleteBox).toBe('Backspace');
 
-    const unhideBoxesBtn = popover!.querySelector('[data-shortcut-action="unhideBoxes"]') as HTMLButtonElement;
-    expect(unhideBoxesBtn.textContent?.trim()).toBe('Shift + H');
-    unhideBoxesBtn.click();
-    await flush();
-    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'U', shiftKey: true, bubbles: true, composed: true }));
-    await flush();
-    expect(unhideBoxesBtn.textContent?.trim()).toBe('Shift + U');
-    expect(JSON.parse(localStorage.getItem('imageview:shortcuts:v1') || '{}').unhideBoxes).toBe('shift+u');
-
     // Reset defaults via "Mặc định" button
     const resetBtn = popover!.querySelector('.shortcuts-settings-reset') as HTMLButtonElement;
     resetBtn.click();
@@ -1896,7 +1911,6 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
     expect(drawKeyBtn.textContent?.trim()).toBe('N');
     expect(deleteBoxBtn.textContent?.trim()).toBe('Del');
     expect(hideKeyBtn.textContent?.trim()).toBe('H');
-    expect(unhideBoxesBtn.textContent?.trim()).toBe('Shift + H');
     expect(toggleAllBtn.textContent?.trim()).toBe('T + H');
     expect((popover!.querySelector('[data-shortcut-action="toggleFrameSort"]') as HTMLButtonElement).textContent?.trim()).toBe('S');
     expect(JSON.parse(localStorage.getItem('imageview:shortcuts:v1') || '{}')).toMatchObject({
@@ -1904,7 +1918,6 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
       spaceToDraw: false,
       deleteBox: 'Delete',
       hideBox: 'h',
-      unhideBoxes: 'shift+h',
       toggleAllBoxes: 't+h',
       prevImage: 'd',
       nextImage: 'f',
@@ -1963,7 +1976,7 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
     resetImageViewShortcuts();
   });
 
-  it('supports custom deleteBox and unhideBoxes shortcuts in ViewerPage', async () => {
+  it('supports custom deleteBox and toggleAllBoxes shortcuts in ViewerPage', async () => {
     const { source, deleteBoxes } = createMockSource();
     handle = mountViewer(host, source);
     await flush();
@@ -1973,7 +1986,7 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
     (shadow.querySelector('.box-toggle-btn') as HTMLButtonElement).click();
     await flush();
 
-    // Rebind deleteBox to 'x' and unhideBoxes to 'shift+u' via popover
+    // Rebind deleteBox to 'x' and toggleAllBoxes to 'shift+u' via popover
     (shadow.querySelector('.viewer-shortcuts-btn') as HTMLButtonElement).click();
     await flush();
     const popover = shadow.querySelector('.shortcuts-settings-popover')!;
@@ -1981,14 +1994,14 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
     await flush();
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'x', bubbles: true, composed: true }));
     await flush();
-    (popover.querySelector('[data-shortcut-action="unhideBoxes"]') as HTMLButtonElement).click();
+    (popover.querySelector('[data-shortcut-action="toggleAllBoxes"]') as HTMLButtonElement).click();
     await flush();
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'U', shiftKey: true, bubbles: true, composed: true }));
     await flush();
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, composed: true }));
     await flush();
 
-    // Hide hovered box with 'h', verify Shift+H does not unhide, Shift+U does unhide
+    // Hide hovered box with 'h', verify T+H does not unhide, Shift+U does unhide
     stage.dispatchEvent(new MouseEvent('mousemove', { clientX: 25, clientY: 25, bubbles: true, composed: true }));
     await flush();
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'h', bubbles: true, composed: true }));
@@ -1996,7 +2009,10 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
     expect(shadow.querySelectorAll('svg rect:not(.resize-handle)').length).toBe(0);
     expect(shadow.querySelector('.box-unhide-btn')?.textContent).toContain('(Shift + U)');
 
-    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'H', shiftKey: true, bubbles: true, composed: true }));
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 't', bubbles: true, composed: true }));
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'h', bubbles: true, composed: true }));
+    window.dispatchEvent(new KeyboardEvent('keyup', { key: 'h', bubbles: true, composed: true }));
+    window.dispatchEvent(new KeyboardEvent('keyup', { key: 't', bubbles: true, composed: true }));
     await flush();
     expect(shadow.querySelectorAll('svg rect:not(.resize-handle)').length).toBe(0);
 
@@ -2237,5 +2253,79 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
 
     expect(shadow.querySelectorAll('svg rect').length).toBe(1);
     expect(shadow.textContent).toContain('Network timeout');
+  });
+
+  it('commits resized box optimistically in UI and rolls back if source.updateBox rejects', async () => {
+    let resolveUpdate!: (val: { box: unknown }) => void;
+    let rejectUpdate!: (err: Error) => void;
+    const { source, updateBox } = createMockSource();
+    updateBox
+      .mockImplementationOnce(
+        () => new Promise((resolve) => { resolveUpdate = resolve; }),
+      )
+      .mockImplementationOnce(
+        () => new Promise((_, reject) => { rejectUpdate = reject; }),
+      );
+
+    handle = mountViewer(host, source);
+    await flush();
+
+    const shadow = host.shadowRoot!;
+    mockStageBounds(shadow);
+    (shadow.querySelector('.box-toggle-btn') as HTMLButtonElement).click();
+    await flush();
+
+    const boxRect = shadow.querySelector('svg rect:not(.resize-handle)') as SVGRectElement;
+    boxRect.dispatchEvent(new MouseEvent('click', { bubbles: true, composed: true }));
+    await flush();
+
+    // 1. Resize SE handle from (50, 50) to (80, 90)
+    const seHandle = shadow.querySelector('.resize-handle[data-handle="se"]') as SVGRectElement;
+    seHandle.dispatchEvent(new MouseEvent('mousedown', { button: 0, clientX: 50, clientY: 50, bubbles: true, composed: true }));
+    window.dispatchEvent(new MouseEvent('mousemove', { clientX: 80, clientY: 90, bubbles: true, composed: true }));
+    window.dispatchEvent(new MouseEvent('mouseup', { button: 0, clientX: 80, clientY: 90, bubbles: true, composed: true }));
+    await flush();
+
+    // UI updates immediately BEFORE source.updateBox settles
+    expect(updateBox).toHaveBeenCalledTimes(1);
+    const updatedRect = shadow.querySelector('svg rect:not(.resize-handle)') as SVGRectElement;
+    expect(Number(updatedRect.getAttribute('width'))).toBeCloseTo(70, 1);
+    expect(Number(updatedRect.getAttribute('height'))).toBeCloseTo(80, 1);
+
+    // Resolve first updateBox with canonical server box
+    resolveUpdate({
+      box: {
+        serverShapeId: 50,
+        label: 'car',
+        labelId: 1,
+        xtl: 10,
+        ytl: 10,
+        xbr: 80,
+        ybr: 90,
+        serverPayload: { id: 50, label_id: 1, frame: 0, type: 'rectangle', points: [10, 10, 80, 90] },
+      },
+    });
+    await flush();
+
+    // 2. Resize SE handle again from (80, 90) to (110, 120), then reject
+    const seHandle2 = shadow.querySelector('.resize-handle[data-handle="se"]') as SVGRectElement;
+    seHandle2.dispatchEvent(new MouseEvent('mousedown', { button: 0, clientX: 80, clientY: 90, bubbles: true, composed: true }));
+    window.dispatchEvent(new MouseEvent('mousemove', { clientX: 110, clientY: 120, bubbles: true, composed: true }));
+    window.dispatchEvent(new MouseEvent('mouseup', { button: 0, clientX: 110, clientY: 120, bubbles: true, composed: true }));
+    await flush();
+
+    expect(updateBox).toHaveBeenCalledTimes(2);
+    const optimisticRect2 = shadow.querySelector('svg rect:not(.resize-handle)') as SVGRectElement;
+    expect(Number(optimisticRect2.getAttribute('width'))).toBeCloseTo(100, 1);
+    expect(Number(optimisticRect2.getAttribute('height'))).toBeCloseTo(110, 1);
+
+    // Reject second updateBox -> rolls back to (80, 90) and shows error notice
+    rejectUpdate(new Error('Patch failed'));
+    await flush();
+
+    const rolledBackRect = shadow.querySelector('svg rect:not(.resize-handle)') as SVGRectElement;
+    expect(Number(rolledBackRect.getAttribute('width'))).toBeCloseTo(70, 1);
+    expect(Number(rolledBackRect.getAttribute('height'))).toBeCloseTo(80, 1);
+    expect(shadow.textContent).toContain('Patch failed');
   });
 });

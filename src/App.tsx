@@ -119,6 +119,21 @@ export default function App() {
   fileRef.current = fp.file;
   const syncDatasetRef = useRef(fp.syncDataset);
   syncDatasetRef.current = fp.syncDataset;
+  const pendingDatasetPayloadRef = useRef<Parameters<typeof rebuildCvatDatasetFromPayload>[1] | null>(null);
+  const datasetSyncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const flushPendingDatasetSync = useCallback(() => {
+    if (datasetSyncTimerRef.current !== null) {
+      clearTimeout(datasetSyncTimerRef.current);
+      datasetSyncTimerRef.current = null;
+    }
+    const pendingPayload = pendingDatasetPayloadRef.current;
+    if (!pendingPayload) return;
+    pendingDatasetPayloadRef.current = null;
+    syncDatasetRef.current((prev) => (prev ? rebuildCvatDatasetFromPayload(prev, pendingPayload) : prev));
+  }, []);
+
+  useEffect(() => () => flushPendingDatasetSync(), [flushPendingDatasetSync]);
 
   // ── Duplicate detection hook ──
   const jobImageCache = useJobImageCache(fp.dataset, cvatFrameSource);
@@ -364,19 +379,33 @@ export default function App() {
     const activeDataset = datasetRef.current;
     const activeFile = fileRef.current;
     if (cvatFrameSource && activeDataset?.source === 'cvat') {
-      return createCvatSource(
+      const source = await createCvatSource(
         cvatFrameSource.connection,
         cvatFrameSource.taskId,
         cvatFrameSource.jobId,
         activeDataset.viewerPayload,
         (updatedPayload) => {
-          syncDatasetRef.current((prev) => (prev ? rebuildCvatDatasetFromPayload(prev, updatedPayload) : prev));
+          pendingDatasetPayloadRef.current = updatedPayload;
+          if (datasetSyncTimerRef.current !== null) {
+            clearTimeout(datasetSyncTimerRef.current);
+          }
+          datasetSyncTimerRef.current = setTimeout(() => {
+            flushPendingDatasetSync();
+          }, 250);
         },
       );
+      const originalDispose = source.dispose;
+      return {
+        ...source,
+        dispose: () => {
+          flushPendingDatasetSync();
+          originalDispose();
+        },
+      };
     }
     if (activeFile?.name.toLowerCase().endsWith('.zip')) return createZipSource(activeFile, activeDataset || undefined);
     throw new Error(locale === 'vi' ? 'File XML chỉ có annotation, không chứa ảnh. Hãy chọn nguồn CVAT hoặc ZIP có ảnh tại Trang chính.' : 'XML contains annotations only. Choose CVAT or a ZIP with images on Home.');
-  }, [cvatFrameSource, sourceRevision, locale]);
+  }, [cvatFrameSource, sourceRevision, locale, flushPendingDatasetSync]);
 
   // Preview modal prev/next navigation across filtered duplicate groups
   const selectedGroupIndex = detection.selectedGroup

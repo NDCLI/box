@@ -6,7 +6,6 @@ export interface ImageViewShortcuts {
   spaceToDraw: boolean;
   deleteBox: string;
   hideBox: string;
-  unhideBoxes: string;
   toggleAllBoxes: string;
   prevImage: string;
   nextImage: string;
@@ -17,7 +16,6 @@ export type ImageViewShortcutAction =
   | 'drawBox'
   | 'deleteBox'
   | 'hideBox'
-  | 'unhideBoxes'
   | 'toggleAllBoxes'
   | 'prevImage'
   | 'nextImage'
@@ -28,7 +26,6 @@ export const DEFAULT_IMAGEVIEW_SHORTCUTS: ImageViewShortcuts = {
   spaceToDraw: false,
   deleteBox: 'Delete',
   hideBox: 'h',
-  unhideBoxes: 'shift+h',
   toggleAllBoxes: 't+h',
   prevImage: 'd',
   nextImage: 'f',
@@ -111,7 +108,6 @@ export function normalizeImageViewShortcuts(
         : DEFAULT_IMAGEVIEW_SHORTCUTS.spaceToDraw,
     deleteBox: normalizeShortcutKey(candidate?.deleteBox, DEFAULT_IMAGEVIEW_SHORTCUTS.deleteBox),
     hideBox: normalizeShortcutKey(candidate?.hideBox, DEFAULT_IMAGEVIEW_SHORTCUTS.hideBox),
-    unhideBoxes: normalizeShortcutKey(candidate?.unhideBoxes, DEFAULT_IMAGEVIEW_SHORTCUTS.unhideBoxes),
     toggleAllBoxes: normalizeShortcutKey(
       candidate?.toggleAllBoxes,
       DEFAULT_IMAGEVIEW_SHORTCUTS.toggleAllBoxes,
