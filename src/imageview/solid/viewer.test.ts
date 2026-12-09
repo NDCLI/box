@@ -672,19 +672,13 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
     await flush();
 
     const crosshairs = geomGroup.querySelectorAll('line');
-    expect(crosshairs.length).toBe(4);
+    expect(crosshairs.length).toBe(2);
     expect(crosshairs[0].getAttribute('vector-effect')).toBe('non-scaling-stroke');
-    expect(crosshairs[0].getAttribute('stroke-width')).toBe('2.5');
-    expect(crosshairs[0].getAttribute('stroke')).toBe('rgba(0, 0, 0, 0.72)');
+    expect(crosshairs[0].getAttribute('stroke-width')).toBe('0.75');
+    expect(crosshairs[0].getAttribute('stroke')).toBe('#ef4444');
     expect(crosshairs[1].getAttribute('vector-effect')).toBe('non-scaling-stroke');
-    expect(crosshairs[1].getAttribute('stroke-width')).toBe('2.5');
-    expect(crosshairs[1].getAttribute('stroke')).toBe('rgba(0, 0, 0, 0.72)');
-    expect(crosshairs[2].getAttribute('vector-effect')).toBe('non-scaling-stroke');
-    expect(crosshairs[2].getAttribute('stroke-width')).toBe('1.25');
-    expect(crosshairs[2].getAttribute('stroke')).toBe('rgba(255, 255, 255, 0.95)');
-    expect(crosshairs[3].getAttribute('vector-effect')).toBe('non-scaling-stroke');
-    expect(crosshairs[3].getAttribute('stroke-width')).toBe('1.25');
-    expect(crosshairs[3].getAttribute('stroke')).toBe('rgba(255, 255, 255, 0.95)');
+    expect(crosshairs[1].getAttribute('stroke-width')).toBe('0.75');
+    expect(crosshairs[1].getAttribute('stroke')).toBe('#ef4444');
 
     stage.dispatchEvent(new MouseEvent('mousedown', { button: 0, clientX: 110, clientY: 120, bubbles: true, composed: true }));
     stage.dispatchEvent(new MouseEvent('mouseup', { button: 0, clientX: 110, clientY: 120, bubbles: true, composed: true }));
