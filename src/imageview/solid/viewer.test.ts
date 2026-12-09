@@ -1049,7 +1049,7 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
     }
   });
 
-  it('hides only hovered or selected box with H key and restores with H, Shift+H, or .box-unhide-btn', async () => {
+  it('hides only hovered or selected box with H key and restores with Shift+H or .box-unhide-btn', async () => {
     const { source, deleteBoxes } = createMockSource();
     source.annotations.images['0'].boxes.push({
       serverShapeId: 51,
@@ -1084,7 +1084,7 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
     expect(Array.from(shadow.querySelectorAll('svg text')).map((el) => el.textContent)).toEqual(['person']);
     const unhideBtn = shadow.querySelector('.box-unhide-btn') as HTMLButtonElement;
     expect(unhideBtn).toBeTruthy();
-    expect(unhideBtn.textContent).toContain('Hiện 1 box ẩn (H)');
+    expect(unhideBtn.textContent).toContain('Hiện 1 box ẩn (Shift+H)');
 
     // Hidden box must not be hovered or deleted at (25, 25)
     stage.dispatchEvent(new MouseEvent('mousemove', { clientX: 25, clientY: 25, bubbles: true, composed: true }));
@@ -1093,10 +1093,18 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
     await flush();
     expect(deleteBoxes).not.toHaveBeenCalled();
 
-    // Move cursor to empty area and press 'h' -> restores all hidden boxes on frame
+    // Move cursor to empty area and press plain 'h' -> must NOT unhide hidden boxes
     stage.dispatchEvent(new MouseEvent('mousemove', { clientX: 180, clientY: 180, bubbles: true, composed: true }));
     await flush();
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'h', bubbles: true, composed: true }));
+    await flush();
+
+    expect(shadow.querySelectorAll('svg rect:not(.resize-handle)').length).toBe(1);
+    expect(Array.from(shadow.querySelectorAll('svg text')).map((el) => el.textContent)).toEqual(['person']);
+    expect(shadow.querySelector('.box-unhide-btn')).toBeTruthy();
+
+    // Press Shift+H with no box hovered -> restores all hidden boxes on frame
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'H', shiftKey: true, bubbles: true, composed: true }));
     await flush();
 
     expect(shadow.querySelectorAll('svg rect:not(.resize-handle)').length).toBe(2);
@@ -1135,7 +1143,7 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
     expect(shadow.querySelector('.box-unhide-btn')).toBeNull();
   });
 
-  it('toggles Hide/Show All Boxes with T+H (held or sequential) while keeping H strictly for individual boxes', async () => {
+  it('toggles Hide/Show All Boxes with T+H (held or sequential) while keeping H strictly for individual boxes and preserving draw mode/draft', async () => {
     const { source } = createMockSource();
     handle = mountViewer(host, source);
     await flush();
@@ -1146,9 +1154,9 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
 
     expect(toggleBtn.getAttribute('aria-pressed')).toBe('false');
     expect(toggleBtn.textContent?.trim()).toBe('Show Boxes');
-    expect(toggleBtn.title).toContain('(T+H)');
+    expect(toggleBtn.title).toBe('Hiện các box annotation');
 
-    // Sequential T then H (keydown t -> keyup t -> keydown h) turns Show Boxes ON
+    // Sequential T then H (keydown t -> keyup t -> keydown h) turns Show Boxes ON when it was OFF
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 't', bubbles: true, composed: true }));
     window.dispatchEvent(new KeyboardEvent('keyup', { key: 't', bubbles: true, composed: true }));
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'h', bubbles: true, composed: true }));
@@ -1156,7 +1164,7 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
 
     expect(toggleBtn.getAttribute('aria-pressed')).toBe('true');
     expect(toggleBtn.textContent?.trim()).toBe('Hide Boxes');
-    expect(toggleBtn.title).toContain('(T+H)');
+    expect(toggleBtn.title).toBe('Ẩn các box annotation');
     expect(shadow.querySelectorAll('svg rect:not(.resize-handle)').length).toBe(1);
 
     // Pressing H alone while hovering a box hides ONLY that individual box and does NOT toggle showBoxes
@@ -1169,25 +1177,75 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
     expect(shadow.querySelectorAll('svg rect:not(.resize-handle)').length).toBe(0);
     expect(shadow.querySelector('.box-unhide-btn')).toBeTruthy();
 
-    // Pressing H alone again restores the individual box and still does NOT toggle showBoxes
+    // Pressing H alone on empty area does NOT restore the individual box and does NOT toggle showBoxes
     stage.dispatchEvent(new MouseEvent('mousemove', { clientX: 180, clientY: 180, bubbles: true, composed: true }));
     await flush();
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'h', bubbles: true, composed: true }));
     await flush();
 
     expect(toggleBtn.getAttribute('aria-pressed')).toBe('true');
+    expect(shadow.querySelectorAll('svg rect:not(.resize-handle)').length).toBe(0);
+    expect(shadow.querySelector('.box-unhide-btn')).toBeTruthy();
+
+    // Pressing Shift+H restores the individual box and still does NOT toggle showBoxes
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'H', shiftKey: true, bubbles: true, composed: true }));
+    await flush();
+
+    expect(toggleBtn.getAttribute('aria-pressed')).toBe('true');
     expect(shadow.querySelectorAll('svg rect:not(.resize-handle)').length).toBe(1);
     expect(shadow.querySelector('.box-unhide-btn')).toBeNull();
 
-    // Holding T + pressing H (keydown t -> keydown h -> keyup t) turns Hide Boxes OFF
+    // Activate drawMode (N) and start a drawDraft before pressing T+H
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'n', bubbles: true, composed: true }));
+    await flush();
+    const drawBtn = shadow.querySelector('.box-draw-btn') as HTMLButtonElement;
+    expect(drawBtn.classList.contains('active')).toBe(true);
+    stage.dispatchEvent(new MouseEvent('mousedown', { button: 0, clientX: 80, clientY: 80, bubbles: true, composed: true }));
+    stage.dispatchEvent(new MouseEvent('mousemove', { clientX: 130, clientY: 130, bubbles: true, composed: true }));
+    await flush();
+    // 1 existing box + 1 drawDraft preview rect
+    expect(shadow.querySelectorAll('svg rect:not(.resize-handle)').length).toBe(2);
+
+    // Holding T + pressing H hides all existing boxes while keeping Show Boxes, drawMode, and drawDraft active
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 't', bubbles: true, composed: true }));
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'h', bubbles: true, composed: true }));
     window.dispatchEvent(new KeyboardEvent('keyup', { key: 't', bubbles: true, composed: true }));
     await flush();
 
-    expect(toggleBtn.getAttribute('aria-pressed')).toBe('false');
-    expect(toggleBtn.textContent?.trim()).toBe('Show Boxes');
+    expect(toggleBtn.getAttribute('aria-pressed')).toBe('true');
+    expect(toggleBtn.textContent?.trim()).toBe('Hide Boxes');
+    expect(drawBtn.classList.contains('active')).toBe(true);
+    // Existing box is hidden, drawDraft preview rect remains rendered
+    expect(shadow.querySelectorAll('svg rect:not(.resize-handle)').length).toBe(1);
+    const unhideAllBtn = shadow.querySelector('.box-unhide-btn') as HTMLButtonElement;
+    expect(unhideAllBtn).toBeTruthy();
+    expect(unhideAllBtn.textContent).toContain('Đang ẩn tất cả box (T + H)');
+
+    // Finish drawing (Escape cancels draft & drawMode for clean state check)
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, composed: true }));
+    await flush();
     expect(shadow.querySelectorAll('svg rect:not(.resize-handle)').length).toBe(0);
+
+    // Pressing T+H again restores all existing boxes
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 't', bubbles: true, composed: true }));
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'h', bubbles: true, composed: true }));
+    window.dispatchEvent(new KeyboardEvent('keyup', { key: 't', bubbles: true, composed: true }));
+    await flush();
+
+    expect(toggleBtn.getAttribute('aria-pressed')).toBe('true');
+    expect(shadow.querySelectorAll('svg rect:not(.resize-handle)').length).toBe(1);
+    expect(shadow.querySelector('.box-unhide-btn')).toBeNull();
+
+    // Pressing T+H to hide again, then clicking .box-unhide-btn restores all boxes
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 't', bubbles: true, composed: true }));
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'h', bubbles: true, composed: true }));
+    window.dispatchEvent(new KeyboardEvent('keyup', { key: 't', bubbles: true, composed: true }));
+    await flush();
+    expect(shadow.querySelectorAll('svg rect:not(.resize-handle)').length).toBe(0);
+    (shadow.querySelector('.box-unhide-btn') as HTMLButtonElement).click();
+    await flush();
+    expect(shadow.querySelectorAll('svg rect:not(.resize-handle)').length).toBe(1);
+    expect(shadow.querySelector('.box-unhide-btn')).toBeNull();
   });
 
   it('toggles server sort order, keeps active image selected, and restores source order', async () => {
@@ -1517,13 +1575,13 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
     await flush();
     expect(drawBtn.getAttribute('aria-pressed')).toBe('false');
 
-    // Custom hideBox 'v' hides hovered box and restores it
+    // Custom hideBox 'v' hides hovered box and Shift+V restores it
     stage.dispatchEvent(new MouseEvent('mousemove', { clientX: 30, clientY: 30, bubbles: true, composed: true }));
     await flush();
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'v', bubbles: true, composed: true }));
     await flush();
     expect(shadow.querySelectorAll('svg rect').length).toBe(0);
-    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'v', bubbles: true, composed: true }));
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'V', shiftKey: true, bubbles: true, composed: true }));
     await flush();
     expect(shadow.querySelectorAll('svg rect').length).toBe(1);
 
@@ -1663,12 +1721,21 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
     await flush();
     expect(boxToggleBtn.getAttribute('aria-pressed')).toBe('true');
 
-    // Custom single key 'v'
+    // Custom single key 'v' hides all existing boxes while keeping Show Boxes active
     saveImageViewShortcuts({ toggleAllBoxes: 'v' });
     await flush();
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'v', bubbles: true, composed: true }));
     await flush();
-    expect(boxToggleBtn.getAttribute('aria-pressed')).toBe('false');
+    expect(boxToggleBtn.getAttribute('aria-pressed')).toBe('true');
+    expect(shadow.querySelectorAll('svg rect:not(.resize-handle)').length).toBe(0);
+    expect(shadow.querySelector('.box-unhide-btn')?.textContent).toContain('(V)');
+
+    // Pressing 'v' again restores all boxes
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'v', bubbles: true, composed: true }));
+    await flush();
+    expect(boxToggleBtn.getAttribute('aria-pressed')).toBe('true');
+    expect(shadow.querySelectorAll('svg rect:not(.resize-handle)').length).toBe(1);
+    expect(shadow.querySelector('.box-unhide-btn')).toBeNull();
 
     resetImageViewShortcuts();
   });

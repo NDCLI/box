@@ -91,6 +91,7 @@ export default function ViewerPage(props) {
   const [viewerTx, setViewerTx] = createSignal({ scale: 1, panX: 0, panY: 0 })
   const [viewerAnnotations, setViewerAnnotations] = createSignal(props.source.annotations)
   const [showBoxes, setShowBoxes] = createSignal(false)
+  const [hideAllBoxes, setHideAllBoxes] = createSignal(false)
   const [hiddenBoxKeys, setHiddenBoxKeys] = createSignal(new Set())
   const [selectedBoxIndices, setSelectedBoxIndices] = createSignal([])
   const [hoveredBoxIndex, setHoveredBoxIndex] = createSignal(null)
@@ -677,12 +678,18 @@ export default function ViewerPage(props) {
     }
 
     function toggleAllBoxesVisibility() {
-      const nextShowBoxes = !showBoxes()
-      setShowBoxes(nextShowBoxes)
-      if (!nextShowBoxes) {
+      if (!showBoxes()) {
+        setShowBoxes(true)
+        setHideAllBoxes(false)
+        return
+      }
+      const nextHideAll = !hideAllBoxes()
+      setHideAllBoxes(nextHideAll)
+      if (nextHideAll) {
+        setSelectedBoxIndices([])
+        setHoveredBoxIndex(null)
         cancelActiveResize()
         cancelActiveMarquee()
-        setHoveredBoxIndex(null)
       }
     }
 
@@ -872,11 +879,6 @@ export default function ViewerPage(props) {
           if (hovBox) {
             event.preventDefault()
             hideBox(hovBox, hoveredBoxIndex())
-            return
-          }
-          if (hiddenBoxesCount() > 0) {
-            event.preventDefault()
-            unhideCurrentFrameBoxes()
             return
           }
         }
@@ -1476,17 +1478,23 @@ export default function ViewerPage(props) {
     return `${prefix}:box:${box.label}:${box.xtl}:${box.ytl}:${box.xbr}:${box.ybr}`
   }
 
-  function isBoxHidden(box, imageKey = currentImageKey()) {
+  function isBoxIndividuallyHidden(box, imageKey = currentImageKey()) {
     const key = getBoxVisibilityKey(imageKey, box)
     return Boolean(key && hiddenBoxKeys().has(key))
   }
 
+  function isBoxHidden(box, imageKey = currentImageKey()) {
+    if (hideAllBoxes()) return true
+    return isBoxIndividuallyHidden(box, imageKey)
+  }
+
   const hiddenBoxesCount = createMemo(() => {
+    if (hideAllBoxes()) return 0
     const imageKey = currentImageKey()
     const boxes = currentBoxes()
     let count = 0
     for (const box of boxes) {
-      if (isBoxHidden(box, imageKey)) count += 1
+      if (isBoxIndividuallyHidden(box, imageKey)) count += 1
     }
     return count
   })
@@ -1515,8 +1523,8 @@ export default function ViewerPage(props) {
     setCopyNotice({
       type: 'info',
       text: list.length === 1
-        ? `Đã ẩn box "${list[0].label}" (nhấn ${hideKeyLabel} hoặc Shift+${hideKeyLabel} khi không chọn box để hiện lại).`
-        : `Đã ẩn ${list.length} box (nhấn ${hideKeyLabel} hoặc Shift+${hideKeyLabel} khi không chọn box để hiện lại).`,
+        ? `Đã ẩn box "${list[0].label}" (nhấn Shift+${hideKeyLabel} để hiện lại).`
+        : `Đã ẩn ${list.length} box (nhấn Shift+${hideKeyLabel} để hiện lại).`,
     })
   }
 
@@ -1680,6 +1688,7 @@ export default function ViewerPage(props) {
 
   createEffect(() => {
     if (!showBoxes()) {
+      setHideAllBoxes(false)
       setSelectedBoxIndices([])
       setHoveredBoxIndex(null)
       setCopyDialogOpen(false)
@@ -2861,7 +2870,7 @@ export default function ViewerPage(props) {
                     type="button"
                     class={`box-toggle-btn ${showBoxes() ? 'active' : ''}`}
                     onClick={() => setShowBoxes(!showBoxes())}
-                    title={showBoxes() ? 'Ẩn tất cả box (T+H)' : 'Hiện tất cả box (T+H)'}
+                    title={showBoxes() ? 'Ẩn các box annotation' : 'Hiện các box annotation'}
                     aria-pressed={showBoxes()}
                   >
                     {showBoxes() ? 'Hide Boxes' : 'Show Boxes'}
@@ -3082,14 +3091,24 @@ export default function ViewerPage(props) {
                         </For>
                       </select>
                     </Show>
+                    <Show when={showBoxes() && hideAllBoxes()}>
+                      <button
+                        type="button"
+                        class="box-unhide-btn"
+                        onClick={() => setHideAllBoxes(false)}
+                        title={`Hiện lại tất cả box đang ẩn (${formatShortcutKey(shortcuts().toggleAllBoxes)})`}
+                      >
+                        {`Đang ẩn tất cả box (${formatShortcutKey(shortcuts().toggleAllBoxes)})`}
+                      </button>
+                    </Show>
                     <Show when={hiddenBoxesCount() > 0}>
                       <button
                         type="button"
                         class="box-unhide-btn"
                         onClick={() => unhideCurrentFrameBoxes()}
-                        title={`Hiện lại tất cả box đang ẩn trên frame này (${formatShortcutKey(shortcuts().hideBox)} hoặc Shift+${formatShortcutKey(shortcuts().hideBox)})`}
+                        title={`Hiện lại tất cả box đang ẩn trên frame này (Shift+${formatShortcutKey(shortcuts().hideBox)})`}
                       >
-                        {`Hiện ${hiddenBoxesCount()} box ẩn (${formatShortcutKey(shortcuts().hideBox)})`}
+                        {`Hiện ${hiddenBoxesCount()} box ẩn (Shift+${formatShortcutKey(shortcuts().hideBox)})`}
                       </button>
                     </Show>
                     <Show when={canCopyBox() && copiedBoxes().length > 0}>
