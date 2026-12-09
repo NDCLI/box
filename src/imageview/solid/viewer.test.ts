@@ -1135,6 +1135,61 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
     expect(shadow.querySelector('.box-unhide-btn')).toBeNull();
   });
 
+  it('toggles Hide/Show All Boxes with T+H (held or sequential) while keeping H strictly for individual boxes', async () => {
+    const { source } = createMockSource();
+    handle = mountViewer(host, source);
+    await flush();
+
+    const shadow = host.shadowRoot!;
+    const stage = mockStageBounds(shadow);
+    const toggleBtn = shadow.querySelector('.box-toggle-btn') as HTMLButtonElement;
+
+    expect(toggleBtn.getAttribute('aria-pressed')).toBe('false');
+    expect(toggleBtn.textContent?.trim()).toBe('Show Boxes');
+    expect(toggleBtn.title).toContain('(T+H)');
+
+    // Sequential T then H (keydown t -> keyup t -> keydown h) turns Show Boxes ON
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 't', bubbles: true, composed: true }));
+    window.dispatchEvent(new KeyboardEvent('keyup', { key: 't', bubbles: true, composed: true }));
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'h', bubbles: true, composed: true }));
+    await flush();
+
+    expect(toggleBtn.getAttribute('aria-pressed')).toBe('true');
+    expect(toggleBtn.textContent?.trim()).toBe('Hide Boxes');
+    expect(toggleBtn.title).toContain('(T+H)');
+    expect(shadow.querySelectorAll('svg rect:not(.resize-handle)').length).toBe(1);
+
+    // Pressing H alone while hovering a box hides ONLY that individual box and does NOT toggle showBoxes
+    stage.dispatchEvent(new MouseEvent('mousemove', { clientX: 25, clientY: 25, bubbles: true, composed: true }));
+    await flush();
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'h', bubbles: true, composed: true }));
+    await flush();
+
+    expect(toggleBtn.getAttribute('aria-pressed')).toBe('true');
+    expect(shadow.querySelectorAll('svg rect:not(.resize-handle)').length).toBe(0);
+    expect(shadow.querySelector('.box-unhide-btn')).toBeTruthy();
+
+    // Pressing H alone again restores the individual box and still does NOT toggle showBoxes
+    stage.dispatchEvent(new MouseEvent('mousemove', { clientX: 180, clientY: 180, bubbles: true, composed: true }));
+    await flush();
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'h', bubbles: true, composed: true }));
+    await flush();
+
+    expect(toggleBtn.getAttribute('aria-pressed')).toBe('true');
+    expect(shadow.querySelectorAll('svg rect:not(.resize-handle)').length).toBe(1);
+    expect(shadow.querySelector('.box-unhide-btn')).toBeNull();
+
+    // Holding T + pressing H (keydown t -> keydown h -> keyup t) turns Hide Boxes OFF
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 't', bubbles: true, composed: true }));
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'h', bubbles: true, composed: true }));
+    window.dispatchEvent(new KeyboardEvent('keyup', { key: 't', bubbles: true, composed: true }));
+    await flush();
+
+    expect(toggleBtn.getAttribute('aria-pressed')).toBe('false');
+    expect(toggleBtn.textContent?.trim()).toBe('Show Boxes');
+    expect(shadow.querySelectorAll('svg rect:not(.resize-handle)').length).toBe(0);
+  });
+
   it('toggles server sort order, keeps active image selected, and restores source order', async () => {
     const { source } = createMockSource(3);
     const onIndexChange = vi.fn();

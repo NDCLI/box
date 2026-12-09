@@ -644,6 +644,9 @@ export default function ViewerPage(props) {
 
   // Keyboard navigation
   onMount(() => {
+    let tKeyHeld = false
+    let lastTPressedAt = 0
+
     function onKeyDown(event) {
       const host = viewerStage?.getRootNode()?.host
       const imageViewPane = host?.closest('.imageview-pane')
@@ -697,6 +700,29 @@ export default function ViewerPage(props) {
       }
 
       if (isInputTarget) return
+
+      if (!event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 't') {
+        tKeyHeld = true
+        if (!event.repeat) lastTPressedAt = Date.now()
+      }
+
+      const isTHCombo =
+        !event.ctrlKey &&
+        !event.metaKey &&
+        !event.altKey &&
+        event.key.toLowerCase() === 'h' &&
+        (tKeyHeld || (lastTPressedAt > 0 && Date.now() - lastTPressedAt <= 600))
+      if (isTHCombo) {
+        event.preventDefault()
+        lastTPressedAt = 0
+        const nextShowBoxes = !showBoxes()
+        setShowBoxes(nextShowBoxes)
+        if (!nextShowBoxes) {
+          cancelActiveResize()
+          setHoveredBoxIndex(null)
+        }
+        return
+      }
 
       const currentShortcuts = shortcuts()
       const isSpaceKey = event.code === 'Space' || event.key === ' ' || event.key === 'Spacebar'
@@ -871,10 +897,13 @@ export default function ViewerPage(props) {
 
     function onKeyUp(event) {
       if (event.code === 'Space') setSpacePanning(false)
+      if (event.key?.toLowerCase() === 't') tKeyHeld = false
     }
 
     function onWindowBlur() {
       setSpacePanning(false)
+      tKeyHeld = false
+      lastTPressedAt = 0
     }
 
     function onShortcutsChanged(event) {
@@ -2495,7 +2524,7 @@ export default function ViewerPage(props) {
                     type="button"
                     class={`box-toggle-btn ${showBoxes() ? 'active' : ''}`}
                     onClick={() => setShowBoxes(!showBoxes())}
-                    title={showBoxes() ? 'Ẩn các box annotation' : 'Hiện các box annotation'}
+                    title={showBoxes() ? 'Ẩn tất cả box (T+H)' : 'Hiện tất cả box (T+H)'}
                     aria-pressed={showBoxes()}
                   >
                     {showBoxes() ? 'Hide Boxes' : 'Show Boxes'}
@@ -2757,7 +2786,7 @@ export default function ViewerPage(props) {
                                 {shortcuts().spaceToDraw && shortcuts().drawBox !== ' '
                                   ? `Space / ${formatShortcutKey(shortcuts().drawBox)}`
                                   : formatShortcutKey(shortcuts().drawBox)}{' '}
-                                vẽ · {formatShortcutKey(shortcuts().hideBox)} ẩn box · Del xóa · Ctrl+Z hoàn tác
+                                vẽ · {formatShortcutKey(shortcuts().hideBox)} ẩn box · T+H ẩn tất cả · Del xóa · Ctrl+Z hoàn tác
                               </span>
                             }
                           >
