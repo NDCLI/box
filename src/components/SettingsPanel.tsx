@@ -50,6 +50,11 @@ export default function SettingsPanel() {
       const rawKey = event.code === 'Space' || event.key === ' ' ? ' ' : event.key;
       const baseKey = normalizeShortcutKey(rawKey, '');
       if (!baseKey) return '';
+      if (event.ctrlKey || event.metaKey) {
+        if (event.altKey || event.shiftKey) return '';
+        return normalizeShortcutKey(`ctrl+${baseKey}`, '');
+      }
+      if (event.altKey) return '';
       return event.shiftKey ? normalizeShortcutKey(`shift+${baseKey}`, '') : baseKey;
     };
     const onKeyDown = (event: KeyboardEvent) => {
@@ -63,7 +68,7 @@ export default function SettingsPanel() {
       }
       const key = readNormalizedEventKey(event);
       if (!key) return;
-      if (listeningAction === 'toggleAllBoxes' && !key.startsWith('shift+')) {
+      if (listeningAction === 'toggleAllBoxes' && !key.startsWith('shift+') && !key.startsWith('ctrl+')) {
         if (!pendingChordFirstKey) {
           pendingChordFirstKey = key;
           return;
@@ -312,6 +317,8 @@ export default function SettingsPanel() {
                   { action: 'prevImage', label: vi ? 'Ảnh trước' : 'Previous image' },
                   { action: 'nextImage', label: vi ? 'Ảnh sau' : 'Next image' },
                   { action: 'toggleFrameSort', label: vi ? 'Sắp xếp theo Frame' : 'Sort by Frame' },
+                  { action: 'copyConsecutive', label: vi ? 'Copy liên tiếp' : 'Copy consecutive' },
+                  { action: 'rememberBox', label: vi ? 'Ghi nhớ box' : 'Remember box' },
                 ] as const
               ).map(({ action, label }) => {
                 const isListening = listeningAction === action;

@@ -10,6 +10,8 @@ export interface ImageViewShortcuts {
   prevImage: string;
   nextImage: string;
   toggleFrameSort: string;
+  copyConsecutive: string;
+  rememberBox: string;
 }
 
 export type ImageViewShortcutAction =
@@ -19,7 +21,9 @@ export type ImageViewShortcutAction =
   | 'toggleAllBoxes'
   | 'prevImage'
   | 'nextImage'
-  | 'toggleFrameSort';
+  | 'toggleFrameSort'
+  | 'copyConsecutive'
+  | 'rememberBox';
 
 export const DEFAULT_IMAGEVIEW_SHORTCUTS: ImageViewShortcuts = {
   drawBox: 'n',
@@ -30,6 +34,8 @@ export const DEFAULT_IMAGEVIEW_SHORTCUTS: ImageViewShortcuts = {
   prevImage: 'd',
   nextImage: 'f',
   toggleFrameSort: 's',
+  copyConsecutive: 'ctrl+b',
+  rememberBox: 'ctrl+c',
 };
 
 function normalizeSingleShortcutKey(rawKey: string, fallback: string): string {
@@ -43,6 +49,21 @@ function normalizeSingleShortcutKey(rawKey: string, fallback: string): string {
   if (lower === 'backspace') return 'Backspace';
   if (trimmed.length === 1) return lower;
   return trimmed;
+}
+
+/**
+ * Parses a ctrl-modified shortcut like `'ctrl+b'` into its normalized base key, or returns null.
+ */
+export function parseCtrlShortcut(configuredKey: string): string | null {
+  if (typeof configuredKey !== 'string') return null;
+  const match = configuredKey.match(/^\s*ctrl\+(.+)$/i);
+  if (!match) return null;
+  const inner = normalizeSingleShortcutKey(match[1], '');
+  const lower = inner.toLowerCase();
+  if (!inner || lower === 'ctrl' || lower === 'control' || lower === 'shift' || lower === 'alt' || lower === 'meta') {
+    return null;
+  }
+  return inner;
 }
 
 /**
@@ -64,24 +85,31 @@ export function parseChordShortcut(configuredKey: string): [string, string] | nu
   if (typeof configuredKey !== 'string' || !configuredKey.includes('+') || configuredKey.trim().length <= 1) {
     return null;
   }
-  if (parseShiftShortcut(configuredKey)) {
+  if (parseCtrlShortcut(configuredKey) || parseShiftShortcut(configuredKey)) {
     return null;
   }
   const parts = configuredKey.split('+');
   if (parts.length !== 2) return null;
   const first = normalizeSingleShortcutKey(parts[0], '');
   const second = normalizeSingleShortcutKey(parts[1], '');
-  if (!first || !second || first === second || first.toLowerCase() === 'shift') return null;
+  const firstLower = first.toLowerCase();
+  if (!first || !second || first === second || firstLower === 'shift' || firstLower === 'ctrl' || firstLower === 'control') {
+    return null;
+  }
   return [first, second];
 }
 
 /**
- * Normalizes a keyboard key string (single key, `shift+<key>`, or `a+b` chord) for consistent shortcut storage and matching.
+ * Normalizes a keyboard key string (single key, `ctrl+<key>`, `shift+<key>`, or `a+b` chord) for consistent shortcut storage and matching.
  */
 export function normalizeShortcutKey(rawKey: unknown, fallback: string): string {
   if (typeof rawKey !== 'string') return fallback;
   if (rawKey === ' ' || rawKey === 'Spacebar' || rawKey.toLowerCase() === 'space') {
     return ' ';
+  }
+  const ctrlTarget = parseCtrlShortcut(rawKey);
+  if (ctrlTarget) {
+    return `ctrl+${ctrlTarget}`;
   }
   const shiftTarget = parseShiftShortcut(rawKey);
   if (shiftTarget) {
@@ -117,6 +145,14 @@ export function normalizeImageViewShortcuts(
     toggleFrameSort: normalizeShortcutKey(
       candidate?.toggleFrameSort,
       DEFAULT_IMAGEVIEW_SHORTCUTS.toggleFrameSort,
+    ),
+    copyConsecutive: normalizeShortcutKey(
+      candidate?.copyConsecutive,
+      DEFAULT_IMAGEVIEW_SHORTCUTS.copyConsecutive,
+    ),
+    rememberBox: normalizeShortcutKey(
+      candidate?.rememberBox,
+      DEFAULT_IMAGEVIEW_SHORTCUTS.rememberBox,
     ),
   };
 }
@@ -180,9 +216,13 @@ function formatSingleShortcutKey(key: string): string {
 }
 
 /**
- * Formats a normalized shortcut key, shift combination (`shift+h` -> `Shift + H`), or chord (`t+h` -> `T + H`) for display.
+ * Formats a normalized shortcut key, ctrl combination (`ctrl+b` -> `Ctrl + B`), shift combination (`shift+h` -> `Shift + H`), or chord (`t+h` -> `T + H`) for display.
  */
 export function formatShortcutKey(key: string): string {
+  const ctrlTarget = parseCtrlShortcut(key);
+  if (ctrlTarget) {
+    return `Ctrl + ${formatSingleShortcutKey(ctrlTarget)}`;
+  }
   const shiftTarget = parseShiftShortcut(key);
   if (shiftTarget) {
     return `Shift + ${formatSingleShortcutKey(shiftTarget)}`;
@@ -215,6 +255,16 @@ function matchesSingleShortcutKey(event: KeyboardEvent, key: string): boolean {
  */
 export function matchesShortcutEvent(event: KeyboardEvent, configuredKey: string): boolean {
   if (!configuredKey) return false;
+  const ctrlTarget = parseCtrlShortcut(configuredKey);
+  if (ctrlTarget) {
+    return (
+      Boolean(event.ctrlKey || event.metaKey) &&
+      !event.altKey &&
+      !event.shiftKey &&
+      matchesSingleShortcutKey(event, ctrlTarget)
+    );
+  }
+  if (event.ctrlKey || event.metaKey || event.altKey) return false;
   const shiftTarget = parseShiftShortcut(configuredKey);
   if (shiftTarget) {
     return Boolean(event.shiftKey) && matchesSingleShortcutKey(event, shiftTarget);

@@ -45,6 +45,8 @@ const SHORTCUT_ITEMS = [
   { key: 'prevImage', label: 'Ảnh trước' },
   { key: 'nextImage', label: 'Ảnh sau' },
   { key: 'toggleFrameSort', label: 'Sắp xếp theo Frame' },
+  { key: 'copyConsecutive', label: 'Copy liên tiếp' },
+  { key: 'rememberBox', label: 'Ghi nhớ box' },
 ]
 const COLOR_SLIDERS = [
   { key: 'brightness', label: 'Độ sáng', min: 25, max: 200, step: 5, format: (v) => `${v}%` },
@@ -669,6 +671,11 @@ export default function ViewerPage(props) {
       const isSpaceCapture = event.code === 'Space' || event.key === ' ' || event.key === 'Spacebar'
       const baseKey = isSpaceCapture ? ' ' : normalizeShortcutKey(event.key, '')
       if (!baseKey) return ''
+      if (event.ctrlKey || event.metaKey) {
+        if (event.altKey || event.shiftKey) return ''
+        return normalizeShortcutKey(`ctrl+${baseKey}`, '')
+      }
+      if (event.altKey) return ''
       return event.shiftKey ? normalizeShortcutKey(`shift+${baseKey}`, '') : baseKey
     }
 
@@ -758,7 +765,7 @@ export default function ViewerPage(props) {
         }
         const capturedKey = readCapturedKey(event)
         if (!capturedKey) return
-        if (activeCapture === 'toggleAllBoxes' && !capturedKey.startsWith('shift+')) {
+        if (activeCapture === 'toggleAllBoxes' && !capturedKey.startsWith('shift+') && !capturedKey.startsWith('ctrl+')) {
           if (!pendingCaptureChordFirstKey) {
             pendingCaptureChordFirstKey = capturedKey
             return
@@ -874,6 +881,33 @@ export default function ViewerPage(props) {
           event.preventDefault()
           event.stopPropagation()
           void handlePasteBox()
+          return
+        }
+      }
+
+      if (matchesShortcutEvent(event, currentShortcuts.rememberBox)) {
+        const selBoxes = selectedBoxes()
+        const hovBox = !drawMode() ? hoveredBox() : null
+        const boxesToRemember = selBoxes.length > 0 ? selBoxes : hovBox ? [hovBox] : []
+        if (canCopyBox() && boxesToRemember.length > 0) {
+          event.preventDefault()
+          event.stopPropagation()
+          handleRememberBox(boxesToRemember)
+          return
+        }
+      }
+
+      if (matchesShortcutEvent(event, currentShortcuts.copyConsecutive)) {
+        const selBoxes = selectedBoxes()
+        const hovIdx = !drawMode() ? hoveredBoxIndex() : null
+        const hovBox = !drawMode() ? hoveredBox() : null
+        if (remainingFramesCount() > 0 && !editBusy() && (selBoxes.length > 0 || hovBox)) {
+          event.preventDefault()
+          event.stopPropagation()
+          if (selBoxes.length === 0 && hovBox && hovIdx != null) {
+            setSelectedBoxIndices([hovIdx])
+          }
+          openCopyDialog()
           return
         }
       }
@@ -995,6 +1029,8 @@ export default function ViewerPage(props) {
         currentShortcuts.prevImage,
         currentShortcuts.nextImage,
         currentShortcuts.toggleFrameSort,
+        currentShortcuts.copyConsecutive,
+        currentShortcuts.rememberBox,
       ].includes('b')
       const matchesDrawShortcut =
         matchesShortcutEvent(event, currentShortcuts.drawBox) ||
@@ -2222,8 +2258,8 @@ export default function ViewerPage(props) {
     setCopyDialogOpen((prev) => !prev)
   }
 
-  function handleRememberBox() {
-    const boxes = selectedBoxes()
+  function handleRememberBox(overrideBoxes) {
+    const boxes = Array.isArray(overrideBoxes) ? overrideBoxes : selectedBoxes()
     if (boxes.length === 0 || !canCopyBox()) return
     setCopiedBoxes(boxes)
     setCopyNotice({
@@ -3099,12 +3135,12 @@ export default function ViewerPage(props) {
                         onClick={openCopyDialog}
                         title={
                           selectedBoxes().length === 0
-                            ? 'Click chọn 1 hoặc nhiều box trên ảnh trước khi copy'
+                            ? `Click chọn 1 hoặc nhiều box trên ảnh trước khi copy (${formatShortcutKey(shortcuts().copyConsecutive)})`
                             : remainingFramesCount() <= 0
                               ? 'Đang ở frame cuối cùng trong danh sách'
                               : selectedBoxes().length > 1
-                                ? `Copy ${selectedBoxes().length} box đang chọn sang nhiều frame kế tiếp`
-                                : 'Copy box đang chọn sang nhiều frame kế tiếp'
+                                ? `Copy ${selectedBoxes().length} box đang chọn sang nhiều frame kế tiếp (${formatShortcutKey(shortcuts().copyConsecutive)})`
+                                : `Copy box đang chọn sang nhiều frame kế tiếp (${formatShortcutKey(shortcuts().copyConsecutive)})`
                         }
                       >
                         Copy liên tiếp
@@ -3116,10 +3152,10 @@ export default function ViewerPage(props) {
                         onClick={handleRememberBox}
                         title={
                           selectedBoxes().length === 0
-                            ? 'Click chọn 1 hoặc nhiều box trên ảnh để ghi nhớ'
+                            ? `Click chọn 1 hoặc nhiều box trên ảnh để ghi nhớ (${formatShortcutKey(shortcuts().rememberBox)})`
                             : selectedBoxes().length > 1
-                              ? `Ghi nhớ ${selectedBoxes().length} box đang chọn để dán thủ công sang các ảnh bất kỳ`
-                              : 'Ghi nhớ box đang chọn để dán thủ công sang các ảnh bất kỳ'
+                              ? `Ghi nhớ ${selectedBoxes().length} box đang chọn để dán thủ công sang các ảnh bất kỳ (${formatShortcutKey(shortcuts().rememberBox)})`
+                              : `Ghi nhớ box đang chọn để dán thủ công sang các ảnh bất kỳ (${formatShortcutKey(shortcuts().rememberBox)})`
                         }
                       >
                         {selectedBoxes().length > 1 ? `Ghi nhớ ${selectedBoxes().length} box` : 'Ghi nhớ box'}

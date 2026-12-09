@@ -224,6 +224,32 @@ describe('SettingsPanel updates', () => {
     expect(toggleFrameSortBtn.textContent).toBe('O');
     expect(loadImageViewShortcuts().toggleFrameSort).toBe('o');
 
+    // Verify and rebind "Copy liên tiếp" (Ctrl + B) and "Ghi nhớ box" (Ctrl + C)
+    expect(container.textContent).toContain('Copy liên tiếp');
+    expect(container.textContent).toContain('Ghi nhớ box');
+    const copyConsecutiveBtn = container.querySelector('[data-shortcut-action="copyConsecutive"]') as HTMLButtonElement;
+    const rememberBoxBtn = container.querySelector('[data-shortcut-action="rememberBox"]') as HTMLButtonElement;
+    expect(copyConsecutiveBtn.textContent).toBe('Ctrl + B');
+    expect(rememberBoxBtn.textContent).toBe('Ctrl + C');
+
+    act(() => {
+      copyConsecutiveBtn.click();
+    });
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'm', ctrlKey: true, bubbles: true, cancelable: true }));
+    });
+    expect(copyConsecutiveBtn.textContent).toBe('Ctrl + M');
+    expect(loadImageViewShortcuts().copyConsecutive).toBe('ctrl+m');
+
+    act(() => {
+      rememberBoxBtn.click();
+    });
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'r', ctrlKey: true, bubbles: true, cancelable: true }));
+    });
+    expect(rememberBoxBtn.textContent).toBe('Ctrl + R');
+    expect(loadImageViewShortcuts().rememberBox).toBe('ctrl+r');
+
     // Reset defaults
     const resetBtn = Array.from(container.querySelectorAll('button')).find((btn) =>
       btn.textContent?.includes('Mặc định'),
@@ -237,6 +263,8 @@ describe('SettingsPanel updates', () => {
     expect(hideShortcutBtn.textContent).toBe('H');
     expect(toggleAllBtn.textContent).toBe('T + H');
     expect(toggleFrameSortBtn.textContent).toBe('S');
+    expect(copyConsecutiveBtn.textContent).toBe('Ctrl + B');
+    expect(rememberBoxBtn.textContent).toBe('Ctrl + C');
     expect(JSON.parse(localStorage.getItem(IMAGEVIEW_SHORTCUTS_STORAGE_KEY)!)).toEqual({
       drawBox: 'n',
       spaceToDraw: false,
@@ -246,6 +274,8 @@ describe('SettingsPanel updates', () => {
       prevImage: 'd',
       nextImage: 'f',
       toggleFrameSort: 's',
+      copyConsecutive: 'ctrl+b',
+      rememberBox: 'ctrl+c',
     });
 
     act(() => {

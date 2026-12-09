@@ -1833,6 +1833,8 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
     expect(popover!.textContent).not.toContain('Hiện box ẩn');
     expect(popover!.textContent).toContain('Ẩn/hiện tất cả box');
     expect(popover!.textContent).toContain('Sắp xếp theo Frame');
+    expect(popover!.textContent).toContain('Copy liên tiếp');
+    expect(popover!.textContent).toContain('Ghi nhớ box');
     expect(popover!.textContent).toContain('Ctrl+Z Hoàn tác · Ctrl+Y Làm lại · Ctrl+V Dán · Ctrl+A Chọn tất cả · Esc Hủy');
 
     // Toggle "Dùng phím Space để vẽ box"
@@ -1903,6 +1905,26 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
     expect(deleteBoxBtn.textContent?.trim()).toBe('Backspace');
     expect(JSON.parse(localStorage.getItem('imageview:shortcuts:v1') || '{}').deleteBox).toBe('Backspace');
 
+    // Capture Ctrl+M for copyConsecutive and Ctrl+R for rememberBox
+    const copyConsecutiveBtn = popover!.querySelector('[data-shortcut-action="copyConsecutive"]') as HTMLButtonElement;
+    const rememberBoxBtn = popover!.querySelector('[data-shortcut-action="rememberBox"]') as HTMLButtonElement;
+    expect(copyConsecutiveBtn.textContent?.trim()).toBe('Ctrl + B');
+    expect(rememberBoxBtn.textContent?.trim()).toBe('Ctrl + C');
+
+    copyConsecutiveBtn.click();
+    await flush();
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'm', ctrlKey: true, bubbles: true, composed: true }));
+    await flush();
+    expect(copyConsecutiveBtn.textContent?.trim()).toBe('Ctrl + M');
+    expect(JSON.parse(localStorage.getItem('imageview:shortcuts:v1') || '{}').copyConsecutive).toBe('ctrl+m');
+
+    rememberBoxBtn.click();
+    await flush();
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'r', ctrlKey: true, bubbles: true, composed: true }));
+    await flush();
+    expect(rememberBoxBtn.textContent?.trim()).toBe('Ctrl + R');
+    expect(JSON.parse(localStorage.getItem('imageview:shortcuts:v1') || '{}').rememberBox).toBe('ctrl+r');
+
     // Reset defaults via "Mặc định" button
     const resetBtn = popover!.querySelector('.shortcuts-settings-reset') as HTMLButtonElement;
     resetBtn.click();
@@ -1913,6 +1935,8 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
     expect(hideKeyBtn.textContent?.trim()).toBe('H');
     expect(toggleAllBtn.textContent?.trim()).toBe('T + H');
     expect((popover!.querySelector('[data-shortcut-action="toggleFrameSort"]') as HTMLButtonElement).textContent?.trim()).toBe('S');
+    expect(copyConsecutiveBtn.textContent?.trim()).toBe('Ctrl + B');
+    expect(rememberBoxBtn.textContent?.trim()).toBe('Ctrl + C');
     expect(JSON.parse(localStorage.getItem('imageview:shortcuts:v1') || '{}')).toMatchObject({
       drawBox: 'n',
       spaceToDraw: false,
@@ -1922,6 +1946,8 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
       prevImage: 'd',
       nextImage: 'f',
       toggleFrameSort: 's',
+      copyConsecutive: 'ctrl+b',
+      rememberBox: 'ctrl+c',
     });
 
     // Pressing Esc when not capturing closes the popover
@@ -1972,6 +1998,71 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
     expect(boxToggleBtn.getAttribute('aria-pressed')).toBe('true');
     expect(shadow.querySelectorAll('svg rect:not(.resize-handle)').length).toBe(1);
     expect(shadow.querySelector('.box-unhide-btn')).toBeNull();
+
+    resetImageViewShortcuts();
+  });
+
+  it('supports Ctrl+C rememberBox, Ctrl+B copyConsecutive, hovered fallback, and custom rebinding', async () => {
+    const { source, restoreBoxes } = createMockSource(3);
+    handle = mountViewer(host, source);
+    await flush();
+
+    const shadow = host.shadowRoot!;
+    const stage = mockStageBounds(shadow);
+    const boxToggleBtn = shadow.querySelector('.box-toggle-btn') as HTMLButtonElement;
+    boxToggleBtn.click();
+    await flush();
+
+    const copyBtn = shadow.querySelector('.box-copy-btn') as HTMLButtonElement;
+    const rememberBtn = shadow.querySelector('.box-remember-btn') as HTMLButtonElement;
+    expect(copyBtn.getAttribute('title')).toContain('(Ctrl + B)');
+    expect(rememberBtn.getAttribute('title')).toContain('(Ctrl + C)');
+
+    // Hover box 0 without selecting it -> Ctrl+C remembers it, Ctrl+V pastes on frame 1
+    stage.dispatchEvent(new MouseEvent('mousemove', { clientX: 25, clientY: 25, bubbles: true, composed: true }));
+    await flush();
+
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'c', ctrlKey: true, bubbles: true, composed: true }));
+    await flush();
+    expect(shadow.querySelector('.box-paste-btn')?.textContent?.trim()).toBe('Dán "car"');
+
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, composed: true }));
+    await flush();
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'v', ctrlKey: true, bubbles: true, composed: true }));
+    await flush();
+    expect(restoreBoxes).toHaveBeenCalledTimes(1);
+    expect(restoreBoxes.mock.calls[0][0].items[0].image.key).toBe('1');
+
+    // Go back to frame 0, hover box 0 without selection -> Ctrl+B selects it and opens Copy liên tiếp dialog
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true, composed: true }));
+    await flush();
+    stage.dispatchEvent(new MouseEvent('mousemove', { clientX: 25, clientY: 25, bubbles: true, composed: true }));
+    await flush();
+
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'b', ctrlKey: true, bubbles: true, composed: true }));
+    await flush();
+    expect(shadow.querySelector('.copy-box-popover')).not.toBeNull();
+
+    // Close dialog via Esc
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, composed: true }));
+    await flush();
+    expect(shadow.querySelector('.copy-box-popover')).toBeNull();
+
+    // Rebind copyConsecutive -> 'ctrl+m' and rememberBox -> 'ctrl+r'
+    saveImageViewShortcuts({ copyConsecutive: 'ctrl+m', rememberBox: 'ctrl+r' });
+    await flush();
+    expect(copyBtn.getAttribute('title')).toContain('(Ctrl + M)');
+    expect(rememberBtn.getAttribute('title')).toContain('(Ctrl + R)');
+
+    // Old Ctrl+B no longer opens copy dialog
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'b', ctrlKey: true, bubbles: true, composed: true }));
+    await flush();
+    expect(shadow.querySelector('.copy-box-popover')).toBeNull();
+
+    // New Ctrl+M opens copy dialog
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'm', ctrlKey: true, bubbles: true, composed: true }));
+    await flush();
+    expect(shadow.querySelector('.copy-box-popover')).not.toBeNull();
 
     resetImageViewShortcuts();
   });
