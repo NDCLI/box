@@ -181,8 +181,13 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
       left: 0, top: 0, right: 200, bottom: 200, width: 200, height: 200, x: 0, y: 0, toJSON: () => ({}),
     });
 
-    // Activate Draw Box mode
-    const drawBtn = shadow.querySelector('.box-draw-btn') as HTMLButtonElement;
+    // Redundant top-toolbar Draw Box button is removed
+    expect(shadow.querySelector('.box-draw-btn')).toBeNull();
+
+    // Enter Edit mode and activate Draw Box mode
+    (shadow.querySelector('.box-toggle-btn') as HTMLButtonElement).click();
+    await flush();
+    const drawBtn = shadow.querySelector('.viewer-mode-btn[aria-label="Vẽ box"]') as HTMLButtonElement;
     expect(drawBtn).not.toBeNull();
     drawBtn.click();
     await flush();
@@ -383,7 +388,9 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
 
     const shadow = host.shadowRoot!;
     const stage = mockStageBounds(shadow);
-    const drawBtn = shadow.querySelector('.box-draw-btn') as HTMLButtonElement;
+    (shadow.querySelector('.box-toggle-btn') as HTMLButtonElement).click();
+    await flush();
+    const drawBtn = shadow.querySelector('.viewer-mode-btn[aria-label="Vẽ box"]') as HTMLButtonElement;
     drawBtn.click();
     await flush();
 
@@ -418,7 +425,9 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
 
     const shadow = host.shadowRoot!;
     const stage = mockStageBounds(shadow);
-    (shadow.querySelector('.box-draw-btn') as HTMLButtonElement).click();
+    (shadow.querySelector('.box-toggle-btn') as HTMLButtonElement).click();
+    await flush();
+    (shadow.querySelector('.viewer-mode-btn[aria-label="Vẽ box"]') as HTMLButtonElement).click();
     await flush();
 
     stage.dispatchEvent(new MouseEvent('mousedown', { button: 0, clientX: 20, clientY: 30, bubbles: true, composed: true }));
@@ -478,7 +487,9 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
 
     const shadow = host.shadowRoot!;
     const stage = mockStageBounds(shadow);
-    (shadow.querySelector('.box-draw-btn') as HTMLButtonElement).click();
+    (shadow.querySelector('.box-toggle-btn') as HTMLButtonElement).click();
+    await flush();
+    (shadow.querySelector('.viewer-mode-btn[aria-label="Vẽ box"]') as HTMLButtonElement).click();
     await flush();
 
     stage.dispatchEvent(new MouseEvent('mousedown', { button: 0, clientX: 20, clientY: 30, bubbles: true, composed: true }));
@@ -655,7 +666,7 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
     expect(rectsAfterSelect[1].getAttribute('stroke-dasharray')).toBe('6 4');
 
     // Crosshair lines and drawDraft also stay in geomGroup with non-scaling-stroke
-    (shadow.querySelector('.box-draw-btn') as HTMLButtonElement).click();
+    (shadow.querySelector('.viewer-mode-btn[aria-label="Vẽ box"]') as HTMLButtonElement).click();
     await flush();
     stage.dispatchEvent(new MouseEvent('mousemove', { clientX: 110, clientY: 120, bubbles: true, composed: true }));
     await flush();
@@ -825,9 +836,9 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
     const stage = mockStageBounds(shadow);
 
     // Activate Draw Box mode with N key
-    const drawBtn = shadow.querySelector('.box-draw-btn') as HTMLButtonElement;
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'n', bubbles: true, composed: true }));
     await flush();
+    const drawBtn = shadow.querySelector('.viewer-mode-btn[aria-label="Vẽ box"]') as HTMLButtonElement;
     expect(drawBtn.getAttribute('aria-pressed')).toBe('true');
 
     // Draw a box from (20, 30) to (100, 110)
@@ -1172,18 +1183,18 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
     const toggleBtn = shadow.querySelector('.box-toggle-btn') as HTMLButtonElement;
 
     expect(toggleBtn.getAttribute('aria-pressed')).toBe('false');
-    expect(toggleBtn.textContent?.trim()).toBe('Show Boxes');
-    expect(toggleBtn.title).toBe('Hiện các box annotation');
+    expect(toggleBtn.textContent?.trim()).toBe('Chỉnh sửa');
+    expect(toggleBtn.title).toBe('Bật chế độ chỉnh sửa & hiện các box annotation');
 
-    // Sequential T then H (keydown t -> keyup t -> keydown h) turns Show Boxes ON when it was OFF
+    // Sequential T then H (keydown t -> keyup t -> keydown h) turns Edit mode ON when it was OFF
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 't', bubbles: true, composed: true }));
     window.dispatchEvent(new KeyboardEvent('keyup', { key: 't', bubbles: true, composed: true }));
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'h', bubbles: true, composed: true }));
     await flush();
 
     expect(toggleBtn.getAttribute('aria-pressed')).toBe('true');
-    expect(toggleBtn.textContent?.trim()).toBe('Hide Boxes');
-    expect(toggleBtn.title).toBe('Ẩn các box annotation');
+    expect(toggleBtn.textContent?.trim()).toBe('Đang chỉnh sửa');
+    expect(toggleBtn.title).toBe('Thoát chế độ chỉnh sửa & ẩn các box annotation');
     expect(shadow.querySelectorAll('svg rect:not(.resize-handle)').length).toBe(1);
 
     // Pressing H alone while hovering a box hides ONLY that individual box and does NOT toggle showBoxes
@@ -1220,7 +1231,7 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
     // Activate drawMode (N) and start a drawDraft before pressing T+H
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'n', bubbles: true, composed: true }));
     await flush();
-    const drawBtn = shadow.querySelector('.box-draw-btn') as HTMLButtonElement;
+    const drawBtn = shadow.querySelector('.viewer-mode-btn[aria-label="Vẽ box"]') as HTMLButtonElement;
     expect(drawBtn.classList.contains('active')).toBe(true);
     stage.dispatchEvent(new MouseEvent('mousedown', { button: 0, clientX: 80, clientY: 80, bubbles: true, composed: true }));
     stage.dispatchEvent(new MouseEvent('mousemove', { clientX: 130, clientY: 130, bubbles: true, composed: true }));
@@ -1228,14 +1239,14 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
     // 1 existing box + 1 drawDraft preview rect
     expect(shadow.querySelectorAll('svg rect:not(.resize-handle)').length).toBe(2);
 
-    // Holding T + pressing H hides all existing boxes while keeping Show Boxes, drawMode, and drawDraft active
+    // Holding T + pressing H hides all existing boxes while keeping Edit mode, drawMode, and drawDraft active
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 't', bubbles: true, composed: true }));
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'h', bubbles: true, composed: true }));
     window.dispatchEvent(new KeyboardEvent('keyup', { key: 't', bubbles: true, composed: true }));
     await flush();
 
     expect(toggleBtn.getAttribute('aria-pressed')).toBe('true');
-    expect(toggleBtn.textContent?.trim()).toBe('Hide Boxes');
+    expect(toggleBtn.textContent?.trim()).toBe('Đang chỉnh sửa');
     expect(drawBtn.classList.contains('active')).toBe(true);
     // Existing box is hidden, drawDraft preview rect remains rendered
     expect(shadow.querySelectorAll('svg rect:not(.resize-handle)').length).toBe(1);
@@ -1737,7 +1748,6 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
 
     const shadow = host.shadowRoot!;
     const stage = mockStageBounds(shadow);
-    const drawBtn = shadow.querySelector('.box-draw-btn') as HTMLButtonElement;
 
     // By default spaceToDraw is false: Space does not enter draw mode
     const defaultSpaceEv = new KeyboardEvent('keydown', {
@@ -1749,7 +1759,7 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
     });
     window.dispatchEvent(defaultSpaceEv);
     await flush();
-    expect(drawBtn.getAttribute('aria-pressed')).toBe('false');
+    expect(shadow.querySelector('.viewer-mode-btn[aria-label="Vẽ box"]')).toBeNull();
 
     // Enable spaceToDraw live via saveImageViewShortcuts
     saveImageViewShortcuts({ spaceToDraw: true });
@@ -1758,6 +1768,8 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
     // Hint text updates dynamically to include Space / N vẽ
     (shadow.querySelector('.box-toggle-btn') as HTMLButtonElement).click();
     await flush();
+    const drawBtn = shadow.querySelector('.viewer-mode-btn[aria-label="Vẽ box"]') as HTMLButtonElement;
+    expect(drawBtn.getAttribute('aria-pressed')).toBe('false');
     expect(shadow.querySelector('.viewer-annot-hint')?.textContent).toContain('Space / N vẽ');
 
     // Pressing Space enters draw mode and calls preventDefault()
@@ -2296,11 +2308,11 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
 
       const shadow = host.shadowRoot!;
       const stage = mockStageBounds(shadow);
-      const drawBtn = shadow.querySelector('.box-draw-btn') as HTMLButtonElement;
 
       // Enter Draw mode via N shortcut
       window.dispatchEvent(new KeyboardEvent('keydown', { key: 'n', bubbles: true, composed: true }));
       await flush();
+      const drawBtn = shadow.querySelector('.viewer-mode-btn[aria-label="Vẽ box"]') as HTMLButtonElement;
       expect(drawBtn.getAttribute('aria-pressed')).toBe('true');
 
       // Click point 1 on Frame 0 at (25, 35) and move to (80, 90)

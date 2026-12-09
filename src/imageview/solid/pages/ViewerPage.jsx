@@ -3055,30 +3055,15 @@ export default function ViewerPage(props) {
                     type="button"
                     class={`box-toggle-btn ${showBoxes() ? 'active' : ''}`}
                     onClick={() => setShowBoxes(!showBoxes())}
-                    title={showBoxes() ? 'Ẩn các box annotation' : 'Hiện các box annotation'}
+                    title={
+                      showBoxes()
+                        ? 'Thoát chế độ chỉnh sửa & ẩn các box annotation'
+                        : 'Bật chế độ chỉnh sửa & hiện các box annotation'
+                    }
                     aria-pressed={showBoxes()}
                   >
-                    {showBoxes() ? 'Hide Boxes' : 'Show Boxes'}
+                    {showBoxes() ? 'Đang chỉnh sửa' : 'Chỉnh sửa'}
                   </button>
-                  <Show when={canDrawBox()}>
-                    <button
-                      type="button"
-                      class={`box-draw-btn ${drawMode() ? 'active' : ''}`}
-                      onClick={() => toggleDrawMode()}
-                      title={
-                        drawMode()
-                          ? 'Thoát chế độ vẽ box (Esc)'
-                          : `Vẽ box mới (${
-                              shortcuts().spaceToDraw && shortcuts().drawBox !== ' '
-                                ? `Space / ${formatShortcutKey(shortcuts().drawBox)}`
-                                : formatShortcutKey(shortcuts().drawBox)
-                            })`
-                      }
-                      aria-pressed={drawMode()}
-                    >
-                      {drawMode() ? 'Đang vẽ' : 'Vẽ box'}
-                    </button>
-                  </Show>
                   <Show when={canEditAnnotations()}>
                     <div class="box-history-group" role="group" aria-label="Hoàn tác và làm lại">
                       <button

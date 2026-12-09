@@ -73,6 +73,22 @@ describe('LocaleProvider', () => {
     expect(translate('Hide Boxes', 'en')).toBe('Hide boxes');
     expect(translate('Show Boxes', 'vi')).toBe('Hiện box');
     expect(translate('Hide Boxes', 'vi')).toBe('Ẩn box');
+    expect(translate('Chỉnh sửa', 'en')).toBe('Edit');
+    expect(translate('Đang chỉnh sửa', 'en')).toBe('Editing');
+    expect(translate('Chỉnh sửa', 'vi')).toBe('Chỉnh sửa');
+    expect(translate('Đang chỉnh sửa', 'vi')).toBe('Đang chỉnh sửa');
+    expect(translate('Bật chế độ chỉnh sửa & hiện các box annotation', 'en')).toBe(
+      'Enable edit mode & show annotation boxes',
+    );
+    expect(translate('Thoát chế độ chỉnh sửa & ẩn các box annotation', 'en')).toBe(
+      'Exit edit mode & hide boxes',
+    );
+    expect(translate('Bật chế độ chỉnh sửa & hiện các box annotation', 'vi')).toBe(
+      'Bật chế độ chỉnh sửa & hiện các box annotation',
+    );
+    expect(translate('Thoát chế độ chỉnh sửa & ẩn các box annotation', 'vi')).toBe(
+      'Thoát chế độ chỉnh sửa & ẩn các box annotation',
+    );
 
     expect(translate('Theo Frame', 'en')).toBe('By Frame');
     expect(translate('Phím tắt', 'en')).toBe('Shortcuts');

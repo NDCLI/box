@@ -64,9 +64,6 @@ export function mountViewer(host, source, translate = text => text) {
     .viewer-toolbar .viewer-shortcuts-btn:hover { border-color: var(--accent-border, rgba(59,130,246,0.45)); background: var(--accent-subtle, rgba(59,130,246,0.14)); color: var(--accent-text, #93c5fd); }
     .viewer-toolbar .viewer-shortcuts-btn.active { border-color: var(--accent-primary, #3b82f6); background: var(--accent-primary, #3b82f6); color: #ffffff; }
     .viewer-shortcuts-icon { flex-shrink: 0; }
-    .viewer-toolbar .box-draw-btn { height: 28px; padding: 2px 10px; font-size: 11px; font-weight: 600; border-radius: 6px; border: 1px solid var(--status-warning-border, rgba(245,158,11,0.45)); background: var(--status-warning-subtle, rgba(245,158,11,0.14)); color: var(--status-warning-text, #fcd34d); }
-    .viewer-toolbar .box-draw-btn:hover { background: var(--status-warning, #f59e0b); border-color: var(--status-warning, #f59e0b); color: #ffffff; }
-    .viewer-toolbar .box-draw-btn.active { border-color: var(--status-warning, #f59e0b); background: var(--status-warning, #f59e0b); color: #ffffff; }
     .box-history-group { display: inline-flex; align-items: center; padding: 2px; gap: 2px; border-radius: 7px; border: 1px solid var(--border-subtle, #222c3f); background: var(--bg-surface, #121824); }
     .box-history-btn { width: 24px; height: 24px; display: inline-flex; align-items: center; justify-content: center; border: 1px solid transparent; border-radius: 5px; background: transparent; color: var(--text-primary, #f1f5f9); font-size: 13px; line-height: 1; }
     .box-history-btn:hover:not(:disabled) { border-color: var(--accent-border, rgba(59,130,246,0.4)); background: var(--accent-subtle, rgba(59,130,246,0.14)); color: var(--accent-text, #93c5fd); }
