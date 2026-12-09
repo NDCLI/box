@@ -98,6 +98,8 @@ export default function ViewerPage(props) {
   const [capturingShortcutAction, setCapturingShortcutAction] = createSignal(null)
   const [isFullscreen, setIsFullscreen] = createSignal(false)
   let viewerRootRef = null
+  let colorPopoverRef = null
+  let colorBtnRef = null
   let shortcutsPopoverRef = null
   let shortcutsBtnRef = null
   const [colorSettings, setColorSettings] = createSignal(loadSavedColorSettings())
@@ -890,16 +892,22 @@ export default function ViewerPage(props) {
     }
 
     function onDocumentMouseDown(event) {
-      if (!shortcutsPanelOpen()) return
       const path = typeof event.composedPath === 'function' ? event.composedPath() : [event.target]
       if (
-        (shortcutsPopoverRef && path.includes(shortcutsPopoverRef)) ||
-        (shortcutsBtnRef && path.includes(shortcutsBtnRef))
+        colorPanelOpen() &&
+        !(colorPopoverRef && path.includes(colorPopoverRef)) &&
+        !(colorBtnRef && path.includes(colorBtnRef))
       ) {
-        return
+        setColorPanelOpen(false)
       }
-      setCapturingShortcutAction(null)
-      setShortcutsPanelOpen(false)
+      if (
+        shortcutsPanelOpen() &&
+        !(shortcutsPopoverRef && path.includes(shortcutsPopoverRef)) &&
+        !(shortcutsBtnRef && path.includes(shortcutsBtnRef))
+      ) {
+        setCapturingShortcutAction(null)
+        setShortcutsPanelOpen(false)
+      }
     }
 
     window.addEventListener('keydown', onKeyDown)
@@ -2073,7 +2081,6 @@ export default function ViewerPage(props) {
     const navigateIndex = viewerIndex()
     if (!canResizeBox() || !image || !targetBox || !nextLabelOpt || editBusy()) return
     if (targetBox.label === nextLabelOpt.name && (targetBox.labelId == null || targetBox.labelId === nextLabelOpt.id)) {
-      handleSelectDrawLabel(nextLabelOpt.name)
       return
     }
     setCopyNotice(null)
@@ -2099,7 +2106,6 @@ export default function ViewerPage(props) {
           afterBox: result.box,
           navigateIndex,
         })
-        handleSelectDrawLabel(nextLabelOpt.name)
         setCopyNotice({
           type: 'info',
           text: `Đã đổi nhãn box thành "${nextLabelOpt.name}".`,
@@ -2458,6 +2464,7 @@ export default function ViewerPage(props) {
                     Vừa khung
                   </button>
                   <button
+                    ref={(el) => { colorBtnRef = el }}
                     type="button"
                     class={`box-color-btn ${colorPanelOpen() ? 'active' : ''} ${isColorAdjusted() ? 'is-adjusted' : ''}`}
                     onClick={toggleColorPanel}
@@ -2774,7 +2781,7 @@ export default function ViewerPage(props) {
 
               <div class="viewer-stage-wrap">
                 <Show when={colorPanelOpen()}>
-                  <div class="color-settings-popover" role="dialog" aria-label="Chỉnh màu & ánh sáng">
+                  <div ref={(el) => { colorPopoverRef = el }} class="color-settings-popover" role="dialog" aria-label="Chỉnh màu & ánh sáng">
                     <div class="color-settings-header">
                       <strong>Chỉnh màu & ánh sáng</strong>
                       <div class="color-settings-header-actions">

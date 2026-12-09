@@ -1260,7 +1260,7 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
       xbr: 50,
       ybr: 50,
     });
-    expect(localStorage.getItem('imageview-last-draw-label')).toBe('person');
+    expect(localStorage.getItem('imageview-last-draw-label')).toBeNull();
     expect((shadow.querySelector('svg text') as SVGTextElement).textContent).toBe('person');
 
     // Undo via Ctrl+Z -> reverts to 'car' (labelId: 1)
@@ -1303,12 +1303,18 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
     expect(updateBox).not.toHaveBeenCalled();
     expect(localStorage.getItem('imageview-last-draw-label')).toBe('person');
 
+    // Set draw label back to 'car' with '1' while no box is targeted
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: '1', bubbles: true, composed: true }));
+    await flush();
+    expect(updateBox).not.toHaveBeenCalled();
+    expect(localStorage.getItem('imageview-last-draw-label')).toBe('car');
+
     // Hover over box #50 (10, 10, 50, 50)
     const stage = shadow.querySelector('.viewer-stage') as HTMLElement;
     stage.dispatchEvent(new MouseEvent('mousemove', { clientX: 30, clientY: 30, bubbles: true, composed: true }));
     await flush();
 
-    // Press '2' while hovered -> updates hovered box #50 to 'person' (id: 2)
+    // Press '2' while hovered -> updates hovered box #50 to 'person' (id: 2) without changing draw label
     window.dispatchEvent(new KeyboardEvent('keydown', { key: '2', bubbles: true, composed: true }));
     await flush();
     expect(updateBox).toHaveBeenCalledTimes(1);
@@ -1317,8 +1323,16 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
       labelId: 2,
     });
     expect((shadow.querySelector('svg text') as SVGTextElement).textContent).toBe('person');
+    expect(localStorage.getItem('imageview-last-draw-label')).toBe('car');
 
-    // Select box and press '1' -> updates selected box to 'car' (id: 1)
+    // Move mouse away and press '2' -> updates draw label to 'person'
+    stage.dispatchEvent(new MouseEvent('mousemove', { clientX: 190, clientY: 190, bubbles: true, composed: true }));
+    await flush();
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: '2', bubbles: true, composed: true }));
+    await flush();
+    expect(localStorage.getItem('imageview-last-draw-label')).toBe('person');
+
+    // Select box and press '1' -> updates selected box to 'car' (id: 1) without changing draw label
     const boxRect = shadow.querySelector('svg rect') as SVGRectElement;
     boxRect.dispatchEvent(new MouseEvent('click', { bubbles: true, composed: true }));
     await flush();
@@ -1331,6 +1345,41 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
       labelId: 1,
     });
     expect((shadow.querySelector('svg text') as SVGTextElement).textContent).toBe('car');
+    expect(localStorage.getItem('imageview-last-draw-label')).toBe('person');
+  });
+
+  it('closes .color-settings-popover when clicking outside and keeps it open when clicking inside', async () => {
+    const { source } = createMockSource(2);
+    handle = mountViewer(host, source);
+    await flush();
+
+    const shadow = host.shadowRoot!;
+    const stage = mockStageBounds(shadow);
+    const colorBtn = shadow.querySelector('.box-color-btn') as HTMLButtonElement;
+
+    colorBtn.click();
+    await flush();
+    const popover = shadow.querySelector('.color-settings-popover') as HTMLElement;
+    expect(popover).not.toBeNull();
+
+    // Clicking inside the popover keeps it open
+    const header = popover.querySelector('.color-settings-header') as HTMLElement;
+    header.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, composed: true }));
+    await flush();
+    expect(shadow.querySelector('.color-settings-popover')).not.toBeNull();
+
+    // Clicking outside on .viewer-stage closes it
+    stage.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, composed: true }));
+    await flush();
+    expect(shadow.querySelector('.color-settings-popover')).toBeNull();
+
+    // Re-open and click outside on document.body -> closes it
+    colorBtn.click();
+    await flush();
+    expect(shadow.querySelector('.color-settings-popover')).not.toBeNull();
+    document.body.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, composed: true }));
+    await flush();
+    expect(shadow.querySelector('.color-settings-popover')).toBeNull();
   });
 
   it('supports Space to draw when spaceToDraw is enabled, keeps Space panning during draw, and applies custom shortcuts live', async () => {
