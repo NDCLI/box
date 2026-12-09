@@ -2434,12 +2434,15 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
     await flush();
 
     const modeBtns = shadow.querySelectorAll('.viewer-mode-btn');
-    expect(modeBtns.length).toBe(2);
+    expect(modeBtns.length).toBe(3);
     expect(modeBtns[0].getAttribute('aria-label')).toBe('Chọn');
     expect(modeBtns[0].getAttribute('title')).toContain('(Esc)');
     expect(modeBtns[0].querySelector('svg')).not.toBeNull();
-    expect(modeBtns[1].getAttribute('aria-label')).toBe('Vẽ box');
+    expect(modeBtns[1].getAttribute('aria-label')).toBe('Chọn vùng nhiều box');
+    expect(modeBtns[1].getAttribute('title')).toContain('Shift + kéo');
     expect(modeBtns[1].querySelector('svg')).not.toBeNull();
+    expect(modeBtns[2].getAttribute('aria-label')).toBe('Vẽ box');
+    expect(modeBtns[2].querySelector('svg')).not.toBeNull();
 
     const copyBtn = shadow.querySelector('.box-copy-btn') as HTMLButtonElement;
     const rememberBtn = shadow.querySelector('.box-remember-btn') as HTMLButtonElement;
@@ -2454,7 +2457,7 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
     expect(shadow.querySelector('.viewer-label-picker')?.textContent?.trim()).not.toContain('Nhãn vẽ:');
   });
 
-  it('supports direct left-drag marquee selection in Select mode without Shift, additive Ctrl/Shift+Drag, and Alt/Middle-mouse pan', async () => {
+  it('supports natural left-drag pan in default Select mode, Shift/Ctrl+Drag marquee, and Marquee mode button', async () => {
     const { source } = createMockSource();
     source.annotations.images['0'].boxes = [
       {
@@ -2486,19 +2489,41 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
     (shadow.querySelector('.box-toggle-btn') as HTMLButtonElement).click();
     await flush();
 
-    // 1. Direct left-drag marquee (no Shift) from (10,10) to (70,70) selects box 0
-    stage.dispatchEvent(new MouseEvent('mousedown', { button: 0, clientX: 10, clientY: 10, bubbles: true, composed: true }));
+    // 1. Plain left-drag in default Select mode pans the image (when zoomed) without drawing marquee
+    const zoomInBtn = shadow.querySelector('[aria-label="Phóng to"]') as HTMLButtonElement;
+    zoomInBtn.click();
     await flush();
-    window.dispatchEvent(new MouseEvent('mousemove', { clientX: 70, clientY: 70, bubbles: true, composed: true }));
+
+    const container = shadow.querySelector('.viewer-image-container') as HTMLDivElement;
+    const beforePanTransform = container.style.transform;
+
+    stage.dispatchEvent(new MouseEvent('mousedown', { button: 0, clientX: 50, clientY: 50, bubbles: true, composed: true }));
+    stage.dispatchEvent(new MouseEvent('mousemove', { clientX: 80, clientY: 70, bubbles: true, composed: true }));
+    await flush();
+    expect(shadow.querySelector('.viewer-marquee-rect')).toBeNull();
+    stage.dispatchEvent(new MouseEvent('mouseup', { button: 0, clientX: 80, clientY: 70, bubbles: true, composed: true }));
+    await flush();
+    expect(container.style.transform).not.toBe(beforePanTransform);
+
+    // Reset zoom so box coordinates match client coordinates 1:1 for marquee tests
+    const resetZoomBtn = shadow.querySelector('[aria-label="Đưa ảnh về vừa khung"]') as HTMLButtonElement;
+    resetZoomBtn.click();
+    await flush();
+
+    // 2. Shift+Drag marquee from (10,10) to (70,70) selects box 0
+    stage.dispatchEvent(new MouseEvent('mousedown', { button: 0, shiftKey: true, clientX: 10, clientY: 10, bubbles: true, composed: true }));
+    await flush();
+    window.dispatchEvent(new MouseEvent('mousemove', { shiftKey: true, clientX: 70, clientY: 70, bubbles: true, composed: true }));
     await flush();
     expect(shadow.querySelector('.viewer-marquee-rect')).not.toBeNull();
-    window.dispatchEvent(new MouseEvent('mouseup', { button: 0, clientX: 70, clientY: 70, bubbles: true, composed: true }));
+    expect(shadow.querySelectorAll('svg rect.viewer-marquee-rect').length).toBe(1);
+    window.dispatchEvent(new MouseEvent('mouseup', { button: 0, shiftKey: true, clientX: 70, clientY: 70, bubbles: true, composed: true }));
     await flush();
 
     expect(shadow.querySelector('.viewer-marquee-rect')).toBeNull();
     expect(shadow.querySelector('.viewer-annot-hint')?.textContent).toContain('car · 40×40px');
 
-    // 2. Ctrl+Drag marquee from (110,110) to (170,170) adds box 1 into selection -> 2 selected
+    // 3. Ctrl+Drag marquee from (110,110) to (170,170) adds box 1 into selection -> 2 selected
     stage.dispatchEvent(new MouseEvent('mousedown', { button: 0, clientX: 110, clientY: 110, ctrlKey: true, bubbles: true, composed: true }));
     window.dispatchEvent(new MouseEvent('mousemove', { clientX: 170, clientY: 170, ctrlKey: true, bubbles: true, composed: true }));
     window.dispatchEvent(new MouseEvent('mouseup', { button: 0, clientX: 170, clientY: 170, ctrlKey: true, bubbles: true, composed: true }));
@@ -2506,35 +2531,34 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
 
     expect(shadow.querySelector('.viewer-annot-hint')?.textContent).toContain('Đã chọn 2 box');
 
-    // 3. Plain <3px click on empty canvas clears selection
+    // 4. Plain <3px click on empty canvas clears selection
     stage.dispatchEvent(new MouseEvent('mousedown', { button: 0, clientX: 5, clientY: 5, bubbles: true, composed: true }));
-    window.dispatchEvent(new MouseEvent('mouseup', { button: 0, clientX: 6, clientY: 6, bubbles: true, composed: true }));
+    stage.dispatchEvent(new MouseEvent('mouseup', { button: 0, clientX: 6, clientY: 6, bubbles: true, composed: true }));
     await flush();
 
-    expect(shadow.querySelector('.viewer-annot-hint')?.textContent).toContain('Kéo chọn nhiều box');
+    expect(shadow.querySelector('.viewer-annot-hint')?.textContent).toContain('Kéo ảnh tự do');
 
-    // 4. Zoom in, then verify Alt+Left-Drag and Middle-mouse drag still pan the image container
-    const zoomInBtn = shadow.querySelector('[aria-label="Phóng to"]') as HTMLButtonElement;
-    zoomInBtn.click();
+    // 5. Clicking "Chọn vùng nhiều box" button enables Marquee mode: plain left-drag draws 1 marquee rect and selects box 0
+    const marqueeBtn = shadow.querySelector('[aria-label="Chọn vùng nhiều box"]') as HTMLButtonElement;
+    marqueeBtn.click();
     await flush();
+    expect(marqueeBtn.classList.contains('active')).toBe(true);
 
-    const container = shadow.querySelector('.viewer-image-container') as HTMLDivElement;
-    const beforeAltTransform = container.style.transform;
-
-    stage.dispatchEvent(new MouseEvent('mousedown', { button: 0, altKey: true, clientX: 50, clientY: 50, bubbles: true, composed: true }));
-    stage.dispatchEvent(new MouseEvent('mousemove', { clientX: 80, clientY: 70, altKey: true, bubbles: true, composed: true }));
-    stage.dispatchEvent(new MouseEvent('mouseup', { button: 0, altKey: true, clientX: 80, clientY: 70, bubbles: true, composed: true }));
+    stage.dispatchEvent(new MouseEvent('mousedown', { button: 0, clientX: 10, clientY: 10, bubbles: true, composed: true }));
+    await flush();
+    window.dispatchEvent(new MouseEvent('mousemove', { clientX: 70, clientY: 70, bubbles: true, composed: true }));
+    await flush();
+    expect(shadow.querySelectorAll('svg rect.viewer-marquee-rect').length).toBe(1);
+    window.dispatchEvent(new MouseEvent('mouseup', { button: 0, clientX: 70, clientY: 70, bubbles: true, composed: true }));
     await flush();
 
     expect(shadow.querySelector('.viewer-marquee-rect')).toBeNull();
-    expect(container.style.transform).not.toBe(beforeAltTransform);
+    expect(shadow.querySelector('.viewer-annot-hint')?.textContent).toContain('car · 40×40px');
 
-    const beforeMidTransform = container.style.transform;
-    stage.dispatchEvent(new MouseEvent('mousedown', { button: 1, clientX: 80, clientY: 70, bubbles: true, composed: true }));
-    stage.dispatchEvent(new MouseEvent('mousemove', { clientX: 60, clientY: 55, bubbles: true, composed: true }));
-    stage.dispatchEvent(new MouseEvent('mouseup', { button: 1, clientX: 60, clientY: 55, bubbles: true, composed: true }));
+    // Esc exits Marquee mode back to normal Select
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
     await flush();
-
-    expect(container.style.transform).not.toBe(beforeMidTransform);
+    expect(marqueeBtn.classList.contains('active')).toBe(false);
+    expect((shadow.querySelector('[aria-label="Chọn"]') as HTMLButtonElement).classList.contains('active')).toBe(true);
   });
 });

@@ -116,6 +116,7 @@ export default function ViewerPage(props) {
   const [copyNotice, setCopyNotice] = createSignal(null)
   const [copiedBoxes, setCopiedBoxes] = createSignal([])
   const [drawMode, setDrawMode] = createSignal(false)
+  const [marqueeMode, setMarqueeMode] = createSignal(false)
   const [selectedDrawLabel, setSelectedDrawLabel] = createSignal('')
   const [drawDraft, setDrawDraft] = createSignal(null)
   const [resizeDraft, setResizeDraft] = createSignal(null)
@@ -985,6 +986,11 @@ export default function ViewerPage(props) {
           toggleDrawMode(false)
           return
         }
+        if (marqueeMode()) {
+          event.preventDefault()
+          toggleMarqueeMode(false)
+          return
+        }
         if (selectedBoxIndices().length > 0) {
           event.preventDefault()
           setSelectedBoxIndices([])
@@ -1046,6 +1052,14 @@ export default function ViewerPage(props) {
         if (canDrawBox()) {
           event.preventDefault()
           toggleDrawMode()
+          return
+        }
+      }
+
+      if (!event.ctrlKey && !event.metaKey && !event.altKey && event.key.toLowerCase() === 'm') {
+        if (canEditAnnotations()) {
+          event.preventDefault()
+          toggleMarqueeMode()
           return
         }
       }
@@ -1240,7 +1254,15 @@ export default function ViewerPage(props) {
       return
     }
 
-    if (showBoxes() && canEditAnnotations() && !drawMode() && !spacePanning() && !event.altKey && event.button === 0) {
+    if (
+      showBoxes() &&
+      canEditAnnotations() &&
+      !drawMode() &&
+      !spacePanning() &&
+      !event.altKey &&
+      event.button === 0 &&
+      (marqueeMode() || event.shiftKey || event.ctrlKey || event.metaKey)
+    ) {
       const pt = toImageCoords(event.clientX, event.clientY)
       if (pt) {
         event.preventDefault()
@@ -1810,6 +1832,7 @@ export default function ViewerPage(props) {
       setHoveredBoxIndex(null)
       setCopyDialogOpen(false)
       setDrawMode(false)
+      setMarqueeMode(false)
       cancelActiveDraw()
       cancelActiveResize()
       cancelActiveMarquee()
@@ -1823,12 +1846,27 @@ export default function ViewerPage(props) {
     setDrawMode(next)
     if (next) {
       setShowBoxes(true)
+      setMarqueeMode(false)
+      cancelActiveMarquee()
       setHoveredBoxIndex(null)
       setCopyDialogOpen(false)
       cancelActiveResize()
     } else {
       cancelActiveDraw()
       setCursorImagePos(null)
+    }
+  }
+
+  function toggleMarqueeMode(force) {
+    if (!canEditAnnotations()) return
+    const next = typeof force === 'boolean' ? force : !marqueeMode()
+    if (next) {
+      setShowBoxes(true)
+      if (drawMode()) toggleDrawMode(false)
+      setMarqueeMode(true)
+    } else {
+      setMarqueeMode(false)
+      cancelActiveMarquee()
     }
   }
 
@@ -2344,6 +2382,7 @@ export default function ViewerPage(props) {
         })
         appendBoxesToAnnotations([{ key: targetKey, box: result.box }])
         setDrawMode(false)
+      setMarqueeMode(false)
         cancelActiveDraw()
         setCursorImagePos(null)
         pushHistory({
@@ -3102,25 +3141,47 @@ export default function ViewerPage(props) {
               <Show when={canEditAnnotations() && (showBoxes() || drawMode() || copiedBoxes().length > 0)}>
                 <div class="viewer-annotation-bar" aria-label="Công cụ chỉnh sửa box">
                   <div class="viewer-annot-group">
-                    <Show when={canDrawBox()}>
-                      <div class="viewer-mode-group" role="group" aria-label="Chế độ chuột">
-                        <button
-                          type="button"
-                          class={`viewer-mode-btn ${!drawMode() ? 'active' : ''}`}
-                          onClick={() => toggleDrawMode(false)}
-                          aria-label="Chọn"
-                          aria-pressed={!drawMode()}
-                          title="Chế độ chọn box & kéo ảnh (Esc)"
-                        >
-                          <svg viewBox="0 0 16 16" width="14" height="14" fill="none" aria-hidden="true">
-                            <path
-                              d="M3.5 2.5L12.5 8.5L8.2 9.4L6.4 13.5L3.5 2.5Z"
-                              stroke="currentColor"
-                              stroke-width="1.4"
-                              stroke-linejoin="round"
-                            />
-                          </svg>
-                        </button>
+                    <div class="viewer-mode-group" role="group" aria-label="Chế độ chuột">
+                      <button
+                        type="button"
+                        class={`viewer-mode-btn ${!drawMode() && !marqueeMode() ? 'active' : ''}`}
+                        onClick={() => {
+                          if (drawMode()) toggleDrawMode(false)
+                          toggleMarqueeMode(false)
+                        }}
+                        aria-label="Chọn"
+                        aria-pressed={!drawMode() && !marqueeMode()}
+                        title="Chế độ chọn box & kéo ảnh (Esc)"
+                      >
+                        <svg viewBox="0 0 16 16" width="14" height="14" fill="none" aria-hidden="true">
+                          <path
+                            d="M3.5 2.5L12.5 8.5L8.2 9.4L6.4 13.5L3.5 2.5Z"
+                            stroke="currentColor"
+                            stroke-width="1.4"
+                            stroke-linejoin="round"
+                          />
+                        </svg>
+                      </button>
+                      <button
+                        type="button"
+                        class={`viewer-mode-btn ${marqueeMode() && !drawMode() ? 'active' : ''}`}
+                        onClick={() => toggleMarqueeMode()}
+                        aria-label="Chọn vùng nhiều box"
+                        aria-pressed={marqueeMode() && !drawMode()}
+                        title="Khoanh vùng chọn nhiều box (hoặc giữ Shift + kéo)"
+                        disabled={!canEditAnnotations()}
+                      >
+                        <svg viewBox="0 0 16 16" width="14" height="14" fill="none" aria-hidden="true">
+                          <path
+                            d="M2.5 4V2.5H4M7 2.5H9M12 2.5H13.5V4M13.5 7V9M13.5 12V13.5H12M9 13.5H7M4 13.5H2.5V12M2.5 9V7"
+                            stroke="currentColor"
+                            stroke-width="1.4"
+                            stroke-linecap="round"
+                            stroke-linejoin="round"
+                          />
+                        </svg>
+                      </button>
+                      <Show when={canDrawBox()}>
                         <button
                           type="button"
                           class={`viewer-mode-btn ${drawMode() ? 'active' : ''}`}
@@ -3142,7 +3203,9 @@ export default function ViewerPage(props) {
                             <path d="M12.5 1.5V5.5M10.5 3.5H14.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
                           </svg>
                         </button>
-                      </div>
+                      </Show>
+                    </div>
+                    <Show when={canDrawBox()}>
                       <label class="viewer-label-picker" title="Nhãn sẽ dùng khi vẽ box mới">
                         <span
                           class="viewer-label-dot"
@@ -3333,13 +3396,20 @@ export default function ViewerPage(props) {
                           <Show
                             when={selectedBoxes().length > 0}
                             fallback={
-                              <span>
-                                {`Kéo chọn nhiều box · Giữ chuột giữa/Alt kéo ảnh · ${
-                                  shortcuts().spaceToDraw && shortcuts().drawBox !== ' '
-                                    ? `Space / ${formatShortcutKey(shortcuts().drawBox)}`
-                                    : formatShortcutKey(shortcuts().drawBox)
-                                } vẽ · ${formatShortcutKey(shortcuts().deleteBox)} xóa`}
-                              </span>
+                              <Show
+                                when={marqueeMode()}
+                                fallback={
+                                  <span>
+                                    {`Kéo ảnh tự do · Shift+kéo hoặc nút Khoanh vùng chọn nhiều box · ${
+                                      shortcuts().spaceToDraw && shortcuts().drawBox !== ' '
+                                        ? `Space / ${formatShortcutKey(shortcuts().drawBox)}`
+                                        : formatShortcutKey(shortcuts().drawBox)
+                                    } vẽ · ${formatShortcutKey(shortcuts().deleteBox)} xóa`}
+                                  </span>
+                                }
+                              >
+                                <span>Khoanh vùng chọn nhiều box · Giữ Ctrl/Shift chọn thêm · Esc thoát</span>
+                              </Show>
                             }
                           >
                             <Show
@@ -3658,7 +3728,7 @@ export default function ViewerPage(props) {
                   aria-busy={imageLoadState() === 'loading'}
                   aria-label={`Xem ảnh ${displayedImage()?.name || ''}. Dùng mũi tên trái và phải để chuyển ảnh.`}
                   style={{
-                    cursor: (drawMode() && !spacePanning())
+                    cursor: ((drawMode() || marqueeMode()) && !spacePanning())
                       ? 'crosshair'
                       : (viewerTx().scale > 1 || spacePanning() ? 'grab' : 'default'),
                   }}
@@ -3997,29 +4067,6 @@ export default function ViewerPage(props) {
                               y={ytl()}
                               color={color()}
                               text={`${label()} · ${Math.round(w())}×${Math.round(h())}`}
-                            />
-                          )
-                        }}
-                      </Show>
-                      <Show when={marqueeDraft()}>
-                        {(draft) => {
-                          const xtl = () => Math.min(draft().startX, draft().currentX)
-                          const ytl = () => Math.min(draft().startY, draft().currentY)
-                          const w = () => Math.abs(draft().currentX - draft().startX)
-                          const h = () => Math.abs(draft().currentY - draft().startY)
-                          return (
-                            <rect
-                              class="viewer-marquee-rect"
-                              x={xtl()}
-                              y={ytl()}
-                              width={w()}
-                              height={h()}
-                              fill="rgba(59, 130, 246, 0.14)"
-                              stroke="#3b82f6"
-                              stroke-width={1}
-                              vector-effect="non-scaling-stroke"
-                              stroke-dasharray="4 3"
-                              style={{ 'pointer-events': 'none' }}
                             />
                           )
                         }}
