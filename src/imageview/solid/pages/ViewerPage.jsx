@@ -832,13 +832,19 @@ export default function ViewerPage(props) {
       const isSpaceKey = event.code === 'Space' || event.key === ' ' || event.key === 'Spacebar'
       const spaceConfiguredForDraw = currentShortcuts.spaceToDraw || currentShortcuts.drawBox === ' '
 
-      if (isSpaceKey && drawMode()) {
-        if (spaceConfiguredForDraw && !drawDraft() && !event.ctrlKey && !event.metaKey && !event.altKey) {
-          event.preventDefault()
-          if (!event.repeat) toggleDrawMode(false)
-          return
-        }
-        if (drawDraft() || !spaceConfiguredForDraw) {
+      if (isSpaceKey) {
+        if (drawMode()) {
+          if (spaceConfiguredForDraw && !drawDraft() && !event.ctrlKey && !event.metaKey && !event.altKey) {
+            event.preventDefault()
+            if (!event.repeat) toggleDrawMode(false)
+            return
+          }
+          if (drawDraft() || !spaceConfiguredForDraw) {
+            event.preventDefault()
+            if (!event.repeat) setSpacePanning(true)
+            return
+          }
+        } else if (!spaceConfiguredForDraw && !event.ctrlKey && !event.metaKey && !event.altKey) {
           event.preventDefault()
           if (!event.repeat) setSpacePanning(true)
           return
@@ -1096,10 +1102,10 @@ export default function ViewerPage(props) {
     }
 
     function onShortcutsChanged(event) {
-      if (event?.detail) {
-        setShortcuts(normalizeImageViewShortcuts(event.detail))
-      } else {
-        setShortcuts(loadImageViewShortcuts())
+      const next = event?.detail ? normalizeImageViewShortcuts(event.detail) : loadImageViewShortcuts()
+      setShortcuts(next)
+      if ((next.spaceToDraw || next.drawBox === ' ') && !drawDraft()) {
+        setSpacePanning(false)
       }
     }
 
@@ -1234,10 +1240,13 @@ export default function ViewerPage(props) {
       return
     }
 
-    if (event.shiftKey && !drawMode() && !spacePanning() && event.button === 0 && showBoxes() && canEditAnnotations()) {
+    if (showBoxes() && canEditAnnotations() && !drawMode() && !spacePanning() && !event.altKey && event.button === 0) {
       const pt = toImageCoords(event.clientX, event.clientY)
       if (pt) {
         event.preventDefault()
+        const additive = event.shiftKey || event.ctrlKey || event.metaKey
+        const startClientX = event.clientX
+        const startClientY = event.clientY
         cancelActiveMarquee()
         setMarqueeDraft({
           startX: pt.x,
@@ -1259,6 +1268,13 @@ export default function ViewerPage(props) {
           const draft = untrack(marqueeDraft)
           cancelActiveMarquee()
           if (!draft) return
+          if (Math.hypot(upEvent.clientX - startClientX, upEvent.clientY - startClientY) < 3) {
+            if (!additive) {
+              setSelectedBoxIndices([])
+              setCopyNotice(null)
+            }
+            return
+          }
           const endX = finalPt ? finalPt.x : draft.currentX
           const endY = finalPt ? finalPt.y : draft.currentY
           const mx1 = Math.min(draft.startX, endX)
@@ -1276,7 +1292,15 @@ export default function ViewerPage(props) {
               matchedIndices.push(i)
             }
           }
-          setSelectedBoxIndices(matchedIndices)
+          if (additive) {
+            setSelectedBoxIndices((prev) => {
+              const merged = new Set(prev)
+              for (const idx of matchedIndices) merged.add(idx)
+              return Array.from(merged)
+            })
+          } else {
+            setSelectedBoxIndices(matchedIndices)
+          }
           setCopyNotice(null)
         }
         window.addEventListener('mousemove', onWindowMouseMove)
@@ -1297,7 +1321,7 @@ export default function ViewerPage(props) {
       startX: event.clientX,
       startY: event.clientY,
       moved: false,
-      clearOnUp: event.button === 0 && !event.ctrlKey && !event.metaKey && !event.shiftKey,
+      clearOnUp: event.button === 0 && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey,
     }
     document.body.style.cursor = 'grabbing'
   }
@@ -3084,21 +3108,39 @@ export default function ViewerPage(props) {
                           type="button"
                           class={`viewer-mode-btn ${!drawMode() ? 'active' : ''}`}
                           onClick={() => toggleDrawMode(false)}
+                          aria-label="Chọn"
+                          aria-pressed={!drawMode()}
                           title="Chế độ chọn box & kéo ảnh (Esc)"
                         >
-                          Chọn
+                          <svg viewBox="0 0 16 16" width="14" height="14" fill="none" aria-hidden="true">
+                            <path
+                              d="M3.5 2.5L12.5 8.5L8.2 9.4L6.4 13.5L3.5 2.5Z"
+                              stroke="currentColor"
+                              stroke-width="1.4"
+                              stroke-linejoin="round"
+                            />
+                          </svg>
                         </button>
                         <button
                           type="button"
                           class={`viewer-mode-btn ${drawMode() ? 'active' : ''}`}
                           onClick={() => toggleDrawMode(true)}
+                          aria-label="Vẽ box"
+                          aria-pressed={drawMode()}
                           title={`Chế độ vẽ box mới (${
                             shortcuts().spaceToDraw && shortcuts().drawBox !== ' '
                               ? `Space / ${formatShortcutKey(shortcuts().drawBox)}`
                               : formatShortcutKey(shortcuts().drawBox)
                           })`}
                         >
-                          Vẽ box
+                          <svg viewBox="0 0 16 16" width="14" height="14" fill="none" aria-hidden="true">
+                            <path
+                              d="M3.7 4.5h6.6a1.2 1.2 0 0 1 1.2 1.2v6.6a1.2 1.2 0 0 1-1.2 1.2H3.7a1.2 1.2 0 0 1-1.2-1.2V5.7a1.2 1.2 0 0 1 1.2-1.2Z"
+                              stroke="currentColor"
+                              stroke-width="1.4"
+                            />
+                            <path d="M12.5 1.5V5.5M10.5 3.5H14.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
+                          </svg>
                         </button>
                       </div>
                       <label class="viewer-label-picker" title="Nhãn sẽ dùng khi vẽ box mới">
@@ -3107,7 +3149,6 @@ export default function ViewerPage(props) {
                           style={{ background: activeLabelOption()?.color || '#3b82f6' }}
                           aria-hidden="true"
                         />
-                        <span>Nhãn vẽ:</span>
                         <select
                           class="viewer-label-select"
                           value={activeLabelOption()?.name || ''}
@@ -3133,6 +3174,7 @@ export default function ViewerPage(props) {
                         class={`box-copy-btn ${copyDialogOpen() ? 'active' : ''}`}
                         disabled={selectedBoxes().length === 0 || remainingFramesCount() <= 0 || editBusy()}
                         onClick={openCopyDialog}
+                        aria-label={selectedBoxes().length > 1 ? `Copy liên tiếp ${selectedBoxes().length} box` : 'Copy liên tiếp'}
                         title={
                           selectedBoxes().length === 0
                             ? `Click chọn 1 hoặc nhiều box trên ảnh trước khi copy (${formatShortcutKey(shortcuts().copyConsecutive)})`
@@ -3143,13 +3185,21 @@ export default function ViewerPage(props) {
                                 : `Copy box đang chọn sang nhiều frame kế tiếp (${formatShortcutKey(shortcuts().copyConsecutive)})`
                         }
                       >
-                        Copy liên tiếp
+                        <svg viewBox="0 0 16 16" width="14" height="14" fill="none" aria-hidden="true">
+                          <path
+                            d="M3.7 4.5h5.6a1.2 1.2 0 0 1 1.2 1.2v5.6a1.2 1.2 0 0 1-1.2 1.2H3.7a1.2 1.2 0 0 1-1.2-1.2V5.7a1.2 1.2 0 0 1 1.2-1.2Z"
+                            stroke="currentColor"
+                            stroke-width="1.4"
+                          />
+                          <path d="M5.5 4.5V3a1 1 0 0 1 1-1h6.5a1 1 0 0 1 1 1v6.5a1 1 0 0 1-1 1h-1.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
+                        </svg>
                       </button>
                       <button
                         type="button"
                         class="box-remember-btn"
                         disabled={selectedBoxes().length === 0 || editBusy()}
                         onClick={handleRememberBox}
+                        aria-label={selectedBoxes().length > 1 ? `Ghi nhớ ${selectedBoxes().length} box` : 'Ghi nhớ box'}
                         title={
                           selectedBoxes().length === 0
                             ? `Click chọn 1 hoặc nhiều box trên ảnh để ghi nhớ (${formatShortcutKey(shortcuts().rememberBox)})`
@@ -3158,7 +3208,14 @@ export default function ViewerPage(props) {
                               : `Ghi nhớ box đang chọn để dán thủ công sang các ảnh bất kỳ (${formatShortcutKey(shortcuts().rememberBox)})`
                         }
                       >
-                        {selectedBoxes().length > 1 ? `Ghi nhớ ${selectedBoxes().length} box` : 'Ghi nhớ box'}
+                        <svg viewBox="0 0 16 16" width="14" height="14" fill="none" aria-hidden="true">
+                          <path
+                            d="M4 2.5h8a1 1 0 0 1 1 1v10.5l-5-3-5 3V3.5a1 1 0 0 1 1-1Z"
+                            stroke="currentColor"
+                            stroke-width="1.4"
+                            stroke-linejoin="round"
+                          />
+                        </svg>
                       </button>
                     </Show>
                     <Show when={canDeleteBox() && showBoxes()}>
@@ -3171,6 +3228,7 @@ export default function ViewerPage(props) {
                           editBusy()
                         }
                         onClick={() => void handleDeleteSelectedBoxes()}
+                        aria-label={selectedBoxes().length > 1 ? `Xóa ${selectedBoxes().length} box` : 'Xóa box'}
                         title={
                           selectedBoxes().length === 0
                             ? `Click chọn 1 hoặc nhiều box trên ảnh để xóa (${formatShortcutKey(shortcuts().deleteBox)})`
@@ -3179,7 +3237,15 @@ export default function ViewerPage(props) {
                               : `Xóa box đang chọn trên CVAT (${formatShortcutKey(shortcuts().deleteBox)})`
                         }
                       >
-                        {selectedBoxes().length > 1 ? `Xóa ${selectedBoxes().length} box` : 'Xóa box'}
+                        <svg viewBox="0 0 16 16" width="14" height="14" fill="none" aria-hidden="true">
+                          <path
+                            d="M3 4.5h10M6 4.5V3a.8.8 0 0 1 .8-.8h2.4a.8.8 0 0 1 .8.8v1.5M5 4.5l.6 8.2a1 1 0 0 0 1 .9h2.8a1 1 0 0 0 1-.9L11 4.5"
+                            stroke="currentColor"
+                            stroke-width="1.4"
+                            stroke-linecap="round"
+                            stroke-linejoin="round"
+                          />
+                        </svg>
                       </button>
                     </Show>
                     <Show when={canResizeBox() && showBoxes() && selectedBoxes().length === 1 && selectedBox() && labelOptions().length > 0}>
@@ -3221,17 +3287,26 @@ export default function ViewerPage(props) {
                           class="box-paste-btn"
                           disabled={editBusy()}
                           onClick={handlePasteBox}
+                          aria-label={
+                            editBusy()
+                              ? 'Đang xử lý…'
+                              : copiedBoxes().length === 1
+                                ? `Dán "${copiedBoxes()[0].label}"`
+                                : `Dán ${copiedBoxes().length} box`
+                          }
                           title={
                             copiedBoxes().length === 1
                               ? `Dán "${copiedBoxes()[0].label}" vào ảnh đang xem (Ctrl+V)`
                               : `Dán ${copiedBoxes().length} box vào ảnh đang xem (Ctrl+V)`
                           }
                         >
-                          {editBusy()
-                            ? 'Đang xử lý…'
-                            : copiedBoxes().length === 1
-                              ? `Dán "${copiedBoxes()[0].label}"`
-                              : `Dán ${copiedBoxes().length} box`}
+                          <svg viewBox="0 0 16 16" width="14" height="14" fill="none" aria-hidden="true">
+                            <path d="M6 2.5h4v2H6z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" />
+                            <path d="M6 3.5H4a1 1 0 0 0-1 1v9a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1v-9a1 1 0 0 0-1-1h-2" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" />
+                          </svg>
+                          <Show when={copiedBoxes().length > 1}>
+                            <span class="box-paste-count">{copiedBoxes().length}</span>
+                          </Show>
                         </button>
                         <button
                           type="button"
@@ -3259,17 +3334,17 @@ export default function ViewerPage(props) {
                             when={selectedBoxes().length > 0}
                             fallback={
                               <span>
-                                Hover/click box để sửa ·{' '}
-                                {shortcuts().spaceToDraw && shortcuts().drawBox !== ' '
-                                  ? `Space / ${formatShortcutKey(shortcuts().drawBox)}`
-                                  : formatShortcutKey(shortcuts().drawBox)}{' '}
-                                vẽ · {formatShortcutKey(shortcuts().hideBox)} ẩn box · {formatShortcutKey(shortcuts().toggleAllBoxes)} ẩn tất cả · Del xóa · Ctrl+Z hoàn tác
+                                {`Kéo chọn nhiều box · Giữ chuột giữa/Alt kéo ảnh · ${
+                                  shortcuts().spaceToDraw && shortcuts().drawBox !== ' '
+                                    ? `Space / ${formatShortcutKey(shortcuts().drawBox)}`
+                                    : formatShortcutKey(shortcuts().drawBox)
+                                } vẽ · ${formatShortcutKey(shortcuts().deleteBox)} xóa`}
                               </span>
                             }
                           >
                             <Show
                               when={selectedBoxes().length === 1 && selectedBox()}
-                              fallback={<span>Đã chọn {selectedBoxes().length} box · Ctrl+A chọn hết · Shift+kéo khoanh vùng</span>}
+                              fallback={<span>{`Đã chọn ${selectedBoxes().length} box · Ctrl+A chọn hết · Ctrl/Shift+kéo chọn thêm`}</span>}
                             >
                               <span>
                                 {selectedBox().label} · {Math.round(selectedBox().xbr - selectedBox().xtl)}×{Math.round(selectedBox().ybr - selectedBox().ytl)}px
@@ -3430,7 +3505,7 @@ export default function ViewerPage(props) {
                           : `Copy ${selectedBoxes().length} box`}
                       </strong>
                       <span class="copy-box-sub">
-                        Từ vị trí {viewerIndex() + 1}/{viewerImages().length} (Frame {displayedFrameName()})
+                        {`Từ vị trí ${viewerIndex() + 1}/${viewerImages().length} (Frame ${displayedFrameName()})`}
                       </span>
                     </div>
                     <div class="copy-box-row">
@@ -3445,16 +3520,15 @@ export default function ViewerPage(props) {
                         disabled={editBusy()}
                         autofocus
                       />
-                      <span class="copy-box-max">/ tối đa {remainingFramesCount()}</span>
+                      <span class="copy-box-max">{`/ tối đa ${remainingFramesCount()}`}</span>
                     </div>
                     <Show when={copyPreviewTargets().length > 0}>
                       <div class="copy-box-preview">
-                        Thứ tự app: vị trí {viewerIndex() + 2} → {viewerIndex() + 1 + clampedCopyCount()} (
-                        Frame {copyPreviewTargets()[0]?.frameId ?? viewerIndex() + 2}
-                        <Show when={copyPreviewTargets().length > 1}>
-                          {' '}→ Frame {copyPreviewTargets()[copyPreviewTargets().length - 1]?.frameId ?? viewerIndex() + 1 + clampedCopyCount()}
-                        </Show>
-                        )
+                        {`Thứ tự app: vị trí ${viewerIndex() + 2} → ${viewerIndex() + 1 + clampedCopyCount()} (${
+                          copyPreviewTargets().length > 1
+                            ? `Frame ${copyPreviewTargets()[0]?.frameId ?? viewerIndex() + 2} → Frame ${copyPreviewTargets()[copyPreviewTargets().length - 1]?.frameId ?? viewerIndex() + 1 + clampedCopyCount()}`
+                            : `Frame ${copyPreviewTargets()[0]?.frameId ?? viewerIndex() + 2}`
+                        })`}
                       </div>
                     </Show>
                     <label class="copy-box-checkbox">
@@ -4015,7 +4089,7 @@ export default function ViewerPage(props) {
                 <Show when={imageLoadState() === 'loading'}>
                   <div class="viewer-loading" role="status" aria-live="polite">
                     <span class="loading-spinner loading-spinner-small" aria-hidden="true" />
-                    <span>Đang tải Frame {activeImage()?.frameId ?? viewerIndex() + 1}…</span>
+                    <span>{`Đang tải Frame ${activeImage()?.frameId ?? viewerIndex() + 1}…`}</span>
                   </div>
                 </Show>
 

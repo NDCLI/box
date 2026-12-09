@@ -67,4 +67,42 @@ describe('LocaleProvider', () => {
     expect(translate('Đã hoàn tác: vẽ "car" (Frame 5).', 'en')).toBe('Undid: draw "car" (Frame 5).');
     expect(translate('Làm lại: xóa "car" (Frame 5) (Ctrl+Y)', 'en')).toBe('Redo: delete "car" (Frame 5) (Ctrl+Y)');
   });
+
+  it('translates ImageView toolbar, shortcuts, hints, and dynamic patterns cleanly between en and vi', () => {
+    expect(translate('Show Boxes', 'en')).toBe('Show boxes');
+    expect(translate('Hide Boxes', 'en')).toBe('Hide boxes');
+    expect(translate('Show Boxes', 'vi')).toBe('Hiện box');
+    expect(translate('Hide Boxes', 'vi')).toBe('Ẩn box');
+
+    expect(translate('Theo Frame', 'en')).toBe('By Frame');
+    expect(translate('Phím tắt', 'en')).toBe('Shortcuts');
+    expect(translate('Toàn màn hình', 'en')).toBe('Fullscreen');
+    expect(translate('Thoát toàn màn hình', 'en')).toBe('Exit fullscreen');
+    expect(translate('Sắp xếp theo Frame', 'en')).toBe('Sort by frame');
+    expect(translate('Ẩn box lẻ', 'en')).toBe('Hide box');
+    expect(translate('Ẩn/hiện tất cả box', 'en')).toBe('Toggle all boxes');
+    expect(translate('Dùng phím Space để vẽ box', 'en')).toBe('Use Space to draw box');
+    expect(translate('Phím tắt ImageView', 'en')).toBe('ImageView Shortcuts');
+    expect(translate('Nhấn phím…', 'en')).toBe('Press a key…');
+    expect(translate('Mặc định', 'en')).toBe('Reset defaults');
+    expect(
+      translate('Ctrl+Z Hoàn tác · Ctrl+Y Làm lại · Ctrl+V Dán · Ctrl+A Chọn tất cả · Esc Hủy', 'en'),
+    ).toBe('Ctrl+Z Undo · Ctrl+Y Redo · Ctrl+V Paste · Ctrl+A Select all · Esc Cancel');
+
+    expect(translate('Vẽ box mới (Space / N)', 'en')).toBe('Draw new box (Space / N)');
+    expect(translate('Hiện 2 box ẩn (T + H)', 'en')).toBe('Show 2 hidden boxes (T + H)');
+    expect(translate('Hiện 1 box ẩn (T + H)', 'en')).toBe('Show 1 hidden box (T + H)');
+    expect(translate('Đã ẩn box "car" (nhấn T + H để hiện lại).', 'en')).toBe(
+      'Hid box "car" (press T + H to show again).',
+    );
+    expect(
+      translate('Kéo chọn nhiều box · Giữ chuột giữa/Alt kéo ảnh · Space / N vẽ · Del xóa', 'en'),
+    ).toBe('Drag to select multiple boxes · Hold middle-click/Alt to pan · Space / N draw · Del delete');
+    expect(translate('Đã chọn 3 box · Ctrl+A chọn hết · Ctrl/Shift+kéo chọn thêm', 'en')).toBe(
+      'Selected 3 boxes · Ctrl+A select all · Ctrl/Shift+drag to add',
+    );
+    expect(translate('Từ vị trí 2/10 (Frame 5)', 'en')).toBe('From position 2/10 (Frame 5)');
+    expect(translate('Đổi phím tắt cho Ẩn box lẻ', 'en')).toBe('Change shortcut for Hide box');
+    expect(translate('Đã hoàn tác: Di chuyển box "car".', 'en')).toBe('Undid: move box "car".');
+  });
 });

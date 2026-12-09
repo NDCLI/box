@@ -232,9 +232,41 @@ const english: Record<string, string> = {
   'Box này chưa có ID server từ CVAT, hãy tải lại trước khi xóa.': 'This box does not have a CVAT server ID yet; reload before deleting.',
   'Frame hiện tại không có Frame ID CVAT hợp lệ.': 'The current frame does not have a valid CVAT Frame ID.',
   'Tọa độ box vừa vẽ không hợp lệ.': 'Drawn box coordinates are invalid.',
+  'Show Boxes': 'Show boxes',
+  'Hide Boxes': 'Hide boxes',
+  'Theo Frame': 'By Frame',
+  'Ẩn box lẻ': 'Hide box',
+  'Ẩn/hiện tất cả box': 'Toggle all boxes',
+  'Ảnh sau': 'Next image',
+  'Sắp xếp theo Frame': 'Sort by frame',
+  'Toàn màn hình': 'Fullscreen',
+  'Thoát toàn màn hình': 'Exit fullscreen',
+  'Thoát toàn màn hình (Esc)': 'Exit fullscreen (Esc)',
+  'Cài đặt phím tắt ImageView': 'ImageView Shortcuts',
+  'Phím tắt ImageView': 'ImageView Shortcuts',
+  'Khôi phục phím tắt mặc định': 'Reset default shortcuts',
+  'Mặc định': 'Reset defaults',
+  'Dùng phím Space để vẽ box': 'Use Space to draw box',
+  'Nhấn phím…': 'Press a key…',
+  'Nhấn phím mới (Esc để hủy)': 'Press a key (Esc to cancel)',
+  'Ctrl+Z Hoàn tác · Ctrl+Y Làm lại · Ctrl+V Dán · Ctrl+A Chọn tất cả · Esc Hủy': 'Ctrl+Z Undo · Ctrl+Y Redo · Ctrl+V Paste · Ctrl+A Select all · Esc Cancel',
+  'Thanh công cụ xem ảnh': 'Image viewer toolbar',
+  'Điều hướng ảnh': 'Image navigation',
+  'Thu phóng': 'Zoom controls',
+  'Tab preview chưa có dữ liệu ảnh': 'No image data in preview tab',
+  'Quay lại tab chính và bấm vào một ảnh để nạp danh sách vào đây.': 'Go back to the main tab and click an image to load the list here.',
+  'Đổi nhãn box đang chọn': 'Change selected box label',
+  'Đổi nhãn box đang chọn (hoặc nhấn phím 1-9)': 'Change selected box label (or press keys 1-9)',
+  'Đang copy…': 'Copying…',
+  'Tìm kiếm ảnh theo tên hoặc ID annotation': 'Search images by name or annotation ID',
+  'Dán hoặc nhập tên ảnh để tìm...': 'Paste or enter image name to search...',
+  'Tìm kiếm tên ảnh': 'Search image name',
+  'Không tải được ảnh.': 'Unable to load image.',
 };
 
 const vietnamese: Record<string, string> = {
+  'Show Boxes': 'Hiện box',
+  'Hide Boxes': 'Ẩn box',
   'First ID': 'ID đầu tiên', 'Last ID': 'ID cuối cùng', '(Exclude)': '(Loại trừ)',
   '(Duplicate)': '(Trùng lặp)', '(Total Box)': '(Tổng box)', 'frames': 'khung hình',
   'Frame Skip': 'Frame Skip', '(Passed Frame)': '(Frame được bỏ qua)',
@@ -248,13 +280,71 @@ function translateHistoryActionLabel(label: string): string {
   return label
     .replace(/^vẽ "/, 'draw "')
     .replace(/^xóa "/, 'delete "')
+    .replace(/^xóa (\d+) box\b/, 'delete $1 boxes')
     .replace(/^dán "/, 'paste "')
+    .replace(/^dán (\d+) box\b/, 'paste $1 boxes')
     .replace(/^copy "/, 'copy "')
-    .replace(/\((\d+) frame\)$/, '($1 frames)');
+    .replace(/^copy (\d+) box\b/, 'copy $1 boxes')
+    .replace(/^Di chuyển box "/, 'move box "')
+    .replace(/^Đổi kích thước box "/, 'resize box "')
+    .replace(/^Đổi nhãn "/, 'change label "')
+    .replace(/\((\d+) frame\)$/, (_, n) => `(${n} ${n === '1' ? 'frame' : 'frames'})`);
 }
 
 function translateDynamic(source: string): string {
   if (english[source]) return english[source];
+  const patternRules: Array<[RegExp, (...args: string[]) => string]> = [
+    [/^Vẽ box mới \((.+)\)$/, (_, k) => `Draw new box (${k})`],
+    [/^Chế độ vẽ box mới \((.+)\)$/, (_, k) => `Draw new box mode (${k})`],
+    [/^Đang sắp xếp theo thứ tự mặc định của server CVAT \(bấm để tắt\) \((.+)\)$/, (_, k) => `Sorting by CVAT server frame order (click to turn off) (${k})`],
+    [/^Đang sắp xếp theo thứ tự hiện tại \(bấm để bật thứ tự mặc định của server CVAT\) \((.+)\)$/, (_, k) => `Sorting by current order (click to sort by CVAT server frame order) (${k})`],
+    [/^Đổi phím tắt cho (.+)$/, (_, label) => `Change shortcut for ${translateDynamic(label)}`],
+    [/^Hiện (\d+) box ẩn \((.+)\)$/, (_, n, k) => `Show ${n} hidden ${n === '1' ? 'box' : 'boxes'} (${k})`],
+    [/^Hiện lại tất cả box đang ẩn trên frame này \((.+)\)$/, (_, k) => `Show all hidden boxes on this frame (${k})`],
+    [/^Đã ẩn box "(.+)" \(nhấn (.+) để hiện lại\)\.$/, (_, label, k) => `Hid box "${label}" (press ${k} to show again).`],
+    [/^Đã ẩn (\d+) box \(nhấn (.+) để hiện lại\)\.$/, (_, n, k) => `Hid ${n} boxes (press ${k} to show again).`],
+    [/^Đã hiện lại (\d+) box ẩn trên frame này\.$/, (_, n) => `Restored ${n} hidden ${n === '1' ? 'box' : 'boxes'} on this frame.`],
+    [/^Copy liên tiếp (\d+) box$/, (_, n) => `Copy ${n} boxes consecutively`],
+    [/^Click chọn 1 hoặc nhiều box trên ảnh trước khi copy \((.+)\)$/, (_, k) => `Click to select 1 or more boxes on the image before copying (${k})`],
+    [/^Copy (\d+) box đang chọn sang nhiều frame kế tiếp \((.+)\)$/, (_, n, k) => `Copy ${n} selected boxes to consecutive next frames (${k})`],
+    [/^Copy box đang chọn sang nhiều frame kế tiếp \((.+)\)$/, (_, k) => `Copy selected box to consecutive next frames (${k})`],
+    [/^Ghi nhớ (\d+) box$/, (_, n) => `Remember ${n} boxes`],
+    [/^Click chọn 1 hoặc nhiều box trên ảnh để ghi nhớ \((.+)\)$/, (_, k) => `Click to select 1 or more boxes on the image to remember (${k})`],
+    [/^Ghi nhớ (\d+) box đang chọn để dán thủ công sang các ảnh bất kỳ \((.+)\)$/, (_, n, k) => `Remember ${n} selected boxes to paste manually onto any frame (${k})`],
+    [/^Ghi nhớ box đang chọn để dán thủ công sang các ảnh bất kỳ \((.+)\)$/, (_, k) => `Remember selected box to paste manually onto any frame (${k})`],
+    [/^Xóa (\d+) box$/, (_, n) => `Delete ${n} boxes`],
+    [/^Click chọn 1 hoặc nhiều box trên ảnh để xóa \((.+)\)$/, (_, k) => `Click to select 1 or more boxes on the image to delete (${k})`],
+    [/^Xóa (\d+) box đang chọn trên CVAT \((.+)\)$/, (_, n, k) => `Delete ${n} selected boxes in CVAT (${k})`],
+    [/^Xóa box đang chọn trên CVAT \((.+)\)$/, (_, k) => `Delete selected box in CVAT (${k})`],
+    [/^Dán (\d+) box$/, (_, n) => `Paste ${n} boxes`],
+    [/^Dán (\d+) box vào ảnh đang xem \(Ctrl\+V\)$/, (_, n) => `Paste ${n} boxes into current image (Ctrl+V)`],
+    [/^Đã ghi nhớ (\d+) box\. Chuyển tới ảnh cần dán rồi bấm "Dán \d+ box"\.$/, (_, n) => `Remembered ${n} boxes. Go to target frame and press Paste.`],
+    [/^Kéo chọn nhiều box · Giữ chuột giữa\/Alt kéo ảnh · (.+) vẽ · (.+) xóa$/, (_, drawKey, delKey) => `Drag to select multiple boxes · Hold middle-click/Alt to pan · ${drawKey} draw · ${delKey} delete`],
+    [/^Đã chọn (\d+) box · Ctrl\+A chọn hết · Ctrl\/Shift\+kéo chọn thêm$/, (_, n) => `Selected ${n} boxes · Ctrl+A select all · Ctrl/Shift+drag to add`],
+    [/^Đã di chuyển box "(.+)"\.$/, (_, label) => `Moved box "${label}".`],
+    [/^Đã cập nhật kích thước box "(.+)"\.$/, (_, label) => `Resized box "${label}".`],
+    [/^Đã đổi nhãn box thành "(.+)"\.$/, (_, label) => `Changed box label to "${label}".`],
+    [/^Đã xóa (\d+) box trên Frame (.+)\.$/, (_, n, frame) => `Deleted ${n} boxes on Frame ${frame}.`],
+    [/^Frame (.+) đã có box giống hệt\.$/, (_, frame) => `Frame ${frame} already has an identical box.`],
+    [/^Frame (.+) đã có tất cả (\d+) box giống hệt\.$/, (_, frame, n) => `Frame ${frame} already has all ${n} identical boxes.`],
+    [/^Đã dán (\d+) box vào Frame (.+) \(bỏ qua (\d+) box trùng\)\.$/, (_, n, frame, skipped) => `Pasted ${n} boxes into Frame ${frame} (skipped ${skipped} duplicates).`],
+    [/^Đã dán (\d+) box vào Frame (.+)\.$/, (_, n, frame) => `Pasted ${n} boxes into Frame ${frame}.`],
+    [/^Cả (\d+) frame kế tiếp đã có box giống hệt\.$/, (_, n) => `All ${n} next frames already have an identical box.`],
+    [/^Cả (\d+) frame kế tiếp đã có tất cả (\d+) box giống hệt\.$/, (_, n, b) => `All ${n} next frames already have all ${b} identical boxes.`],
+    [/^Đã copy (\d+) box sang (\d+) frame \(bỏ qua (\d+) box trùng\)\.$/, (_, n, f, skipped) => `Copied ${n} boxes to ${f} frames (skipped ${skipped} duplicates).`],
+    [/^Đã copy (\d+) box sang (\d+) frame kế tiếp \((\d+) box\)\.$/, (_, b, f, n) => `Copied ${b} boxes to next ${f} frames (${n} boxes).`],
+    [/^Copy (\d+) box$/, (_, n) => `Copy ${n} boxes`],
+    [/^Từ vị trí (\d+)\/(\d+) \(Frame (.+)\)$/, (_, i, total, f) => `From position ${i}/${total} (Frame ${f})`],
+    [/^\/ tối đa (\d+)$/, (_, n) => `/ max ${n}`],
+    [/^Thứ tự app: vị trí (\d+) → (\d+) \((.+)\)$/, (_, a, b, frames) => `App order: position ${a} → ${b} (${frames})`],
+    [/^Copy sang (\d+) frame$/, (_, n) => `Copy to ${n} ${n === '1' ? 'frame' : 'frames'}`],
+    [/^Đang tải Frame (.+)…$/, (_, f) => `Loading Frame ${f}…`],
+    [/^Xem ảnh (.*)\. Dùng mũi tên trái và phải để chuyển ảnh\.$/, (_, name) => `Viewing image ${name}. Use left and right arrows to switch images.`],
+  ];
+  for (const [pattern, formatter] of patternRules) {
+    const match = source.match(pattern);
+    if (match) return formatter(...match);
+  }
   const historyTooltipMatch = source.match(/^(Hoàn tác|Làm lại): (.+) \((Ctrl\+[ZY])\)$/);
   if (historyTooltipMatch) {
     const verb = historyTooltipMatch[1] === 'Hoàn tác' ? 'Undo' : 'Redo';

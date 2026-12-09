@@ -166,7 +166,11 @@ export default function SettingsPanel() {
       }
     } catch (error) {
       setUpdateProgress(null);
-      setMessage(error instanceof Error ? error.message : 'Không kiểm tra được cập nhật.');
+      setMessage(
+        error instanceof Error
+          ? error.message
+          : (vi ? 'Không kiểm tra được cập nhật.' : 'Unable to check for updates.'),
+      );
     } finally {
       setChecking(false);
     }

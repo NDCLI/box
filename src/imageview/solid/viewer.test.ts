@@ -2024,7 +2024,9 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
 
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'c', ctrlKey: true, bubbles: true, composed: true }));
     await flush();
-    expect(shadow.querySelector('.box-paste-btn')?.textContent?.trim()).toBe('Dán "car"');
+    const pasteBtn = shadow.querySelector('.box-paste-btn') as HTMLButtonElement;
+    expect(pasteBtn.getAttribute('aria-label')).toBe('Dán "car"');
+    expect(pasteBtn.querySelector('svg')).not.toBeNull();
 
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, composed: true }));
     await flush();
@@ -2180,7 +2182,8 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
 
     // Memorize 2 boxes
     const rememberBtn = shadow.querySelector('.box-remember-btn') as HTMLButtonElement;
-    expect(rememberBtn.textContent?.trim()).toBe('Ghi nhớ 2 box');
+    expect(rememberBtn.getAttribute('aria-label')).toBe('Ghi nhớ 2 box');
+    expect(rememberBtn.querySelector('svg')).not.toBeNull();
     rememberBtn.click();
     await flush();
 
@@ -2189,7 +2192,8 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
     await flush();
     expect(shadow.textContent).toContain('2 / 3');
     const pasteBtn = shadow.querySelector('.box-paste-btn') as HTMLButtonElement;
-    expect(pasteBtn.textContent?.trim()).toBe('Dán 2 box');
+    expect(pasteBtn.getAttribute('aria-label')).toBe('Dán 2 box');
+    expect(pasteBtn.querySelector('.box-paste-count')?.textContent?.trim()).toBe('2');
     pasteBtn.click();
     await flush();
 
@@ -2418,5 +2422,119 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
     expect(Number(rolledBackRect.getAttribute('width'))).toBeCloseTo(70, 1);
     expect(Number(rolledBackRect.getAttribute('height'))).toBeCloseTo(80, 1);
     expect(shadow.textContent).toContain('Patch failed');
+  });
+
+  it('renders compact CVAT-style icon buttons in .viewer-annotation-bar with accessible labels and tooltips', async () => {
+    const { source } = createMockSource();
+    handle = mountViewer(host, source);
+    await flush();
+
+    const shadow = host.shadowRoot!;
+    (shadow.querySelector('.box-toggle-btn') as HTMLButtonElement).click();
+    await flush();
+
+    const modeBtns = shadow.querySelectorAll('.viewer-mode-btn');
+    expect(modeBtns.length).toBe(2);
+    expect(modeBtns[0].getAttribute('aria-label')).toBe('Chọn');
+    expect(modeBtns[0].getAttribute('title')).toContain('(Esc)');
+    expect(modeBtns[0].querySelector('svg')).not.toBeNull();
+    expect(modeBtns[1].getAttribute('aria-label')).toBe('Vẽ box');
+    expect(modeBtns[1].querySelector('svg')).not.toBeNull();
+
+    const copyBtn = shadow.querySelector('.box-copy-btn') as HTMLButtonElement;
+    const rememberBtn = shadow.querySelector('.box-remember-btn') as HTMLButtonElement;
+    const deleteBtn = shadow.querySelector('.box-delete-btn') as HTMLButtonElement;
+    expect(copyBtn.getAttribute('aria-label')).toBe('Copy liên tiếp');
+    expect(copyBtn.querySelector('svg')).not.toBeNull();
+    expect(rememberBtn.getAttribute('aria-label')).toBe('Ghi nhớ box');
+    expect(rememberBtn.querySelector('svg')).not.toBeNull();
+    expect(deleteBtn.getAttribute('aria-label')).toBe('Xóa box');
+    expect(deleteBtn.querySelector('svg')).not.toBeNull();
+    // Redundant "Nhãn vẽ:" prefix removed from label picker
+    expect(shadow.querySelector('.viewer-label-picker')?.textContent?.trim()).not.toContain('Nhãn vẽ:');
+  });
+
+  it('supports direct left-drag marquee selection in Select mode without Shift, additive Ctrl/Shift+Drag, and Alt/Middle-mouse pan', async () => {
+    const { source } = createMockSource();
+    source.annotations.images['0'].boxes = [
+      {
+        serverShapeId: 10,
+        label: 'car',
+        labelId: 1,
+        xtl: 20,
+        ytl: 20,
+        xbr: 60,
+        ybr: 60,
+        serverPayload: { id: 10, label_id: 1, frame: 0, type: 'rectangle', points: [20, 20, 60, 60] },
+      },
+      {
+        serverShapeId: 11,
+        label: 'person',
+        labelId: 2,
+        xtl: 120,
+        ytl: 120,
+        xbr: 160,
+        ybr: 160,
+        serverPayload: { id: 11, label_id: 2, frame: 0, type: 'rectangle', points: [120, 120, 160, 160] },
+      },
+    ];
+    handle = mountViewer(host, source);
+    await flush();
+
+    const shadow = host.shadowRoot!;
+    const stage = mockStageBounds(shadow);
+    (shadow.querySelector('.box-toggle-btn') as HTMLButtonElement).click();
+    await flush();
+
+    // 1. Direct left-drag marquee (no Shift) from (10,10) to (70,70) selects box 0
+    stage.dispatchEvent(new MouseEvent('mousedown', { button: 0, clientX: 10, clientY: 10, bubbles: true, composed: true }));
+    await flush();
+    window.dispatchEvent(new MouseEvent('mousemove', { clientX: 70, clientY: 70, bubbles: true, composed: true }));
+    await flush();
+    expect(shadow.querySelector('.viewer-marquee-rect')).not.toBeNull();
+    window.dispatchEvent(new MouseEvent('mouseup', { button: 0, clientX: 70, clientY: 70, bubbles: true, composed: true }));
+    await flush();
+
+    expect(shadow.querySelector('.viewer-marquee-rect')).toBeNull();
+    expect(shadow.querySelector('.viewer-annot-hint')?.textContent).toContain('car · 40×40px');
+
+    // 2. Ctrl+Drag marquee from (110,110) to (170,170) adds box 1 into selection -> 2 selected
+    stage.dispatchEvent(new MouseEvent('mousedown', { button: 0, clientX: 110, clientY: 110, ctrlKey: true, bubbles: true, composed: true }));
+    window.dispatchEvent(new MouseEvent('mousemove', { clientX: 170, clientY: 170, ctrlKey: true, bubbles: true, composed: true }));
+    window.dispatchEvent(new MouseEvent('mouseup', { button: 0, clientX: 170, clientY: 170, ctrlKey: true, bubbles: true, composed: true }));
+    await flush();
+
+    expect(shadow.querySelector('.viewer-annot-hint')?.textContent).toContain('Đã chọn 2 box');
+
+    // 3. Plain <3px click on empty canvas clears selection
+    stage.dispatchEvent(new MouseEvent('mousedown', { button: 0, clientX: 5, clientY: 5, bubbles: true, composed: true }));
+    window.dispatchEvent(new MouseEvent('mouseup', { button: 0, clientX: 6, clientY: 6, bubbles: true, composed: true }));
+    await flush();
+
+    expect(shadow.querySelector('.viewer-annot-hint')?.textContent).toContain('Kéo chọn nhiều box');
+
+    // 4. Zoom in, then verify Alt+Left-Drag and Middle-mouse drag still pan the image container
+    const zoomInBtn = shadow.querySelector('[aria-label="Phóng to"]') as HTMLButtonElement;
+    zoomInBtn.click();
+    await flush();
+
+    const container = shadow.querySelector('.viewer-image-container') as HTMLDivElement;
+    const beforeAltTransform = container.style.transform;
+
+    stage.dispatchEvent(new MouseEvent('mousedown', { button: 0, altKey: true, clientX: 50, clientY: 50, bubbles: true, composed: true }));
+    stage.dispatchEvent(new MouseEvent('mousemove', { clientX: 80, clientY: 70, altKey: true, bubbles: true, composed: true }));
+    stage.dispatchEvent(new MouseEvent('mouseup', { button: 0, altKey: true, clientX: 80, clientY: 70, bubbles: true, composed: true }));
+    await flush();
+
+    expect(shadow.querySelector('.viewer-marquee-rect')).toBeNull();
+    expect(container.style.transform).not.toBe(beforeAltTransform);
+
+    const beforeMidTransform = container.style.transform;
+    stage.dispatchEvent(new MouseEvent('mousedown', { button: 1, clientX: 80, clientY: 70, bubbles: true, composed: true }));
+    stage.dispatchEvent(new MouseEvent('mousemove', { clientX: 60, clientY: 55, bubbles: true, composed: true }));
+    stage.dispatchEvent(new MouseEvent('mouseup', { button: 1, clientX: 60, clientY: 55, bubbles: true, composed: true }));
+    await flush();
+
+    expect(container.style.transform).not.toBe(beforeMidTransform);
   });
 });

@@ -1385,10 +1385,49 @@ kbd {
   }
 }
 
+.viewer-annotation-bar .viewer-mode-btn {
+  width: 28px;
+  height: 24px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.viewer-annotation-bar .box-copy-btn,
+.viewer-annotation-bar .box-remember-btn,
+.viewer-annotation-bar .box-delete-btn {
+  width: 28px;
+  height: 26px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.viewer-annotation-bar .box-paste-btn {
+  min-width: 28px;
+  height: 24px;
+  padding: 0 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+}
+
+.viewer-annotation-bar .box-paste-count {
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1;
+  padding: 1px 4px;
+  border-radius: 999px;
+}
+
 .viewer-annotation-bar .box-label-change-select {
-  height: 28px;
-  max-width: 160px;
-  padding: 2px 8px;
+  height: 26px;
+  max-width: 145px;
+  padding: 2px 6px;
   border-radius: 6px;
   border: 1px solid var(--border-strong, #33415c);
   background: var(--bg-surface-elevated, #171f2e);
