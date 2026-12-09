@@ -4,7 +4,9 @@ export const IMAGEVIEW_SHORTCUTS_CHANGED_EVENT = 'imageview-shortcuts-changed';
 export interface ImageViewShortcuts {
   drawBox: string;
   spaceToDraw: boolean;
+  deleteBox: string;
   hideBox: string;
+  unhideBoxes: string;
   toggleAllBoxes: string;
   prevImage: string;
   nextImage: string;
@@ -12,7 +14,9 @@ export interface ImageViewShortcuts {
 
 export type ImageViewShortcutAction =
   | 'drawBox'
+  | 'deleteBox'
   | 'hideBox'
+  | 'unhideBoxes'
   | 'toggleAllBoxes'
   | 'prevImage'
   | 'nextImage';
@@ -20,7 +24,9 @@ export type ImageViewShortcutAction =
 export const DEFAULT_IMAGEVIEW_SHORTCUTS: ImageViewShortcuts = {
   drawBox: 'n',
   spaceToDraw: false,
+  deleteBox: 'Delete',
   hideBox: 'h',
+  unhideBoxes: 'shift+h',
   toggleAllBoxes: 't+h',
   prevImage: 'd',
   nextImage: 'f',
@@ -32,8 +38,23 @@ function normalizeSingleShortcutKey(rawKey: string, fallback: string): string {
   }
   const trimmed = rawKey.trim();
   if (!trimmed) return fallback;
-  if (trimmed.length === 1) return trimmed.toLowerCase();
+  const lower = trimmed.toLowerCase();
+  if (lower === 'delete' || lower === 'del') return 'Delete';
+  if (lower === 'backspace') return 'Backspace';
+  if (trimmed.length === 1) return lower;
   return trimmed;
+}
+
+/**
+ * Parses a shift-modified shortcut like `'shift+h'` into its normalized base key, or returns null.
+ */
+export function parseShiftShortcut(configuredKey: string): string | null {
+  if (typeof configuredKey !== 'string') return null;
+  const match = configuredKey.match(/^\s*shift\+(.+)$/i);
+  if (!match) return null;
+  const inner = normalizeSingleShortcutKey(match[1], '');
+  if (!inner || inner.toLowerCase() === 'shift') return null;
+  return inner;
 }
 
 /**
@@ -43,21 +64,28 @@ export function parseChordShortcut(configuredKey: string): [string, string] | nu
   if (typeof configuredKey !== 'string' || !configuredKey.includes('+') || configuredKey.trim().length <= 1) {
     return null;
   }
+  if (parseShiftShortcut(configuredKey)) {
+    return null;
+  }
   const parts = configuredKey.split('+');
   if (parts.length !== 2) return null;
   const first = normalizeSingleShortcutKey(parts[0], '');
   const second = normalizeSingleShortcutKey(parts[1], '');
-  if (!first || !second || first === second) return null;
+  if (!first || !second || first === second || first.toLowerCase() === 'shift') return null;
   return [first, second];
 }
 
 /**
- * Normalizes a keyboard key string (single key or `a+b` chord) for consistent shortcut storage and matching.
+ * Normalizes a keyboard key string (single key, `shift+<key>`, or `a+b` chord) for consistent shortcut storage and matching.
  */
 export function normalizeShortcutKey(rawKey: unknown, fallback: string): string {
   if (typeof rawKey !== 'string') return fallback;
   if (rawKey === ' ' || rawKey === 'Spacebar' || rawKey.toLowerCase() === 'space') {
     return ' ';
+  }
+  const shiftTarget = parseShiftShortcut(rawKey);
+  if (shiftTarget) {
+    return `shift+${shiftTarget}`;
   }
   const chord = parseChordShortcut(rawKey);
   if (chord) {
@@ -78,7 +106,9 @@ export function normalizeImageViewShortcuts(
       typeof candidate?.spaceToDraw === 'boolean'
         ? candidate.spaceToDraw
         : DEFAULT_IMAGEVIEW_SHORTCUTS.spaceToDraw,
+    deleteBox: normalizeShortcutKey(candidate?.deleteBox, DEFAULT_IMAGEVIEW_SHORTCUTS.deleteBox),
     hideBox: normalizeShortcutKey(candidate?.hideBox, DEFAULT_IMAGEVIEW_SHORTCUTS.hideBox),
+    unhideBoxes: normalizeShortcutKey(candidate?.unhideBoxes, DEFAULT_IMAGEVIEW_SHORTCUTS.unhideBoxes),
     toggleAllBoxes: normalizeShortcutKey(
       candidate?.toggleAllBoxes,
       DEFAULT_IMAGEVIEW_SHORTCUTS.toggleAllBoxes,
@@ -136,6 +166,8 @@ function formatSingleShortcutKey(key: string): string {
   if (key === ' ' || key === 'Spacebar' || key.toLowerCase() === 'space') {
     return 'Space';
   }
+  if (key === 'Delete') return 'Del';
+  if (key === 'Backspace') return 'Backspace';
   if (key === 'ArrowRight') return '→';
   if (key === 'ArrowLeft') return '←';
   if (key === 'ArrowUp') return '↑';
@@ -145,9 +177,13 @@ function formatSingleShortcutKey(key: string): string {
 }
 
 /**
- * Formats a normalized shortcut key or chord (`t+h` -> `T + H`) for display in UI badges and hints.
+ * Formats a normalized shortcut key, shift combination (`shift+h` -> `Shift + H`), or chord (`t+h` -> `T + H`) for display.
  */
 export function formatShortcutKey(key: string): string {
+  const shiftTarget = parseShiftShortcut(key);
+  if (shiftTarget) {
+    return `Shift + ${formatSingleShortcutKey(shiftTarget)}`;
+  }
   const chord = parseChordShortcut(key);
   if (chord) {
     return `${formatSingleShortcutKey(chord[0])} + ${formatSingleShortcutKey(chord[1])}`;
@@ -155,16 +191,31 @@ export function formatShortcutKey(key: string): string {
   return formatSingleShortcutKey(key);
 }
 
+function matchesSingleShortcutKey(event: KeyboardEvent, key: string): boolean {
+  if (key === ' ') {
+    return event.code === 'Space' || event.key === ' ' || event.key === 'Spacebar';
+  }
+  if (key === 'Delete') {
+    return event.key === 'Delete' || event.key === 'Del';
+  }
+  if (key === 'Backspace') {
+    return event.key === 'Backspace';
+  }
+  if (key.length === 1) {
+    return event.key.toLowerCase() === key.toLowerCase();
+  }
+  return event.key === key;
+}
+
 /**
  * Returns true if a KeyboardEvent matches the configured shortcut key.
  */
 export function matchesShortcutEvent(event: KeyboardEvent, configuredKey: string): boolean {
   if (!configuredKey) return false;
-  if (configuredKey === ' ') {
-    return event.code === 'Space' || event.key === ' ' || event.key === 'Spacebar';
+  const shiftTarget = parseShiftShortcut(configuredKey);
+  if (shiftTarget) {
+    return Boolean(event.shiftKey) && matchesSingleShortcutKey(event, shiftTarget);
   }
-  if (configuredKey.length === 1) {
-    return event.key.toLowerCase() === configuredKey.toLowerCase();
-  }
-  return event.key === configuredKey;
+  if (event.shiftKey) return false;
+  return matchesSingleShortcutKey(event, configuredKey);
 }

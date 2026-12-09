@@ -48,7 +48,9 @@ export default function SettingsPanel() {
     };
     const readNormalizedEventKey = (event: KeyboardEvent) => {
       const rawKey = event.code === 'Space' || event.key === ' ' ? ' ' : event.key;
-      return normalizeShortcutKey(rawKey, '');
+      const baseKey = normalizeShortcutKey(rawKey, '');
+      if (!baseKey) return '';
+      return event.shiftKey ? normalizeShortcutKey(`shift+${baseKey}`, '') : baseKey;
     };
     const onKeyDown = (event: KeyboardEvent) => {
       if (ignoredKeys.has(event.key)) return;
@@ -61,7 +63,7 @@ export default function SettingsPanel() {
       }
       const key = readNormalizedEventKey(event);
       if (!key) return;
-      if (listeningAction === 'toggleAllBoxes') {
+      if (listeningAction === 'toggleAllBoxes' && !key.startsWith('shift+')) {
         if (!pendingChordFirstKey) {
           pendingChordFirstKey = key;
           return;
@@ -73,6 +75,7 @@ export default function SettingsPanel() {
         }
         return;
       }
+      pendingChordFirstKey = '';
       commitCapturedKey(normalizeShortcutKey(key, shortcuts[listeningAction]));
     };
     const onKeyUp = (event: KeyboardEvent) => {
@@ -303,7 +306,9 @@ export default function SettingsPanel() {
               {(
                 [
                   { action: 'drawBox', label: vi ? 'Vẽ box' : 'Draw box' },
-                  { action: 'hideBox', label: vi ? 'Ẩn box' : 'Hide box' },
+                  { action: 'deleteBox', label: vi ? 'Xóa box' : 'Delete box' },
+                  { action: 'hideBox', label: vi ? 'Ẩn box lẻ' : 'Hide box' },
+                  { action: 'unhideBoxes', label: vi ? 'Hiện box ẩn' : 'Unhide boxes' },
                   { action: 'toggleAllBoxes', label: vi ? 'Ẩn/hiện tất cả box' : 'Toggle all boxes' },
                   { action: 'prevImage', label: vi ? 'Ảnh trước' : 'Previous image' },
                   { action: 'nextImage', label: vi ? 'Ảnh sau' : 'Next image' },
@@ -340,6 +345,12 @@ export default function SettingsPanel() {
               })}
             </div>
           </div>
+
+          <p className="border-t border-[var(--border-subtle)] pt-2.5 text-[11px] text-[var(--text-secondary)]">
+            {vi
+              ? 'Ctrl+Z Hoàn tác · Ctrl+Y Làm lại · Ctrl+V Dán · Ctrl+A Chọn tất cả · Esc Hủy'
+              : 'Ctrl+Z Undo · Ctrl+Y Redo · Ctrl+V Paste · Ctrl+A Select all · Esc Cancel'}
+          </p>
         </div>
       </div>
 

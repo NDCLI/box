@@ -113,6 +113,11 @@ describe('SettingsPanel updates', () => {
     expect(container.textContent).toContain('Dùng phím Space để vẽ box');
 
     // Toggle spaceToDraw on
+    expect(container.textContent).toContain('Ẩn box lẻ');
+    expect(container.textContent).toContain('Xóa box');
+    expect(container.textContent).toContain('Hiện box ẩn');
+    expect(container.textContent).toContain('Ctrl+Z Hoàn tác · Ctrl+Y Làm lại · Ctrl+V Dán · Ctrl+A Chọn tất cả · Esc Hủy');
+
     const spaceSwitch = container.querySelector('[role="switch"]') as HTMLButtonElement;
     expect(spaceSwitch).not.toBeNull();
     expect(spaceSwitch.getAttribute('aria-checked')).toBe('false');
@@ -184,6 +189,38 @@ describe('SettingsPanel updates', () => {
     expect(toggleAllBtn.textContent).toBe('X');
     expect(loadImageViewShortcuts().toggleAllBoxes).toBe('x');
 
+    // Capture Backspace / Delete and Shift+<key> for "Xóa box" and "Hiện box ẩn"
+    const deleteBoxBtn = container.querySelector('[data-shortcut-action="deleteBox"]') as HTMLButtonElement;
+    expect(deleteBoxBtn.textContent).toBe('Del');
+    act(() => {
+      deleteBoxBtn.click();
+    });
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Backspace', bubbles: true, cancelable: true }));
+    });
+    expect(deleteBoxBtn.textContent).toBe('Backspace');
+    expect(loadImageViewShortcuts().deleteBox).toBe('Backspace');
+
+    act(() => {
+      deleteBoxBtn.click();
+    });
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Delete', bubbles: true, cancelable: true }));
+    });
+    expect(deleteBoxBtn.textContent).toBe('Del');
+    expect(loadImageViewShortcuts().deleteBox).toBe('Delete');
+
+    const unhideBoxesBtn = container.querySelector('[data-shortcut-action="unhideBoxes"]') as HTMLButtonElement;
+    expect(unhideBoxesBtn.textContent).toBe('Shift + H');
+    act(() => {
+      unhideBoxesBtn.click();
+    });
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'U', shiftKey: true, bubbles: true, cancelable: true }));
+    });
+    expect(unhideBoxesBtn.textContent).toBe('Shift + U');
+    expect(loadImageViewShortcuts().unhideBoxes).toBe('shift+u');
+
     // Reset defaults
     const resetBtn = Array.from(container.querySelectorAll('button')).find((btn) =>
       btn.textContent?.includes('Mặc định'),
@@ -193,12 +230,16 @@ describe('SettingsPanel updates', () => {
     });
     expect(spaceSwitch.getAttribute('aria-checked')).toBe('false');
     expect(drawShortcutBtn.textContent).toBe('N');
+    expect(deleteBoxBtn.textContent).toBe('Del');
     expect(hideShortcutBtn.textContent).toBe('H');
+    expect(unhideBoxesBtn.textContent).toBe('Shift + H');
     expect(toggleAllBtn.textContent).toBe('T + H');
     expect(JSON.parse(localStorage.getItem(IMAGEVIEW_SHORTCUTS_STORAGE_KEY)!)).toEqual({
       drawBox: 'n',
       spaceToDraw: false,
+      deleteBox: 'Delete',
       hideBox: 'h',
+      unhideBoxes: 'shift+h',
       toggleAllBoxes: 't+h',
       prevImage: 'd',
       nextImage: 'f',

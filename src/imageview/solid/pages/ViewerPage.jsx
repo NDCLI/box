@@ -39,7 +39,9 @@ const MAX_HISTORY_SIZE = 50
 const DEFAULT_COLOR_SETTINGS = { brightness: 100, contrast: 100, saturation: 100, gamma: 100 }
 const SHORTCUT_ITEMS = [
   { key: 'drawBox', label: 'Vẽ box' },
-  { key: 'hideBox', label: 'Ẩn box' },
+  { key: 'deleteBox', label: 'Xóa box' },
+  { key: 'hideBox', label: 'Ẩn box lẻ' },
+  { key: 'unhideBoxes', label: 'Hiện box ẩn' },
   { key: 'toggleAllBoxes', label: 'Ẩn/hiện tất cả box' },
   { key: 'prevImage', label: 'Ảnh trước' },
   { key: 'nextImage', label: 'Ảnh sau' },
@@ -665,7 +667,9 @@ export default function ViewerPage(props) {
 
     function readCapturedKey(event) {
       const isSpaceCapture = event.code === 'Space' || event.key === ' ' || event.key === 'Spacebar'
-      return isSpaceCapture ? ' ' : normalizeShortcutKey(event.key, '')
+      const baseKey = isSpaceCapture ? ' ' : normalizeShortcutKey(event.key, '')
+      if (!baseKey) return ''
+      return event.shiftKey ? normalizeShortcutKey(`shift+${baseKey}`, '') : baseKey
     }
 
     function commitCapturedShortcut(action, key) {
@@ -749,12 +753,12 @@ export default function ViewerPage(props) {
           setCapturingShortcutAction(null)
           return
         }
-        if (['Shift', 'Control', 'Alt', 'Meta', 'CapsLock', 'Dead', 'Process'].includes(event.key)) {
+        if (['Shift', 'Control', 'Alt', 'Meta', 'CapsLock', 'Tab', 'Dead', 'Process'].includes(event.key)) {
           return
         }
         const capturedKey = readCapturedKey(event)
         if (!capturedKey) return
-        if (activeCapture === 'toggleAllBoxes') {
+        if (activeCapture === 'toggleAllBoxes' && !capturedKey.startsWith('shift+')) {
           if (!pendingCaptureChordFirstKey) {
             pendingCaptureChordFirstKey = capturedKey
             return
@@ -867,7 +871,10 @@ export default function ViewerPage(props) {
         }
       }
 
-      if ((event.key === 'Delete' || event.key === 'Backspace') && !event.ctrlKey && !event.metaKey && !event.altKey) {
+      const matchesDeleteShortcut =
+        matchesShortcutEvent(event, currentShortcuts.deleteBox) ||
+        (currentShortcuts.deleteBox === 'Delete' && !event.shiftKey && event.key === 'Backspace')
+      if (matchesDeleteShortcut && !event.ctrlKey && !event.metaKey && !event.altKey) {
         if (showBoxes() && canDeleteBox()) {
           const boxes = currentBoxes()
           const imageKey = currentImageKey()
@@ -893,14 +900,16 @@ export default function ViewerPage(props) {
         }
       }
 
+      if (matchesShortcutEvent(event, currentShortcuts.unhideBoxes) && !event.ctrlKey && !event.metaKey && !event.altKey) {
+        if (hiddenBoxesCount() > 0) {
+          event.preventDefault()
+          unhideCurrentFrameBoxes()
+          return
+        }
+      }
+
       if (matchesShortcutEvent(event, currentShortcuts.hideBox) && !event.ctrlKey && !event.metaKey && !event.altKey) {
-        if (event.shiftKey) {
-          if (hiddenBoxesCount() > 0) {
-            event.preventDefault()
-            unhideCurrentFrameBoxes()
-            return
-          }
-        } else if (showBoxes()) {
+        if (showBoxes()) {
           const selBoxes = selectedBoxes()
           if (selBoxes.length > 0) {
             event.preventDefault()
@@ -981,7 +990,9 @@ export default function ViewerPage(props) {
 
       const bAliasFree = ![
         currentShortcuts.drawBox,
+        currentShortcuts.deleteBox,
         currentShortcuts.hideBox,
+        currentShortcuts.unhideBoxes,
         currentShortcuts.toggleAllBoxes,
         currentShortcuts.prevImage,
         currentShortcuts.nextImage,
@@ -3099,10 +3110,10 @@ export default function ViewerPage(props) {
                         onClick={() => void handleDeleteSelectedBoxes()}
                         title={
                           selectedBoxes().length === 0
-                            ? 'Click chọn 1 hoặc nhiều box trên ảnh để xóa (Delete)'
+                            ? `Click chọn 1 hoặc nhiều box trên ảnh để xóa (${formatShortcutKey(shortcuts().deleteBox)})`
                             : selectedBoxes().length > 1
-                              ? `Xóa ${selectedBoxes().length} box đang chọn trên CVAT (Delete)`
-                              : 'Xóa box đang chọn trên CVAT (Delete)'
+                              ? `Xóa ${selectedBoxes().length} box đang chọn trên CVAT (${formatShortcutKey(shortcuts().deleteBox)})`
+                              : `Xóa box đang chọn trên CVAT (${formatShortcutKey(shortcuts().deleteBox)})`
                         }
                       >
                         {selectedBoxes().length > 1 ? `Xóa ${selectedBoxes().length} box` : 'Xóa box'}
@@ -3138,12 +3149,12 @@ export default function ViewerPage(props) {
                         title={
                           hideAllFrameKeys().has(currentImageKey())
                             ? `Hiện lại các box đang ẩn (${formatShortcutKey(shortcuts().toggleAllBoxes)})`
-                            : `Hiện lại tất cả box đang ẩn trên frame này (Shift+${formatShortcutKey(shortcuts().hideBox)})`
+                            : `Hiện lại tất cả box đang ẩn trên frame này (${formatShortcutKey(shortcuts().unhideBoxes)})`
                         }
                       >
                         {hideAllFrameKeys().has(currentImageKey())
                           ? `Đang ẩn ${hiddenBoxesCount()} box (${formatShortcutKey(shortcuts().toggleAllBoxes)})`
-                          : `Hiện ${hiddenBoxesCount()} box ẩn (Shift+${formatShortcutKey(shortcuts().hideBox)})`}
+                          : `Hiện ${hiddenBoxesCount()} box ẩn (${formatShortcutKey(shortcuts().unhideBoxes)})`}
                       </button>
                     </Show>
                     <Show when={canCopyBox() && copiedBoxes().length > 0}>
@@ -3347,6 +3358,9 @@ export default function ViewerPage(props) {
                         }}
                       </For>
                     </div>
+                    <div class="shortcuts-fixed-hints">
+                      Ctrl+Z Hoàn tác · Ctrl+Y Làm lại · Ctrl+V Dán · Ctrl+A Chọn tất cả · Esc Hủy
+                    </div>
                   </div>
                 </Show>
 
@@ -3498,6 +3512,9 @@ export default function ViewerPage(props) {
                           )
                         }}
                       </For>
+                    </div>
+                    <div class="shortcuts-fixed-hints">
+                      Ctrl+Z Hoàn tác · Ctrl+Y Làm lại · Ctrl+V Dán · Ctrl+A Chọn tất cả · Esc Hủy
                     </div>
                   </div>
                 </Show>
@@ -4014,6 +4031,9 @@ export default function ViewerPage(props) {
                           )
                         }}
                       </For>
+                    </div>
+                    <div class="shortcuts-fixed-hints">
+                      Ctrl+Z Hoàn tác · Ctrl+Y Làm lại · Ctrl+V Dán · Ctrl+A Chọn tất cả · Esc Hủy
                     </div>
                   </div>
                 </Show>
