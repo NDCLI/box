@@ -588,7 +588,13 @@ export default function ViewerPage(props) {
     const root = viewerRootRef?.getRootNode?.()
     const syncFullscreenState = () => {
       const activeRoot = viewerRootRef?.getRootNode?.()
-      setIsFullscreen(Boolean(document.fullscreenElement || activeRoot?.fullscreenElement))
+      const next = Boolean(document.fullscreenElement || activeRoot?.fullscreenElement)
+      setIsFullscreen(next)
+      if (next) {
+        void navigator.keyboard?.lock?.(['Escape'])?.catch?.(() => {})
+      } else {
+        navigator.keyboard?.unlock?.()
+      }
     }
     syncFullscreenState()
     window.addEventListener('focus', refreshVisibleImage)
@@ -606,6 +612,7 @@ export default function ViewerPage(props) {
       if (root && root !== document && typeof root.removeEventListener === 'function') {
         root.removeEventListener('fullscreenchange', syncFullscreenState)
       }
+      navigator.keyboard?.unlock?.()
     })
   })
 
@@ -994,6 +1001,11 @@ export default function ViewerPage(props) {
         if (selectedBoxIndices().length > 0) {
           event.preventDefault()
           setSelectedBoxIndices([])
+          return
+        }
+        if (isFullscreen()) {
+          event.preventDefault()
+          void toggleFullscreen(false)
           return
         }
       }
@@ -2891,6 +2903,7 @@ export default function ViewerPage(props) {
     const nextFullscreen = typeof force === 'boolean' ? force : !currentlyFullscreen
     try {
       if (!nextFullscreen) {
+        navigator.keyboard?.unlock?.()
         if (currentlyFullscreen) {
           await document.exitFullscreen?.()
         }
@@ -2899,6 +2912,7 @@ export default function ViewerPage(props) {
           ? viewerRootRef
           : viewerRootRef?.getRootNode?.()?.host
         await target?.requestFullscreen?.()
+        void navigator.keyboard?.lock?.(['Escape'])?.catch?.(() => {})
       }
     } catch {
       // Ignore fullscreen API rejections (e.g., unsupported or blocked by policy)

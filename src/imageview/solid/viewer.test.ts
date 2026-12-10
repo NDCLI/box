@@ -1054,6 +1054,109 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
     }
   });
 
+  it('locks Escape key on fullscreen enter, unlocks on exit, cancels drawDraft before exiting fullscreen, and exits fullscreen when idle', async () => {
+    const { source } = createMockSource();
+    handle = mountViewer(host, source);
+    await flush();
+
+    const shadow = host.shadowRoot!;
+    const viewerShell = shadow.querySelector('.viewer-shell') as HTMLElement;
+    const stage = shadow.querySelector('.viewer-stage') as HTMLDivElement;
+    const fullscreenBtn = shadow.querySelector('.viewer-fullscreen-btn') as HTMLButtonElement;
+    vi.spyOn(stage, 'getBoundingClientRect').mockReturnValue({
+      left: 0, top: 0, right: 200, bottom: 200, width: 200, height: 200, x: 0, y: 0, toJSON: () => ({}),
+    });
+
+    let currentFullscreenElement: Element | null = null;
+    const requestFullscreen = vi.fn(async () => {
+      currentFullscreenElement = viewerShell;
+      document.dispatchEvent(new Event('fullscreenchange'));
+    });
+    const exitFullscreen = vi.fn(async () => {
+      currentFullscreenElement = null;
+      document.dispatchEvent(new Event('fullscreenchange'));
+    });
+    const keyboardLock = vi.fn(async () => undefined);
+    const keyboardUnlock = vi.fn();
+
+    Object.defineProperty(viewerShell, 'requestFullscreen', {
+      configurable: true,
+      value: requestFullscreen,
+    });
+    const originalFullscreenDesc = Object.getOwnPropertyDescriptor(document, 'fullscreenElement');
+    const originalExitFullscreenDesc = Object.getOwnPropertyDescriptor(document, 'exitFullscreen');
+    const originalKeyboardDesc = Object.getOwnPropertyDescriptor(navigator, 'keyboard');
+    Object.defineProperty(document, 'fullscreenElement', {
+      configurable: true,
+      get: () => currentFullscreenElement,
+    });
+    Object.defineProperty(document, 'exitFullscreen', {
+      configurable: true,
+      value: exitFullscreen,
+    });
+    Object.defineProperty(navigator, 'keyboard', {
+      configurable: true,
+      value: { lock: keyboardLock, unlock: keyboardUnlock },
+    });
+
+    try {
+      fullscreenBtn.click();
+      await flush();
+
+      expect(requestFullscreen).toHaveBeenCalledTimes(1);
+      expect(keyboardLock).toHaveBeenCalledWith(['Escape']);
+      expect(fullscreenBtn.getAttribute('aria-pressed')).toBe('true');
+
+      // Enter Edit mode and Draw mode, start a 2-click drawDraft
+      (shadow.querySelector('.box-toggle-btn') as HTMLButtonElement).click();
+      await flush();
+      (shadow.querySelector('.viewer-mode-btn[aria-label="Vẽ box"]') as HTMLButtonElement).click();
+      await flush();
+
+      stage.dispatchEvent(new MouseEvent('mousedown', { button: 0, clientX: 20, clientY: 30, bubbles: true, composed: true }));
+      stage.dispatchEvent(new MouseEvent('mouseup', { button: 0, clientX: 20, clientY: 30, bubbles: true, composed: true }));
+      window.dispatchEvent(new MouseEvent('mousemove', { clientX: 120, clientY: 140, bubbles: true, composed: true }));
+      await flush();
+      expect(shadow.querySelectorAll('svg rect').length).toBe(2); // existing + drawDraft
+
+      // First Escape cancels drawDraft only and does NOT exit fullscreen
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, composed: true }));
+      await flush();
+      expect(shadow.querySelectorAll('svg rect').length).toBe(1);
+      expect(exitFullscreen).not.toHaveBeenCalled();
+      expect(fullscreenBtn.getAttribute('aria-pressed')).toBe('true');
+
+      // Second Escape exits drawMode and still does NOT exit fullscreen
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, composed: true }));
+      await flush();
+      expect(exitFullscreen).not.toHaveBeenCalled();
+      expect(fullscreenBtn.getAttribute('aria-pressed')).toBe('true');
+
+      // Third Escape when idle exits fullscreen and unlocks keyboard
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, composed: true }));
+      await flush();
+      expect(exitFullscreen).toHaveBeenCalledTimes(1);
+      expect(keyboardUnlock).toHaveBeenCalled();
+      expect(fullscreenBtn.getAttribute('aria-pressed')).toBe('false');
+    } finally {
+      if (originalFullscreenDesc) {
+        Object.defineProperty(document, 'fullscreenElement', originalFullscreenDesc);
+      } else {
+        delete (document as unknown as Record<string, unknown>).fullscreenElement;
+      }
+      if (originalExitFullscreenDesc) {
+        Object.defineProperty(document, 'exitFullscreen', originalExitFullscreenDesc);
+      } else {
+        delete (document as unknown as Record<string, unknown>).exitFullscreen;
+      }
+      if (originalKeyboardDesc) {
+        Object.defineProperty(navigator, 'keyboard', originalKeyboardDesc);
+      } else {
+        delete (navigator as unknown as Record<string, unknown>).keyboard;
+      }
+    }
+  });
+
   it('hides only hovered or selected box with H key and restores with T+H or .box-unhide-btn', async () => {
     const { source, deleteBoxes } = createMockSource();
     source.annotations.images['0'].boxes.push({
