@@ -2830,4 +2830,45 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
     await flush();
     expect(restoreBoxes).not.toHaveBeenCalled();
   });
+
+  it('toggles individual label visibility quickly from the toolbar label filter', async () => {
+    const { source } = createMockSource(2);
+    const firstKey = source.images[0].key;
+    source.annotations.images[firstKey].boxes = [
+      { label: 'car', xtl: 10, ytl: 10, xbr: 50, ybr: 50, serverShapeId: 50, labelId: 1 },
+      { label: 'person', xtl: 70, ytl: 70, xbr: 110, ybr: 120, serverShapeId: 51, labelId: 2 },
+    ];
+    handle = mountViewer(host, source);
+    await flush();
+
+    const shadow = host.shadowRoot!;
+    (shadow.querySelector('.box-toggle-btn') as HTMLButtonElement).click();
+    await flush();
+
+    expect(shadow.querySelectorAll('svg rect').length).toBe(2);
+
+    const carChip = shadow.querySelector('.viewer-label-filter-chip[aria-label*="car"]') as HTMLButtonElement;
+    const personChip = shadow.querySelector('.viewer-label-filter-chip[aria-label*="person"]') as HTMLButtonElement;
+    expect(carChip).toBeTruthy();
+    expect(personChip).toBeTruthy();
+    expect(carChip.getAttribute('aria-pressed')).toBe('false');
+
+    // Hide "car" -> only "person" box remains visible
+    carChip.click();
+    await flush();
+    expect(carChip.getAttribute('aria-pressed')).toBe('true');
+    expect(carChip.classList.contains('is-hidden')).toBe(true);
+    expect(shadow.querySelectorAll('svg rect').length).toBe(1);
+    expect(shadow.textContent).not.toContain('car50');
+
+    // Reset all hidden labels via "Hiện hết"
+    const resetBtn = shadow.querySelector('.viewer-label-filter-reset') as HTMLButtonElement;
+    expect(resetBtn).toBeTruthy();
+    resetBtn.click();
+    await flush();
+
+    expect(carChip.getAttribute('aria-pressed')).toBe('false');
+    expect(shadow.querySelectorAll('svg rect').length).toBe(2);
+    expect(shadow.querySelector('.viewer-label-filter-reset')).toBeNull();
+  });
 });

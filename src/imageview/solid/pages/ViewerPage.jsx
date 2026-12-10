@@ -97,6 +97,7 @@ export default function ViewerPage(props) {
   const [showBoxes, setShowBoxes] = createSignal(false)
   const [hideAllFrameKeys, setHideAllFrameKeys] = createSignal(new Set())
   const [hiddenBoxKeys, setHiddenBoxKeys] = createSignal(new Set())
+  const [hiddenLabels, setHiddenLabels] = createSignal(new Set())
   const [selectedBoxIndices, setSelectedBoxIndices] = createSignal([])
   const [hoveredBoxIndex, setHoveredBoxIndex] = createSignal(null)
   const [copyDialogOpen, setCopyDialogOpen] = createSignal(false)
@@ -1635,6 +1636,8 @@ export default function ViewerPage(props) {
   }
 
   function isBoxHidden(box, imageKey = currentImageKey()) {
+    if (!box) return false
+    if (hiddenLabels().has(box.label)) return true
     const key = getBoxVisibilityKey(imageKey, box)
     return Boolean(key && hiddenBoxKeys().has(key))
   }
@@ -1644,10 +1647,36 @@ export default function ViewerPage(props) {
     const boxes = currentBoxes()
     let count = 0
     for (const box of boxes) {
-      if (isBoxHidden(box, imageKey)) count += 1
+      const key = getBoxVisibilityKey(imageKey, box)
+      if (key && hiddenBoxKeys().has(key)) count += 1
     }
     return count
   })
+
+  function toggleLabelFilter(labelName) {
+    if (!labelName) return
+    const currentlyHidden = hiddenLabels().has(labelName)
+    setHiddenLabels((prev) => {
+      const next = new Set(prev)
+      if (currentlyHidden) next.delete(labelName)
+      else next.add(labelName)
+      return next
+    })
+    if (!currentlyHidden) {
+      const boxes = currentBoxes()
+      setSelectedBoxIndices((prev) =>
+        prev.filter((idx) => idx >= 0 && idx < boxes.length && boxes[idx]?.label !== labelName),
+      )
+      const hovIdx = hoveredBoxIndex()
+      if (hovIdx != null && hovIdx >= 0 && hovIdx < boxes.length && boxes[hovIdx]?.label === labelName) {
+        setHoveredBoxIndex(null)
+      }
+    }
+  }
+
+  function clearLabelFilters() {
+    setHiddenLabels(new Set())
+  }
 
   function hideBoxes(boxesToHide) {
     const list = (boxesToHide || []).filter(Boolean)
@@ -1728,6 +1757,43 @@ export default function ViewerPage(props) {
   }
 
   const labelOptions = createMemo(() => props.source.labelOptions ?? [])
+  const filterableLabels = createMemo(() => {
+    const counts = new Map()
+    for (const box of currentBoxes()) {
+      if (!box?.label) continue
+      counts.set(box.label, (counts.get(box.label) || 0) + 1)
+    }
+    const seen = new Set()
+    const list = []
+    for (const opt of labelOptions()) {
+      if (!opt?.name || seen.has(opt.name)) continue
+      seen.add(opt.name)
+      list.push({
+        name: opt.name,
+        color: opt.color || getLabelColor(opt.name),
+        count: counts.get(opt.name) || 0,
+      })
+    }
+    for (const name of Object.keys(viewerAnnotations().labels || {})) {
+      if (!name || seen.has(name)) continue
+      seen.add(name)
+      list.push({
+        name,
+        color: getLabelColor(name),
+        count: counts.get(name) || 0,
+      })
+    }
+    for (const name of counts.keys()) {
+      if (!name || seen.has(name)) continue
+      seen.add(name)
+      list.push({
+        name,
+        color: getLabelColor(name),
+        count: counts.get(name) || 0,
+      })
+    }
+    return list
+  })
   const canCopyBox = () => typeof props.source.copyBoxToFrames === 'function'
   const canDrawBox = () => typeof props.source.createBox === 'function' && labelOptions().length > 0
   const canResizeBox = () => typeof props.source.updateBox === 'function'
@@ -3177,9 +3243,10 @@ export default function ViewerPage(props) {
                 </div>
               </div>
 
-              <Show when={canEditAnnotations() && (showBoxes() || drawMode() || copiedBoxes().length > 0)}>
+              <Show when={(showBoxes() && filterableLabels().length > 0) || (canEditAnnotations() && (showBoxes() || drawMode() || copiedBoxes().length > 0))}>
                 <div class="viewer-annotation-bar" aria-label="Công cụ chỉnh sửa box">
-                  <div class="viewer-annot-group">
+                  <Show when={canEditAnnotations()}>
+                    <div class="viewer-annot-group">
                     <div class="viewer-mode-group" role="group" aria-label="Chế độ chuột">
                       <button
                         type="button"
@@ -3268,7 +3335,9 @@ export default function ViewerPage(props) {
                       </label>
                     </Show>
                   </div>
+                  </Show>
 
+                  <Show when={canEditAnnotations()}>
                   <div class="viewer-annot-group">
                     <Show when={canCopyBox() && showBoxes()}>
                       <button
@@ -3423,6 +3492,49 @@ export default function ViewerPage(props) {
                       </div>
                     </Show>
                   </div>
+                  </Show>
+
+                  <Show when={showBoxes() && filterableLabels().length > 0}>
+                    <div class="viewer-annot-group viewer-label-filter-group" role="group" aria-label="Lọc ẩn nhanh theo nhãn">
+                      <span class="viewer-label-filter-title">Nhãn:</span>
+                      <For each={filterableLabels()}>
+                        {(item) => {
+                          const isHidden = () => hiddenLabels().has(item.name)
+                          return (
+                            <button
+                              type="button"
+                              class={`viewer-label-filter-chip ${isHidden() ? 'is-hidden' : ''}`}
+                              aria-pressed={isHidden()}
+                              aria-label={`${isHidden() ? 'Hiện' : 'Ẩn'} nhãn ${item.name}`}
+                              title={`${isHidden() ? 'Bấm để hiện lại' : 'Bấm để ẩn nhanh'} nhãn "${item.name}"`}
+                              onClick={() => toggleLabelFilter(item.name)}
+                            >
+                              <span
+                                class="viewer-label-filter-dot"
+                                style={{ background: item.color }}
+                                aria-hidden="true"
+                              />
+                              <span class="viewer-label-filter-name">{item.name}</span>
+                              <Show when={item.count > 0}>
+                                <span class="viewer-label-filter-count">{item.count}</span>
+                              </Show>
+                            </button>
+                          )
+                        }}
+                      </For>
+                      <Show when={hiddenLabels().size > 0}>
+                        <button
+                          type="button"
+                          class="viewer-label-filter-reset"
+                          onClick={() => clearLabelFilters()}
+                          title="Hiện lại tất cả nhãn đang ẩn"
+                          aria-label="Hiện tất cả nhãn"
+                        >
+                          Hiện hết
+                        </button>
+                      </Show>
+                    </div>
+                  </Show>
 
                   <div class="viewer-annot-hint">
                     <Show
