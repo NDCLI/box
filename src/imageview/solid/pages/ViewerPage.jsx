@@ -642,7 +642,7 @@ export default function ViewerPage(props) {
     setViewerTx(constrainedTx)
 
     if (drawMode()) {
-      const pt = toImageCoords(event.clientX, event.clientY)
+      const pt = toImageCoords(event.clientX, event.clientY, { clampToImage: false })
       if (pt) {
         setCursorImagePos(pt)
         if (drawDraft()) {
@@ -1185,7 +1185,8 @@ export default function ViewerPage(props) {
     })
   })
 
-  function toImageCoords(clientX, clientY) {
+  function toImageCoords(clientX, clientY, options = {}) {
+    const { clampToImage = true } = options
     const stage = viewerStage
     const img = displayedImage()
     if (!stage || !img) return null
@@ -1202,9 +1203,11 @@ export default function ViewerPage(props) {
     const sy = clientY - bounds.top
     const rawX = ((sx - panX) / scale) * (viewW / containerW)
     const rawY = ((sy - panY) / scale) * (viewH / containerH)
+    const x = clampToImage ? clamp(rawX, 0, viewW) : rawX
+    const y = clampToImage ? clamp(rawY, 0, viewH) : rawY
     return {
-      x: Math.round(clamp(rawX, 0, viewW) * 100) / 100,
-      y: Math.round(clamp(rawY, 0, viewH) * 100) / 100,
+      x: Math.round(x * 100) / 100,
+      y: Math.round(y * 100) / 100,
     }
   }
 
@@ -1234,7 +1237,7 @@ export default function ViewerPage(props) {
 
     if (drawMode() && canDrawBox() && event.button === 0 && !spacePanning()) {
       event.preventDefault()
-      const pt = toImageCoords(event.clientX, event.clientY)
+      const pt = toImageCoords(event.clientX, event.clientY, { clampToImage: false })
       if (!pt) return
       setSelectedBoxIndices([])
       setCopyDialogOpen(false)
@@ -1250,7 +1253,7 @@ export default function ViewerPage(props) {
         })
 
         const onWindowMouseMove = (moveEvent) => {
-          const nextPt = toImageCoords(moveEvent.clientX, moveEvent.clientY)
+          const nextPt = toImageCoords(moveEvent.clientX, moveEvent.clientY, { clampToImage: false })
           if (!nextPt) return
           setCursorImagePos(nextPt)
           setDrawDraft((prev) => (prev ? { ...prev, currentX: nextPt.x, currentY: nextPt.y } : null))
@@ -1284,7 +1287,7 @@ export default function ViewerPage(props) {
       event.button === 0 &&
       (marqueeMode() || event.shiftKey || event.ctrlKey || event.metaKey)
     ) {
-      const pt = toImageCoords(event.clientX, event.clientY)
+      const pt = toImageCoords(event.clientX, event.clientY, { clampToImage: false })
       if (pt) {
         event.preventDefault()
         const additive = event.shiftKey || event.ctrlKey || event.metaKey
@@ -1298,7 +1301,7 @@ export default function ViewerPage(props) {
           currentY: pt.y,
         })
         const onWindowMouseMove = (moveEvent) => {
-          const nextPt = toImageCoords(moveEvent.clientX, moveEvent.clientY)
+          const nextPt = toImageCoords(moveEvent.clientX, moveEvent.clientY, { clampToImage: false })
           if (!nextPt) return
           setMarqueeDraft((prev) => (prev ? { ...prev, currentX: nextPt.x, currentY: nextPt.y } : null))
         }
@@ -1307,7 +1310,7 @@ export default function ViewerPage(props) {
             cancelActiveMarquee()
             return
           }
-          const finalPt = toImageCoords(upEvent.clientX, upEvent.clientY)
+          const finalPt = toImageCoords(upEvent.clientX, upEvent.clientY, { clampToImage: false })
           const draft = untrack(marqueeDraft)
           cancelActiveMarquee()
           if (!draft) return
@@ -1387,7 +1390,7 @@ export default function ViewerPage(props) {
     }
 
     if (drawMode() && !drawDraft()) {
-      setCursorImagePos(toImageCoords(event.clientX, event.clientY))
+      setCursorImagePos(toImageCoords(event.clientX, event.clientY, { clampToImage: false }))
       return
     }
 
@@ -1983,11 +1986,11 @@ export default function ViewerPage(props) {
     { id: 'w', cursor: 'ew-resize', xSide: 'left', ySide: 'mid' },
   ]
 
-  function computeResizedBounds(originalBox, handle, pt, maxW, maxH) {
+  function computeResizedBounds(originalBox, handle, pt, maxW, maxH, clampToImage = true) {
     const minSize = 1
     const roundCoord = (v) => Math.round(v * 100) / 100
-    const boundX = maxW > 0 ? clamp(pt.x, 0, maxW) : pt.x
-    const boundY = maxH > 0 ? clamp(pt.y, 0, maxH) : pt.y
+    const boundX = clampToImage && maxW > 0 ? clamp(pt.x, 0, maxW) : pt.x
+    const boundY = clampToImage && maxH > 0 ? clamp(pt.y, 0, maxH) : pt.y
     let xtl = originalBox.xtl
     let ytl = originalBox.ytl
     let xbr = originalBox.xbr
@@ -1998,6 +2001,28 @@ export default function ViewerPage(props) {
     if (handle.includes('n')) ytl = Math.min(boundY, ybr - minSize)
     if (handle.includes('s')) ybr = Math.max(boundY, ytl + minSize)
 
+    return {
+      xtl: roundCoord(xtl),
+      ytl: roundCoord(ytl),
+      xbr: roundCoord(xbr),
+      ybr: roundCoord(ybr),
+    }
+  }
+
+  function clampBoxToImage(bounds, maxW, maxH, minSize = 1) {
+    const roundCoord = (v) => Math.round(v * 100) / 100
+    let xtl = maxW > 0 ? clamp(bounds.xtl, 0, maxW) : bounds.xtl
+    let ytl = maxH > 0 ? clamp(bounds.ytl, 0, maxH) : bounds.ytl
+    let xbr = maxW > 0 ? clamp(bounds.xbr, 0, maxW) : bounds.xbr
+    let ybr = maxH > 0 ? clamp(bounds.ybr, 0, maxH) : bounds.ybr
+    if (xbr - xtl < minSize) {
+      if (maxW <= 0 || xtl + minSize <= maxW) xbr = xtl + minSize
+      else xtl = Math.max(0, xbr - minSize)
+    }
+    if (ybr - ytl < minSize) {
+      if (maxH <= 0 || ytl + minSize <= maxH) ybr = ytl + minSize
+      else ytl = Math.max(0, ybr - minSize)
+    }
     return {
       xtl: roundCoord(xtl),
       ytl: roundCoord(ytl),
@@ -2100,11 +2125,11 @@ export default function ViewerPage(props) {
     })
 
     const onWindowMouseMove = (moveEvent) => {
-      const pt = toImageCoords(moveEvent.clientX, moveEvent.clientY)
+      const pt = toImageCoords(moveEvent.clientX, moveEvent.clientY, { clampToImage: false })
       if (!pt) return
       setResizeDraft((prev) => (
         prev
-          ? { ...prev, ...computeResizedBounds(prev.originalBox, prev.handle, pt, maxW, maxH) }
+          ? { ...prev, ...computeResizedBounds(prev.originalBox, prev.handle, pt, maxW, maxH, false) }
           : null
       ))
     }
@@ -2118,13 +2143,17 @@ export default function ViewerPage(props) {
       const draft = untrack(resizeDraft)
       cancelActiveResize()
       if (!draft) return
+      const clampedDraft = {
+        ...draft,
+        ...clampBoxToImage(draft, maxW, maxH),
+      }
       const changed =
-        Math.abs(draft.xtl - draft.originalBox.xtl) >= 0.01 ||
-        Math.abs(draft.ytl - draft.originalBox.ytl) >= 0.01 ||
-        Math.abs(draft.xbr - draft.originalBox.xbr) >= 0.01 ||
-        Math.abs(draft.ybr - draft.originalBox.ybr) >= 0.01
+        Math.abs(clampedDraft.xtl - clampedDraft.originalBox.xtl) >= 0.01 ||
+        Math.abs(clampedDraft.ytl - clampedDraft.originalBox.ytl) >= 0.01 ||
+        Math.abs(clampedDraft.xbr - clampedDraft.originalBox.xbr) >= 0.01 ||
+        Math.abs(clampedDraft.ybr - clampedDraft.originalBox.ybr) >= 0.01
       if (!changed) return
-      void commitResizedBox(draft)
+      void commitResizedBox(clampedDraft)
     }
 
     window.addEventListener('mousemove', onWindowMouseMove)
@@ -2146,7 +2175,7 @@ export default function ViewerPage(props) {
     const ann = currentAnnotation()
     const boxes = currentBoxes()
     const box = boxIndex >= 0 && boxIndex < boxes.length ? boxes[boxIndex] : null
-    const startPt = toImageCoords(event.clientX, event.clientY)
+    const startPt = toImageCoords(event.clientX, event.clientY, { clampToImage: false })
     if (!img || !box || !startPt) return
 
     event.preventDefault()
@@ -2180,7 +2209,7 @@ export default function ViewerPage(props) {
           navigateIndex: viewerIndex(),
         })
       }
-      const pt = toImageCoords(moveEvent.clientX, moveEvent.clientY)
+      const pt = toImageCoords(moveEvent.clientX, moveEvent.clientY, { clampToImage: false })
       if (!pt) return
       setResizeDraft((prev) => (
         prev
@@ -3933,12 +3962,19 @@ export default function ViewerPage(props) {
                           const ann = currentAnnotation()
                           const maxW = (ann && ann.width) ? ann.width : (img?.width || 0)
                           const maxH = (ann && ann.height) ? ann.height : (img?.height || 0)
+                          const { panX, panY, scaleX, scaleY } = annotationMetrics()
+                          const stageW = viewerStage?.clientWidth || 0
+                          const stageH = viewerStage?.clientHeight || 0
+                          const xMin = scaleX > 0 ? Math.min(0, -panX / scaleX, pos.x) : Math.min(0, pos.x)
+                          const xMax = scaleX > 0 ? Math.max(maxW, (stageW - panX) / scaleX, pos.x) : Math.max(maxW, pos.x)
+                          const yMin = scaleY > 0 ? Math.min(0, -panY / scaleY, pos.y) : Math.min(0, pos.y)
+                          const yMax = scaleY > 0 ? Math.max(maxH, (stageH - panY) / scaleY, pos.y) : Math.max(maxH, pos.y)
                           return (
                             <>
                               <line
-                                x1={0}
+                                x1={xMin}
                                 y1={pos.y}
-                                x2={maxW}
+                                x2={xMax}
                                 y2={pos.y}
                                 stroke="#ef4444"
                                 stroke-width={0.75}
@@ -3947,9 +3983,9 @@ export default function ViewerPage(props) {
                               />
                               <line
                                 x1={pos.x}
-                                y1={0}
+                                y1={yMin}
                                 x2={pos.x}
-                                y2={maxH}
+                                y2={yMax}
                                 stroke="#ef4444"
                                 stroke-width={0.75}
                                 vector-effect="non-scaling-stroke"
@@ -4045,6 +4081,46 @@ export default function ViewerPage(props) {
                           />
                         )}
                       </For>
+                      <Show when={drawMode() && !spacePanning() && cursorImagePos() && !drawDraft()}>
+                        {(() => {
+                          const pos = cursorImagePos()
+                          const img = displayedImage()
+                          const ann = currentAnnotation()
+                          const maxW = (ann && ann.width) ? ann.width : (img?.width || 0)
+                          const maxH = (ann && ann.height) ? ann.height : (img?.height || 0)
+                          const { panX, panY, scaleX, scaleY } = annotationMetrics()
+                          const stageW = viewerStage?.clientWidth || 0
+                          const stageH = viewerStage?.clientHeight || 0
+                          const xMin = scaleX > 0 ? Math.min(0, -panX / scaleX, pos.x) : Math.min(0, pos.x)
+                          const xMax = scaleX > 0 ? Math.max(maxW, (stageW - panX) / scaleX, pos.x) : Math.max(maxW, pos.x)
+                          const yMin = scaleY > 0 ? Math.min(0, -panY / scaleY, pos.y) : Math.min(0, pos.y)
+                          const yMax = scaleY > 0 ? Math.max(maxH, (stageH - panY) / scaleY, pos.y) : Math.max(maxH, pos.y)
+                          return (
+                            <>
+                              <line
+                                x1={xMin}
+                                y1={pos.y}
+                                x2={xMax}
+                                y2={pos.y}
+                                stroke="#ef4444"
+                                stroke-width={0.75}
+                                vector-effect="non-scaling-stroke"
+                                style={{ 'pointer-events': 'none' }}
+                              />
+                              <line
+                                x1={pos.x}
+                                y1={yMin}
+                                x2={pos.x}
+                                y2={yMax}
+                                stroke="#ef4444"
+                                stroke-width={0.75}
+                                vector-effect="non-scaling-stroke"
+                                style={{ 'pointer-events': 'none' }}
+                              />
+                            </>
+                          )
+                        })()}
+                      </Show>
                       <Show when={drawDraft()}>
                         {(draft) => {
                           const xtl = () => Math.min(draft().startX, draft().currentX)

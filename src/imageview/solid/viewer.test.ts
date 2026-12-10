@@ -966,6 +966,84 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
     });
   });
 
+  it('allows drawing a box outside image bounds and clamps to image edges on commit', async () => {
+    const { source, createBox } = createMockSource();
+    handle = mountViewer(host, source);
+    await flush();
+
+    const shadow = host.shadowRoot!;
+    const stage = mockStageBounds(shadow);
+
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'n', bubbles: true, composed: true }));
+    await flush();
+
+    // Start outside top-left (-20, -10) and drag outside bottom-right (240, 230)
+    stage.dispatchEvent(new MouseEvent('mousedown', { button: 0, clientX: -20, clientY: -10, bubbles: true, composed: true }));
+    stage.dispatchEvent(new MouseEvent('mouseup', { button: 0, clientX: -20, clientY: -10, bubbles: true, composed: true }));
+    window.dispatchEvent(new MouseEvent('mousemove', { clientX: 240, clientY: 230, bubbles: true, composed: true }));
+    await flush();
+
+    // Preview rect extends beyond the 200x200 image bounds while drawing
+    const previewRect = Array.from(shadow.querySelectorAll('svg rect')).find((r) =>
+      r.getAttribute('stroke-dasharray') === '6 3',
+    ) as SVGRectElement;
+    expect(previewRect).toBeTruthy();
+    expect(previewRect.getAttribute('x')).toBe('-20');
+    expect(previewRect.getAttribute('y')).toBe('-10');
+    expect(previewRect.getAttribute('width')).toBe('260');
+    expect(previewRect.getAttribute('height')).toBe('240');
+
+    // Second click commits and snaps to [0, 200] x [0, 200]
+    stage.dispatchEvent(new MouseEvent('mousedown', { button: 0, clientX: 240, clientY: 230, bubbles: true, composed: true }));
+    stage.dispatchEvent(new MouseEvent('mouseup', { button: 0, clientX: 240, clientY: 230, bubbles: true, composed: true }));
+    await flush();
+
+    expect(createBox).toHaveBeenCalledTimes(1);
+    expect(createBox.mock.calls[0][0]).toMatchObject({
+      xtl: 0,
+      ytl: 0,
+      xbr: 200,
+      ybr: 200,
+    });
+  });
+
+  it('allows dragging resize handle outside image bounds and clamps to image edges on release', async () => {
+    const { source, updateBox } = createMockSource();
+    handle = mountViewer(host, source);
+    await flush();
+
+    const shadow = host.shadowRoot!;
+    const stage = mockStageBounds(shadow);
+
+    (shadow.querySelector('.box-toggle-btn') as HTMLButtonElement).click();
+    await flush();
+
+    // Hover over box (10, 10, 50, 50) to show resize handles
+    stage.dispatchEvent(new MouseEvent('mousemove', { clientX: 30, clientY: 30, bubbles: true, composed: true }));
+    await flush();
+
+    const seHandle = shadow.querySelector('svg rect.resize-handle[data-handle="se"]') as SVGRectElement;
+    seHandle.dispatchEvent(new MouseEvent('mousedown', { button: 0, clientX: 50, clientY: 50, bubbles: true, composed: true }));
+    await flush();
+
+    // Drag SE handle outside the 200x200 image bounds to (250, 260)
+    window.dispatchEvent(new MouseEvent('mousemove', { clientX: 250, clientY: 260, bubbles: true }));
+    await flush();
+    expect(shadow.textContent).toContain('car · 240×250');
+
+    // Release clamps back to (10, 10, 200, 200)
+    window.dispatchEvent(new MouseEvent('mouseup', { button: 0, clientX: 250, clientY: 260, bubbles: true }));
+    await flush();
+
+    expect(updateBox).toHaveBeenCalledTimes(1);
+    expect(updateBox.mock.calls[0][0]).toMatchObject({
+      xtl: 10,
+      ytl: 10,
+      xbr: 200,
+      ybr: 200,
+    });
+  });
+
   it('deletes hovered box with Delete key without prior click selection', async () => {
     const { source, deleteBoxes } = createMockSource();
     handle = mountViewer(host, source);
