@@ -2373,6 +2373,8 @@ export default function ViewerPage(props) {
     const ybr = Math.round(Math.max(startY, currentY) * 100) / 100
     if (xbr - xtl < 1 || ybr - ytl < 1) return
 
+    setCopiedBoxes([])
+
     const targetKey = resolveAnnotationKey(target, viewerAnnotations()) ?? target.key
     const tempId = `pending-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`
     const pendingItem = {

@@ -2712,4 +2712,44 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
     expect(marqueeBtn.classList.contains('active')).toBe(false);
     expect((shadow.querySelector('[aria-label="Chọn"]') as HTMLButtonElement).classList.contains('active')).toBe(true);
   });
+
+  it('clears remembered boxes when a new box is drawn', async () => {
+    const { source, createBox, restoreBoxes } = createMockSource(2);
+    handle = mountViewer(host, source);
+    await flush();
+
+    const shadow = host.shadowRoot!;
+    const stage = mockStageBounds(shadow);
+    (shadow.querySelector('.box-toggle-btn') as HTMLButtonElement).click();
+    await flush();
+
+    // Hover box 0 and remember it with Ctrl+C -> .box-paste-btn appears enabled
+    stage.dispatchEvent(new MouseEvent('mousemove', { clientX: 25, clientY: 25, bubbles: true, composed: true }));
+    await flush();
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'c', ctrlKey: true, bubbles: true, composed: true }));
+    await flush();
+
+    const pasteBtn = shadow.querySelector('.box-paste-btn') as HTMLButtonElement | null;
+    expect(pasteBtn).not.toBeNull();
+    expect(pasteBtn!.disabled).toBe(false);
+
+    // Draw a new box via N -> click 1 -> click 2
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'n', bubbles: true, composed: true }));
+    await flush();
+    stage.dispatchEvent(new MouseEvent('mousedown', { button: 0, clientX: 80, clientY: 80, bubbles: true, composed: true }));
+    stage.dispatchEvent(new MouseEvent('mouseup', { button: 0, clientX: 80, clientY: 80, bubbles: true, composed: true }));
+    window.dispatchEvent(new MouseEvent('mousemove', { clientX: 130, clientY: 130, bubbles: true, composed: true }));
+    await flush();
+    stage.dispatchEvent(new MouseEvent('mousedown', { button: 0, clientX: 130, clientY: 130, bubbles: true, composed: true }));
+    stage.dispatchEvent(new MouseEvent('mouseup', { button: 0, clientX: 130, clientY: 130, bubbles: true, composed: true }));
+    await flush();
+
+    expect(createBox).toHaveBeenCalledTimes(1);
+    expect(shadow.querySelector('.box-paste-btn')).toBeNull();
+
+    // Pressing Ctrl+V does not paste the old remembered box
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'v', ctrlKey: true, bubbles: true, composed: true }));
+    await flush();
+    expect(restoreBoxes).not.toHaveBeenCalled();
+  });
 });
