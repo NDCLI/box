@@ -4193,46 +4193,6 @@ export default function ViewerPage(props) {
                           />
                         )}
                       </For>
-                      <Show when={drawMode() && !spacePanning() && cursorImagePos() && !drawDraft()}>
-                        {(() => {
-                          const pos = cursorImagePos()
-                          const img = displayedImage()
-                          const ann = currentAnnotation()
-                          const maxW = (ann && ann.width) ? ann.width : (img?.width || 0)
-                          const maxH = (ann && ann.height) ? ann.height : (img?.height || 0)
-                          const { panX, panY, scaleX, scaleY } = annotationMetrics()
-                          const stageW = viewerStage?.clientWidth || 0
-                          const stageH = viewerStage?.clientHeight || 0
-                          const xMin = scaleX > 0 ? Math.min(0, -panX / scaleX, pos.x) : Math.min(0, pos.x)
-                          const xMax = scaleX > 0 ? Math.max(maxW, (stageW - panX) / scaleX, pos.x) : Math.max(maxW, pos.x)
-                          const yMin = scaleY > 0 ? Math.min(0, -panY / scaleY, pos.y) : Math.min(0, pos.y)
-                          const yMax = scaleY > 0 ? Math.max(maxH, (stageH - panY) / scaleY, pos.y) : Math.max(maxH, pos.y)
-                          return (
-                            <>
-                              <line
-                                x1={xMin}
-                                y1={pos.y}
-                                x2={xMax}
-                                y2={pos.y}
-                                stroke="#ef4444"
-                                stroke-width={0.75}
-                                vector-effect="non-scaling-stroke"
-                                style={{ 'pointer-events': 'none' }}
-                              />
-                              <line
-                                x1={pos.x}
-                                y1={yMin}
-                                x2={pos.x}
-                                y2={yMax}
-                                stroke="#ef4444"
-                                stroke-width={0.75}
-                                vector-effect="non-scaling-stroke"
-                                style={{ 'pointer-events': 'none' }}
-                              />
-                            </>
-                          )
-                        })()}
-                      </Show>
                       <Show when={drawDraft()}>
                         {(draft) => {
                           const xtl = () => Math.min(draft().startX, draft().currentX)

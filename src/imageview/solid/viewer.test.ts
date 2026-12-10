@@ -673,6 +673,7 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
 
     const crosshairs = geomGroup.querySelectorAll('line');
     expect(crosshairs.length).toBe(2);
+    expect(shadow.querySelectorAll('svg line').length).toBe(2);
     expect(crosshairs[0].getAttribute('vector-effect')).toBe('non-scaling-stroke');
     expect(crosshairs[0].getAttribute('stroke-width')).toBe('0.75');
     expect(crosshairs[0].getAttribute('stroke')).toBe('#ef4444');
