@@ -2,6 +2,8 @@ import React, { useState, useEffect, useRef } from 'react';
 
 export interface ZoomState {
   scale: number;
+  panX: number;
+  panY: number;
 }
 
 export interface ZoomControls {
@@ -15,6 +17,7 @@ export interface ZoomControls {
 
 interface CustomZoomPanPinchProps {
   children: (args: { state: ZoomState }) => React.ReactNode;
+  renderOverlay?: (args: { state: ZoomState }) => React.ReactNode;
   contentWidth: number;
   contentHeight: number;
   onZoomToElementRef: React.MutableRefObject<ZoomControls | null>;
@@ -28,6 +31,7 @@ interface Transform {
 
 function CustomZoomPanPinch({
   children,
+  renderOverlay,
   contentWidth,
   contentHeight,
   onZoomToElementRef
@@ -37,8 +41,7 @@ function CustomZoomPanPinch({
   const dragRef = useRef<{ lastX: number; lastY: number } | null>(null);
   const txRef = useRef<Transform>({ scale: 1, panX: 0, panY: 0 });
   const [tx, setTx] = useState<Transform>({ scale: 1, panX: 0, panY: 0 });
-  const animTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const settleTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const animFrameRef = useRef<number | null>(null);
   const frameRef = useRef<number | null>(null);
 
   const MIN_ZOOM = 0.05;
@@ -61,31 +64,36 @@ function CustomZoomPanPinch({
     return { scale, panX: constrainedPanX, panY: constrainedPanY };
   }
 
-  function paintTx(nextTx: Transform, animated = false, duration = 600) {
+  function paintTx(nextTx: Transform) {
     const content = contentRef.current;
     if (!content) return;
 
-    content.style.transition = animated
-      ? `transform ${duration}ms cubic-bezier(0.22, 1, 0.36, 1)`
-      : 'none';
+    content.style.transition = 'none';
     content.style.transform = `translate3d(${nextTx.panX}px, ${nextTx.panY}px, 0) scale(${nextTx.scale})`;
-  }
-
-  function schedulePaint() {
-    if (frameRef.current !== null) return;
-    frameRef.current = requestAnimationFrame(() => {
-      frameRef.current = null;
-      paintTx(txRef.current, false);
-    });
   }
 
   function commitTx() {
     setTx({ ...txRef.current });
   }
 
-  function scheduleCommit(delay = 120) {
-    if (settleTimeoutRef.current) clearTimeout(settleTimeoutRef.current);
-    settleTimeoutRef.current = setTimeout(commitTx, delay);
+  function schedulePaint() {
+    if (frameRef.current !== null) return;
+    frameRef.current = requestAnimationFrame(() => {
+      frameRef.current = null;
+      paintTx(txRef.current);
+      commitTx();
+    });
+  }
+
+  function cancelActiveAnimations() {
+    if (frameRef.current !== null) {
+      cancelAnimationFrame(frameRef.current);
+      frameRef.current = null;
+    }
+    if (animFrameRef.current !== null) {
+      cancelAnimationFrame(animFrameRef.current);
+      animFrameRef.current = null;
+    }
   }
 
   function updateTx(nextTx: Transform, animated = false, duration = 600) {
@@ -98,20 +106,35 @@ function CustomZoomPanPinch({
       nextTx = constrainViewerPan(nextTx, stage);
     }
 
-    txRef.current = nextTx;
+    cancelActiveAnimations();
 
-    if (frameRef.current !== null) {
-      cancelAnimationFrame(frameRef.current);
-      frameRef.current = null;
-    }
-    paintTx(nextTx, animated, duration);
-
-    if (animated) {
-      if (animTimeoutRef.current) clearTimeout(animTimeoutRef.current);
-      animTimeoutRef.current = setTimeout(commitTx, duration);
-    } else {
+    if (!animated || duration <= 0) {
+      txRef.current = nextTx;
+      paintTx(nextTx);
       commitTx();
+      return;
     }
+
+    const fromTx = { ...txRef.current };
+    const startTime = performance.now();
+    const step = (now: number) => {
+      const t = Math.min(1, (now - startTime) / duration);
+      const eased = 1 - Math.pow(1 - t, 3);
+      const current: Transform = {
+        scale: fromTx.scale + (nextTx.scale - fromTx.scale) * eased,
+        panX: fromTx.panX + (nextTx.panX - fromTx.panX) * eased,
+        panY: fromTx.panY + (nextTx.panY - fromTx.panY) * eased,
+      };
+      txRef.current = current;
+      paintTx(current);
+      commitTx();
+      if (t < 1) {
+        animFrameRef.current = requestAnimationFrame(step);
+      } else {
+        animFrameRef.current = null;
+      }
+    };
+    animFrameRef.current = requestAnimationFrame(step);
   }
 
   useEffect(() => {
@@ -208,9 +231,9 @@ function CustomZoomPanPinch({
       const newPanX = cx - ix * newScale;
       const newPanY = cy - iy * newScale;
 
+      cancelActiveAnimations();
       txRef.current = constrainViewerPan({ scale: newScale, panX: newPanX, panY: newPanY }, stage);
       schedulePaint();
-      scheduleCommit();
     }
 
     stage.addEventListener('wheel', onWheel, { passive: false });
@@ -219,6 +242,7 @@ function CustomZoomPanPinch({
 
   function handleMouseDown(event: React.MouseEvent) {
     event.preventDefault();
+    cancelActiveAnimations();
     dragRef.current = { lastX: event.clientX, lastY: event.clientY };
     document.body.style.cursor = 'grabbing';
   }
@@ -241,9 +265,7 @@ function CustomZoomPanPinch({
   }
 
   useEffect(() => () => {
-    if (frameRef.current !== null) cancelAnimationFrame(frameRef.current);
-    if (animTimeoutRef.current) clearTimeout(animTimeoutRef.current);
-    if (settleTimeoutRef.current) clearTimeout(settleTimeoutRef.current);
+    cancelActiveAnimations();
   }, []);
 
   function handleDoubleClick(_event: React.MouseEvent) {
@@ -285,8 +307,9 @@ function CustomZoomPanPinch({
           backfaceVisibility: 'hidden',
         }}
       >
-        {children({ state: { scale: tx.scale } })}
+        {children({ state: tx })}
       </div>
+      {renderOverlay?.({ state: tx })}
     </div>
   );
 }

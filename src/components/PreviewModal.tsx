@@ -280,125 +280,141 @@ export default function PreviewModal({
                   contentWidth={imageWidth}
                   contentHeight={imageHeight}
                   onZoomToElementRef={transformComponentRef}
-                >
-                  {({ state }: { state: ZoomState }) => {
-                    const currentScale = state.scale || 1;
-                    const dynamicStrokeWidth = (1.5 / currentScale).toString();
-                    const dynamicHighlightStrokeWidth = (2 / currentScale).toString();
-                    const labelScale = Math.min(1, (1 / currentScale) * 2);
-
-                    return (
-                      <svg
-                        viewBox={`0 0 ${imageWidth} ${imageHeight}`}
-                        className="h-full w-full border border-slate-800 shadow-2xl"
-                      >
-                        {currentImageSrc ? (
-                          <image
-                            href={currentImageSrc}
-                            width={imageWidth}
-                            height={imageHeight}
-                            preserveAspectRatio="none"
-                            style={{ imageRendering: 'auto' }}
-                          />
-                        ) : (
-                          <rect width={imageWidth} height={imageHeight} fill="#090d16" />
-                        )}
-
-                        {selectedGroupBounds && (
-                          <foreignObject
-                            id="duplicate-group-bounds"
-                            x={selectedGroupBounds.x}
-                            y={selectedGroupBounds.y}
-                            width={selectedGroupBounds.width}
-                            height={selectedGroupBounds.height}
-                            pointerEvents="none"
-                          >
-                            <div style={{ width: '100%', height: '100%' }} />
-                          </foreignObject>
-                        )}
-
+                  renderOverlay={({ state }: { state: ZoomState }) => (
+                    <svg
+                      className="pointer-events-none absolute inset-0 h-full w-full"
+                      style={{ zIndex: 3, filter: 'drop-shadow(0 0 0.5px rgba(0, 0, 0, 0.75))' }}
+                    >
+                      <g transform={`translate(${state.panX}, ${state.panY}) scale(${state.scale})`}>
                         {/* Regular non-duplicate boxes */}
                         {regularBoxes.map((box) => (
-                          <g key={box.id} className="opacity-35">
+                          <rect
+                            key={box.id}
+                            x={box.xtl}
+                            y={box.ytl}
+                            width={box.xbr - box.xtl}
+                            height={box.ybr - box.ytl}
+                            fill="none"
+                            stroke={getLabelColor(box.label, dataset)}
+                            strokeWidth={0.75}
+                            vectorEffect="non-scaling-stroke"
+                            strokeDasharray="4 4"
+                            opacity={0.45}
+                          />
+                        ))}
+
+                        {/* Duplicate boxes */}
+                        {duplicateBoxes.map((box) => {
+                          const status = selectionByBoxId[box.id] === 'delete' ? 'delete' : 'keep';
+                          const interactive = canDelete && box.annotationKind !== 'track';
+
+                          return (
                             <rect
+                              key={box.id}
                               x={box.xtl}
                               y={box.ytl}
                               width={box.xbr - box.xtl}
                               height={box.ybr - box.ytl}
-                              fill="none"
-                              stroke={getLabelColor(box.label, dataset)}
-                              strokeWidth={dynamicStrokeWidth}
+                              fill={status === 'delete' ? 'rgba(244, 63, 94, 0.2)' : 'rgba(16, 185, 129, 0.16)'}
+                              stroke={status === 'delete' ? '#f43f5e' : '#10b981'}
+                              strokeDasharray={status === 'delete' ? '6 4' : undefined}
+                              strokeWidth={1.5}
                               vectorEffect="non-scaling-stroke"
-                              strokeDasharray="4,4"
+                              style={{
+                                pointerEvents: interactive ? 'auto' : 'none',
+                                cursor: interactive ? 'pointer' : 'default',
+                              }}
+                              onMouseDown={(e) => e.stopPropagation()}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                if (interactive) {
+                                  onBoxSelection(box.id, status === 'delete' ? 'keep' : 'delete');
+                                }
+                              }}
                             />
-                            <g style={{ transform: `scale(${labelScale})`, transformOrigin: `${box.xtl}px ${box.ytl}px` }}>
-                              <text
-                                x={box.xtl + 4}
-                                y={box.ytl + 12}
-                                fill="#94a3b8"
-                                fontSize="10"
-                                fontWeight="bold"
-                                fontFamily="monospace"
-                              >
-                                {box.label}
-                              </text>
-                            </g>
-                          </g>
+                          );
+                        })}
+                      </g>
+
+                      {/* Screen-space crisp labels (matching ImageView rendering) */}
+                      <g style={{ pointerEvents: 'none' }}>
+                        {regularBoxes.map((box) => (
+                          <text
+                            key={`lbl-${box.id}`}
+                            x={state.panX + box.xtl * state.scale}
+                            y={state.panY + box.ytl * state.scale - 3}
+                            fill="#e2e8f0"
+                            opacity={0.55}
+                            dominantBaseline="text-after-edge"
+                            style={{
+                              fontSize: '11px',
+                              fontWeight: 700,
+                              paintOrder: 'stroke',
+                              stroke: getLabelColor(box.label, dataset),
+                              strokeWidth: '2.25px',
+                            }}
+                          >
+                            {box.label}
+                          </text>
                         ))}
 
-                        {/* Duplicate boxes */}
                         {duplicateBoxes.map((box, idx) => {
                           const isFirst = idx % 2 === 0;
                           const status = selectionByBoxId[box.id] === 'delete' ? 'delete' : 'keep';
                           const color = getLabelColor(box.label, dataset);
+                          const yOffset = isFirst ? 3 : 18;
 
                           return (
-                            <g
-                              key={box.id}
-                              className="cursor-pointer"
-                              onClick={() =>
-                                canDelete &&
-                                box.annotationKind !== 'track' &&
-                                onBoxSelection(box.id, status === 'delete' ? 'keep' : 'delete')
-                              }
+                            <text
+                              key={`dup-lbl-${box.id}`}
+                              x={state.panX + box.xtl * state.scale}
+                              y={state.panY + box.ytl * state.scale - yOffset}
+                              fill="#ffffff"
+                              dominantBaseline="text-after-edge"
+                              style={{
+                                fontSize: '11px',
+                                fontWeight: 700,
+                                paintOrder: 'stroke',
+                                stroke: status === 'delete' ? '#f43f5e' : color,
+                                strokeWidth: '2.5px',
+                              }}
                             >
-                              <rect
-                                x={box.xtl}
-                                y={box.ytl}
-                                width={box.xbr - box.xtl}
-                                height={box.ybr - box.ytl}
-                                fill={status === 'delete' ? '#f43f5e33' : '#10b98126'}
-                                stroke={status === 'delete' ? '#f43f5e' : '#10b981'}
-                                strokeDasharray={status === 'delete' ? '8,5' : undefined}
-                                strokeWidth={dynamicHighlightStrokeWidth}
-                                vectorEffect="non-scaling-stroke"
-                              />
-                              <g style={{ transform: `scale(${labelScale})`, transformOrigin: `${box.xtl}px ${box.ytl}px` }}>
-                                <rect
-                                  x={box.xtl}
-                                  y={box.ytl - (isFirst ? 18 : 34)}
-                                  width={Math.max(box.label.length * 7 + 30, 95)}
-                                  height="16"
-                                  fill={color}
-                                  rx="2"
-                                />
-                                <text
-                                  x={box.xtl + 5}
-                                  y={box.ytl - (isFirst ? 6 : 22)}
-                                  fill="#ffffff"
-                                  fontSize="9.5"
-                                  fontWeight="700"
-                                  fontFamily="sans-serif"
-                                >
-                                  #{box.globalIndex} {box.label}
-                                </text>
-                              </g>
-                            </g>
+                              {`#${box.globalIndex} ${box.label}`}
+                            </text>
                           );
                         })}
-                      </svg>
-                    );
-                  }}
+                      </g>
+                    </svg>
+                  )}
+                >
+                  {() => (
+                    <div className="relative h-full w-full border border-slate-800 shadow-2xl">
+                      {currentImageSrc ? (
+                        <img
+                          src={currentImageSrc}
+                          alt={selectedFrameData.name}
+                          draggable={false}
+                          className="block h-full w-full select-none object-fill"
+                        />
+                      ) : (
+                        <div className="h-full w-full bg-[#090d16]" />
+                      )}
+
+                      {selectedGroupBounds && (
+                        <div
+                          id="duplicate-group-bounds"
+                          style={{
+                            position: 'absolute',
+                            left: `${selectedGroupBounds.x}px`,
+                            top: `${selectedGroupBounds.y}px`,
+                            width: `${selectedGroupBounds.width}px`,
+                            height: `${selectedGroupBounds.height}px`,
+                            pointerEvents: 'none',
+                          }}
+                        />
+                      )}
+                    </div>
+                  )}
                 </CustomZoomPanPinch>
               </div>
             ) : (
