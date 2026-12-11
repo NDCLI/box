@@ -141,7 +141,16 @@ export default function App() {
     }
   }, [project, flushPendingDatasetSync]);
 
-  useEffect(() => () => flushPendingDatasetSync(), [flushPendingDatasetSync]);
+  useEffect(() => {
+    const handleBeforeUnload = () => {
+      flushPendingDatasetSync();
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    return () => {
+      window.removeEventListener('beforeunload', handleBeforeUnload);
+      flushPendingDatasetSync();
+    };
+  }, [flushPendingDatasetSync]);
 
   // ── Duplicate detection hook ──
   const jobImageCache = useJobImageCache(fp.dataset, cvatFrameSource);
@@ -410,8 +419,18 @@ export default function App() {
         },
       );
       const originalDispose = source.dispose;
+      const originalOnIndexChange = source.onIndexChange;
       return {
         ...source,
+        onIndexChange: (index: number) => {
+          originalOnIndexChange?.(index);
+          if (pendingDatasetPayloadRef.current) {
+            if (datasetSyncTimerRef.current !== null) clearTimeout(datasetSyncTimerRef.current);
+            datasetSyncTimerRef.current = setTimeout(() => {
+              flushPendingDatasetSync();
+            }, 0);
+          }
+        },
         dispose: () => {
           flushPendingDatasetSync();
           originalDispose();
