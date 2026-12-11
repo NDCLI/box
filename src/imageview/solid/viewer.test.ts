@@ -3118,4 +3118,108 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
     expect(shadow.querySelector('.viewer-job-locked-badge')).toBeNull();
     expect((shadow.querySelector('.viewer-mode-btn[aria-label="Vẽ box"]') as HTMLButtonElement).disabled).toBe(false);
   });
+
+  it('preserves drawMode and drawDraft across a locked frame for comparison, blocks corner 2 on locked frame, and commits cleanly back in working job', async () => {
+    const origDecode = HTMLImageElement.prototype.decode;
+    Object.defineProperty(HTMLImageElement.prototype, 'decode', {
+      value: vi.fn(async () => {}),
+      configurable: true,
+    });
+    try {
+      const { source, createBox } = createMockSource(4);
+      source.getImage = vi.fn(async () => new Blob(['img'], { type: 'image/png' }));
+      source.jobs = [
+        { id: 101, startFrame: 0, stopFrame: 1, assignee: 'alice' },
+        { id: 102, startFrame: 2, stopFrame: 3 },
+      ];
+      handle = mountViewer(host, source);
+      await flush();
+
+      const shadow = host.shadowRoot!;
+      const stage = mockStageBounds(shadow);
+
+      // Select Job #101 (0–1)
+      const jobSelect = shadow.querySelector('.viewer-job-lock-select') as HTMLSelectElement;
+      jobSelect.value = '101';
+      jobSelect.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
+      await flush();
+
+      // Navigate to Frame 1 (inside Job #101)
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, composed: true }));
+      await flush();
+      expect(shadow.querySelector('.viewer-job-locked-badge')).toBeNull();
+
+      // Enter Draw mode (N) and click corner 1 at (25, 35)
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'n', bubbles: true, composed: true }));
+      await flush();
+      const drawBtn = shadow.querySelector('.viewer-mode-btn[aria-label="Vẽ box"]') as HTMLButtonElement;
+      expect(drawBtn.getAttribute('aria-pressed')).toBe('true');
+
+      stage.dispatchEvent(new MouseEvent('mousedown', { button: 0, clientX: 25, clientY: 35, bubbles: true, composed: true }));
+      stage.dispatchEvent(new MouseEvent('mouseup', { button: 0, clientX: 25, clientY: 35, bubbles: true, composed: true }));
+      window.dispatchEvent(new MouseEvent('mousemove', { clientX: 80, clientY: 90, bubbles: true, composed: true }));
+      await flush();
+
+      const findDraftRect = () =>
+        Array.from(shadow.querySelectorAll('svg rect')).find(
+          (r) => r.getAttribute('stroke-dasharray') === '6 3',
+        ) as SVGRectElement | undefined;
+
+      expect(findDraftRect()).toBeTruthy();
+      expect(findDraftRect()!.getAttribute('x')).toBe('25');
+      expect(findDraftRect()!.getAttribute('y')).toBe('35');
+
+      // Navigate to locked Frame 2 -> drawDraft preview rect stays visible
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, composed: true }));
+      await flush();
+
+      expect(shadow.querySelector('.viewer-job-locked-badge')?.textContent).toBe('Khóa · Ngoài Job #101');
+      expect(drawBtn.getAttribute('aria-pressed')).toBe('true');
+      expect(findDraftRect()).toBeTruthy();
+      expect(findDraftRect()!.getAttribute('x')).toBe('25');
+      expect(findDraftRect()!.getAttribute('y')).toBe('35');
+
+      // Clicking on locked Frame 2 does NOT call source.createBox and does NOT erase drawDraft
+      const lockedClick = new MouseEvent('mousedown', {
+        button: 0, clientX: 110, clientY: 120, bubbles: true, cancelable: true, composed: true,
+      });
+      stage.dispatchEvent(lockedClick);
+      stage.dispatchEvent(new MouseEvent('mouseup', { button: 0, clientX: 110, clientY: 120, bubbles: true, composed: true }));
+      await flush();
+
+      expect(lockedClick.defaultPrevented).toBe(true);
+      expect(createBox).not.toHaveBeenCalled();
+      expect(findDraftRect()).toBeTruthy();
+      expect(shadow.querySelector('.copy-box-notice')?.textContent).toContain(
+        'Frame này nằm ngoài Job #101, không thể đặt điểm vẽ tại đây.',
+      );
+
+      // Navigate back to Frame 1 and click corner 2 at (130, 145) -> commits on Frame 1 cleanly
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true, composed: true }));
+      await flush();
+      expect(shadow.querySelector('.viewer-job-locked-badge')).toBeNull();
+      expect(findDraftRect()).toBeTruthy();
+
+      window.dispatchEvent(new MouseEvent('mousemove', { clientX: 130, clientY: 145, bubbles: true, composed: true }));
+      stage.dispatchEvent(new MouseEvent('mousedown', { button: 0, clientX: 130, clientY: 145, bubbles: true, composed: true }));
+      stage.dispatchEvent(new MouseEvent('mouseup', { button: 0, clientX: 130, clientY: 145, bubbles: true, composed: true }));
+      await flush();
+
+      expect(createBox).toHaveBeenCalledTimes(1);
+      expect(createBox).toHaveBeenCalledWith(expect.objectContaining({
+        targetImage: expect.objectContaining({ key: '1', frameId: 1 }),
+        xtl: 25,
+        ytl: 35,
+        xbr: 130,
+        ybr: 145,
+      }));
+      expect(findDraftRect()).toBeUndefined();
+      expect(drawBtn.getAttribute('aria-pressed')).toBe('false');
+    } finally {
+      Object.defineProperty(HTMLImageElement.prototype, 'decode', {
+        value: origDecode,
+        configurable: true,
+      });
+    }
+  });
 });

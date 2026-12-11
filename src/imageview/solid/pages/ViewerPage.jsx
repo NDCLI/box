@@ -1237,8 +1237,18 @@ export default function ViewerPage(props) {
       return
     }
 
-    if (drawMode() && canDrawBox() && !isFrameLockedByJob() && event.button === 0 && !spacePanning()) {
+    if (drawMode() && canDrawBox() && event.button === 0 && !spacePanning()) {
       event.preventDefault()
+      if (isFrameLockedByJob()) {
+        const job = workingJob()
+        setCopyNotice({
+          type: 'info',
+          text: job
+            ? `Frame này nằm ngoài Job #${job.id}, không thể đặt điểm vẽ tại đây.`
+            : 'Frame này đang bị khóa, không thể đặt điểm vẽ tại đây.',
+        })
+        return
+      }
       const pt = toImageCoords(event.clientX, event.clientY, { clampToImage: false })
       if (!pt) return
       setSelectedBoxIndices([])
@@ -1945,12 +1955,10 @@ export default function ViewerPage(props) {
       setSelectedBoxIndices([])
       setHoveredBoxIndex(null)
       setCopyDialogOpen(false)
-      setDrawMode(false)
       setMarqueeMode(false)
-      cancelActiveDraw()
       cancelActiveResize()
       cancelActiveMarquee()
-      setCursorImagePos(null)
+      if (!untrack(drawDraft)) setCursorImagePos(null)
     }
   })
 
@@ -2493,7 +2501,7 @@ export default function ViewerPage(props) {
     const target = displayedImage()
     const labelOpt = activeLabelOption()
     const targetIndex = displayedViewerIndex()
-    if (!target || !labelOpt || !canDrawBox() || !isImageInWorkingJob(target)) return
+    if (!target || !labelOpt || !canDrawBox() || isFrameLockedByJob() || !isImageInWorkingJob(target)) return
 
     const ann = currentAnnotation()
     const maxW = ann && ann.width ? ann.width : (target.width || 0)
