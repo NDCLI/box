@@ -78,7 +78,7 @@ export async function createZipSource(file: File, dataset?: CVATDataset): Promis
 export function cvatSessionRequest(connection: Extract<CvatConnection, { mode: 'electron' }>, taskId: number, jobId: number | undefined, payload: ViewerPayload) {
   const mapped = mapViewerPayload(payload);
   // Annotation edits do not invalidate image bytes. The metadata describes image identity.
-  const revision = JSON.stringify(['images-v2', payload.meta.chunks_updated_date,
+  const revision = JSON.stringify(['images-v2',
     mapped.images.map(image => [image.frameId, image.name, image.width, image.height])]);
   return { serverUrl: connection.serverUrl, token: connection.token, taskId, jobId, revision, frames: mapped.images.map(image => image.frameId!) };
 }

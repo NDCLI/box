@@ -20,7 +20,7 @@ describe('shared ImageView source', () => {
     payload.task.updated_date = 'new'; payload.job!.updated_date = 'new';
     expect(cvatSessionRequest(connection, 10, 20, payload).revision).toBe(original);
     payload.meta.chunks_updated_date = 'images-updated';
-    expect(cvatSessionRequest(connection, 10, 20, payload).revision).not.toBe(original);
+    expect(cvatSessionRequest(connection, 10, 20, payload).revision).toBe(original);
   });
   it('uses Home metadata and annotations without fetching another snapshot per tab', async () => {
     const open = vi.fn().mockResolvedValue({ sessionId: 'test-session' });

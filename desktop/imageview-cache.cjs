@@ -5,7 +5,7 @@ const crypto = require('node:crypto');
 class ImageViewCache {
   constructor(directory) {
     this.directory = directory;
-    this.limitGB = 5;
+    this.limitGB = 10;
     this.entries = new Map();
     this.pins = new Map();
     this.bytes = 0;

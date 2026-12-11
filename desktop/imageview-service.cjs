@@ -156,17 +156,24 @@ function createImageViewService({ cacheDirectory, tokenForServer, fetchImpl = fe
       if (session.preload) return { ...session.preload };
       const progress = session.preload = { state: 'running', total: session.frames.size, completed: 0, failed: 0, message: '', stopped: false };
       cache.protect(id, [...session.frames].map(frame => frameKey(session, frame)));
+      const iterator = session.frames.values();
+      const workerCount = Math.min(3, session.frames.size);
+      let aborted = false;
+      const worker = async () => {
+        for (const frameId of iterator) {
+          if (aborted || progress.stopped || !sessions.has(id)) break;
+          await api.frame(owner, { sessionId: id, requestId: `preload-${crypto.randomUUID()}`, frameId, priority: false, requireCache: true });
+          if (aborted || progress.stopped || !sessions.has(id)) break;
+          progress.completed++;
+        }
+      };
       void (async () => {
         try {
-          // One background download leaves capacity for interactive frame requests.
-          for (const frameId of session.frames) {
-            if (progress.stopped || !sessions.has(id)) break;
-            await api.frame(owner, { sessionId: id, requestId: `preload-${crypto.randomUUID()}`, frameId, priority: false, requireCache: true });
-            progress.completed++;
-            await new Promise(resolve => setTimeout(resolve, 5));
-          }
+          // Up to 3 low-priority background workers leave priority:true capacity for interactive frames.
+          await Promise.all(Array.from({ length: workerCount }, () => worker()));
           progress.state = progress.stopped ? 'stopped' : 'complete';
         } catch (error) {
+          aborted = true;
           progress.state = progress.stopped ? 'stopped' : 'error';
           progress.failed++;
           progress.message = error.message;

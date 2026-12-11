@@ -10,7 +10,7 @@ export function useJobImageCache(dataset: CVATDataset | null, source: CvatFrameS
   latestRef.current = { dataset, source };
 
   const sessionKey =
-    source?.connection.mode === 'electron' && source.jobId && dataset?.viewerPayload
+    source?.connection.mode === 'electron' && dataset?.viewerPayload
       ? JSON.stringify([
           source.connection.serverUrl,
           source.taskId,
@@ -28,7 +28,7 @@ export function useJobImageCache(dataset: CVATDataset | null, source: CvatFrameS
     setProgress(null);
     const desktop = window.cvatDesktop;
     const { dataset: activeDataset, source: activeSource } = latestRef.current;
-    if (!sessionKey || activeSource?.connection.mode !== 'electron' || !activeSource.jobId || !activeDataset?.viewerPayload || !desktop?.viewerOpen || !desktop.viewerPreload || !desktop.viewerPreloadStatus) return;
+    if (!sessionKey || activeSource?.connection.mode !== 'electron' || !activeDataset?.viewerPayload || !desktop?.viewerOpen || !desktop.viewerPreload || !desktop.viewerPreloadStatus) return;
     let disposed = false;
     let sessionId: string | undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;

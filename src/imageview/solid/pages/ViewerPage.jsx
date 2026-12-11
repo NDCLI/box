@@ -2485,6 +2485,10 @@ export default function ViewerPage(props) {
       ...prev,
       [targetKey]: [...(prev[targetKey] ?? []), pendingItem],
     }))
+    setDrawMode(false)
+    setMarqueeMode(false)
+    cancelActiveDraw()
+    setCursorImagePos(null)
     setCopyNotice(null)
 
     void enqueueMutation(async () => {
@@ -2499,10 +2503,6 @@ export default function ViewerPage(props) {
           ybr,
         })
         appendBoxesToAnnotations([{ key: targetKey, box: result.box }])
-        setDrawMode(false)
-      setMarqueeMode(false)
-        cancelActiveDraw()
-        setCursorImagePos(null)
         pushHistory({
           kind: 'create',
           label: `vẽ "${labelOpt.name}" (Frame ${target.frameId ?? targetIndex + 1})`,

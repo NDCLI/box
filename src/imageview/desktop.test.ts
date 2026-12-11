@@ -12,6 +12,10 @@ async function directory() { const value = await mkdtemp(path.join(tmpdir(), 'cv
 afterEach(async () => { vi.useRealTimers(); await Promise.all(directories.splice(0).map(value => rm(value, { recursive: true, force: true }))); });
 
 describe('ImageView disk cache', () => {
+  it('defaults cache limitGB to 10', async () => {
+    const cache = new ImageViewCache(await directory());
+    expect((await cache.manage({ action: 'info' })).limitGB).toBe(10);
+  });
   it('persists and verifies images across restart without writing PATs', async () => {
     const dir = await directory(); const cache = new ImageViewCache(dir);
     await cache.write('server-account-revision-frame', { data: Buffer.from('image-data'), contentType: 'image/png' });
@@ -141,5 +145,30 @@ describe('ImageView CVAT sessions', () => {
     expect(downloadSignal!.aborted).toBe(true);
     await new Promise(resolve => setTimeout(resolve, 10));
     expect((await service.manage({ action: 'info' })).entries).toBe(0);
+  });
+  it('preloads Task-level sessions (jobId: undefined) and reuses disk cache across restarts', async () => {
+    const fetchImpl = vi.fn(async (url: string) => {
+      return url.includes('/data?')
+        ? new Response('task-image', { headers: { 'Content-Type': 'image/png' } })
+        : Response.json({ id: 10, size: 3 });
+    });
+    const dir = await directory();
+    const service = createImageViewService({ cacheDirectory: dir, tokenForServer: () => '', fetchImpl });
+    const request = { serverUrl: 'http://cvat.test', token: 'test-only-pat', taskId: 10, jobId: undefined, revision: 'task-r1', frames: [0, 1, 2] };
+    const { sessionId } = await service.open(1, request);
+    service.preload(1, sessionId);
+    for (let i = 0; i < 100 && service.preloadStatus(1, sessionId).state === 'running'; i++) await new Promise(resolve => setTimeout(resolve, 5));
+    expect(service.preloadStatus(1, sessionId)).toMatchObject({ state: 'complete', completed: 3, total: 3, failed: 0 });
+    const downloads = () => fetchImpl.mock.calls.filter(([url]) => url.includes('/data?')).length;
+    expect(downloads()).toBe(3);
+    const taskPreview = await service.frameForRequest(1, { ...request, resource: 'taskFrame', frameId: '1' });
+    expect(taskPreview.data.toString()).toBe('task-image');
+    expect(downloads()).toBe(3);
+    service.closeOwner(1);
+    const restored = createImageViewService({ cacheDirectory: dir, tokenForServer: () => '', fetchImpl });
+    const next = await restored.open(1, request);
+    for (const frameId of [0, 1, 2]) await restored.frame(1, { sessionId: next.sessionId, requestId: String(frameId), frameId, priority: true });
+    expect(downloads()).toBe(3);
+    restored.closeOwner(1);
   });
 });

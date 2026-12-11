@@ -515,6 +515,87 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
     expect(stage.style.cursor).toBe('crosshair');
   });
 
+  it('exits drawMode synchronously on commit so user can immediately press N and draw Box 2 while Box 1 is syncing', async () => {
+    const { source, createBox } = createMockSource();
+    let resolveBox1!: () => void;
+    const box1Gate = new Promise<void>((resolve) => {
+      resolveBox1 = resolve;
+    });
+    let callCount = 0;
+    createBox.mockImplementation(async ({ label, labelId, xtl, ytl, xbr, ybr }) => {
+      callCount += 1;
+      const id = 100 + callCount;
+      if (callCount === 1) {
+        await box1Gate;
+      }
+      return {
+        box: {
+          serverShapeId: id,
+          label,
+          labelId,
+          xtl,
+          ytl,
+          xbr,
+          ybr,
+          serverPayload: { id, label_id: labelId, frame: 0, type: 'rectangle', points: [xtl, ytl, xbr, ybr] },
+        },
+      };
+    });
+
+    handle = mountViewer(host, source);
+    await flush();
+
+    const shadow = host.shadowRoot!;
+    const stage = mockStageBounds(shadow);
+    (shadow.querySelector('.box-toggle-btn') as HTMLButtonElement).click();
+    await flush();
+
+    const drawBtn = shadow.querySelector('.viewer-mode-btn[aria-label="Vẽ box"]') as HTMLButtonElement;
+    drawBtn.click();
+    await flush();
+    expect(drawBtn.getAttribute('aria-pressed')).toBe('true');
+
+    // Draw Box 1 while createBox for Box 1 remains unresolved
+    stage.dispatchEvent(new MouseEvent('mousedown', { button: 0, clientX: 10, clientY: 10, bubbles: true, composed: true }));
+    stage.dispatchEvent(new MouseEvent('mouseup', { button: 0, clientX: 10, clientY: 10, bubbles: true, composed: true }));
+    window.dispatchEvent(new MouseEvent('mousemove', { clientX: 60, clientY: 60, bubbles: true, composed: true }));
+    await flush();
+    stage.dispatchEvent(new MouseEvent('mousedown', { button: 0, clientX: 60, clientY: 60, bubbles: true, composed: true }));
+    stage.dispatchEvent(new MouseEvent('mouseup', { button: 0, clientX: 60, clientY: 60, bubbles: true, composed: true }));
+
+    // drawMode must exit synchronously before Box 1's createBox promise resolves
+    expect(drawBtn.getAttribute('aria-pressed')).toBe('false');
+    await flush();
+    expect(createBox).toHaveBeenCalledTimes(1);
+    expect(shadow.querySelectorAll('svg rect').length).toBe(2); // existing + pending Box 1
+
+    // Immediately press N to start Box 2 while Box 1 is still syncing
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'n', bubbles: true, composed: true }));
+    await flush();
+    expect(drawBtn.getAttribute('aria-pressed')).toBe('true');
+
+    stage.dispatchEvent(new MouseEvent('mousedown', { button: 0, clientX: 80, clientY: 80, bubbles: true, composed: true }));
+    stage.dispatchEvent(new MouseEvent('mouseup', { button: 0, clientX: 80, clientY: 80, bubbles: true, composed: true }));
+    window.dispatchEvent(new MouseEvent('mousemove', { clientX: 140, clientY: 140, bubbles: true, composed: true }));
+    await flush();
+    expect(shadow.querySelectorAll('svg rect').length).toBe(3); // existing + pending Box 1 + Box 2 draft
+
+    // Resolve Box 1 while Box 2 is actively being drawn -> must not cancel Box 2's draw state
+    resolveBox1();
+    await flush();
+    expect(drawBtn.getAttribute('aria-pressed')).toBe('true');
+    expect(shadow.querySelectorAll('svg rect').length).toBe(3); // existing + synced Box 1 + Box 2 draft
+
+    // Finish Box 2
+    stage.dispatchEvent(new MouseEvent('mousedown', { button: 0, clientX: 140, clientY: 140, bubbles: true, composed: true }));
+    stage.dispatchEvent(new MouseEvent('mouseup', { button: 0, clientX: 140, clientY: 140, bubbles: true, composed: true }));
+    expect(drawBtn.getAttribute('aria-pressed')).toBe('false');
+    await flush();
+
+    expect(createBox).toHaveBeenCalledTimes(2);
+    expect(shadow.querySelectorAll('svg rect').length).toBe(3); // existing + Box 1 + Box 2
+  });
+
   it('persists saturation=0, falls back on malformed null/empty values, and resets on slider dblclick', async () => {
     const { source } = createMockSource();
     handle = mountViewer(host, source);
