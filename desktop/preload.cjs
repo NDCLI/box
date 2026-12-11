@@ -28,4 +28,9 @@ contextBridge.exposeInMainWorld('cvatDesktop', {
   hasDefaultToken: () => ipcRenderer.invoke('cvat:token:has-default'),
   saveBackup: (payload) => ipcRenderer.invoke('cvat:backup:save', payload),
   openBackupFolder: () => ipcRenderer.invoke('cvat:backup:open-folder'),
+  gdriveStatus: () => ipcRenderer.invoke('gdrive:status'),
+  gdriveSaveConfig: (config) => ipcRenderer.invoke('gdrive:config:set', config),
+  gdriveSignIn: () => ipcRenderer.invoke('gdrive:auth:start'),
+  gdriveSignOut: () => ipcRenderer.invoke('gdrive:auth:signout'),
+  gdriveUploadZip: (payload) => ipcRenderer.invoke('gdrive:upload-zip', payload),
 });

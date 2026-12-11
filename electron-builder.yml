@@ -10,6 +10,7 @@ files:
   - desktop/main.cjs
   - desktop/preload.cjs
   - desktop/updater-script.cjs
+  - desktop/google-drive.cjs
   - desktop/imageview-service.cjs
   - desktop/imageview-cache.cjs
   - desktop/generated/default-token.cjs

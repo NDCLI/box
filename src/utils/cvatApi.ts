@@ -34,6 +34,37 @@ export interface JobCacheProgress {
   message: string;
 }
 
+export interface GDriveStatus {
+  configured: boolean;
+  connected: boolean;
+  userEmail: string;
+  userName: string;
+  clientId: string;
+  hasClientSecret: boolean;
+  defaultFolderUrl: string;
+  defaultFolderId: string;
+}
+
+export interface GDriveSaveConfigInput {
+  clientId: string;
+  clientSecret?: string;
+  defaultFolderUrl?: string;
+}
+
+export interface GDriveUploadZipInput {
+  filename: string;
+  data: Uint8Array;
+  folderUrl?: string;
+  overwrite?: boolean;
+}
+
+export interface GDriveUploadResult {
+  id: string;
+  name: string;
+  webViewLink: string;
+  updated: boolean;
+}
+
 declare global {
   interface Window {
     cvatDesktop?: {
@@ -56,6 +87,11 @@ declare global {
       viewerCache?: (request: { action: 'info' | 'clear' | 'configure'; limitGB?: number }) => Promise<{ bytes: number; entries: number; limitGB: number }>;
       viewerPreload?: (sessionId: string) => Promise<JobCacheProgress>;
       viewerPreloadStatus?: (sessionId: string) => Promise<JobCacheProgress>;
+      gdriveStatus?: () => Promise<GDriveStatus>;
+      gdriveSaveConfig?: (config: GDriveSaveConfigInput) => Promise<GDriveStatus>;
+      gdriveSignIn?: () => Promise<GDriveStatus>;
+      gdriveSignOut?: () => Promise<GDriveStatus>;
+      gdriveUploadZip?: (request: GDriveUploadZipInput) => Promise<GDriveUploadResult>;
     };
   }
 }

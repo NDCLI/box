@@ -1,4 +1,5 @@
 import {
+  CloudUpload,
   FileCode,
   FileArchive,
   FolderOpen,
@@ -26,6 +27,7 @@ interface FileInfoBarProps {
   isRefreshingJob?: boolean;
   cvatScope?: 'Job' | 'Task';
   onOpenBackupFolder?: () => void;
+  onSaveToDrive?: () => void;
 }
 
 export default function FileInfoBar({
@@ -40,6 +42,7 @@ export default function FileInfoBar({
   isRefreshingJob = false,
   cvatScope = 'Job',
   onOpenBackupFolder,
+  onSaveToDrive,
   compact = false,
   jobImageCache,
 }: FileInfoBarProps) {
@@ -141,6 +144,18 @@ export default function FileInfoBar({
               ))}
             </select>
           </div>
+        )}
+
+        {onSaveToDrive && (
+          <button
+            type="button"
+            onClick={onSaveToDrive}
+            className="dt-btn dt-btn-secondary dt-btn-sm"
+            title={vi ? 'Xuất CVAT 1.1 (.zip) lên Google Drive' : 'Export CVAT 1.1 (.zip) to Google Drive'}
+          >
+            <CloudUpload className="h-3.5 w-3.5" />
+            <span>{vi ? 'Lưu Drive' : 'Save to Drive'}</span>
+          </button>
         )}
 
         {onRefreshJob && (

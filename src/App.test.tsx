@@ -141,4 +141,75 @@ describe('CVAT Job session', () => {
     expect(listCvatTasks).toHaveBeenCalledTimes(1);
     expect(listCvatJobs).toHaveBeenCalledTimes(1);
   });
+
+  it('opens DriveUploadModal from FileInfoBar and uploads CVAT 1.1 zip to Google Drive', async () => {
+    const gdriveStatus = vi.fn().mockResolvedValue({
+      configured: true,
+      connected: true,
+      userEmail: 'drive@example.com',
+      userName: 'Drive User',
+      clientId: 'cid',
+      hasClientSecret: true,
+      defaultFolderUrl: 'https://drive.google.com/drive/folders/1AbCdEfGhIjKlMn',
+      defaultFolderId: '1AbCdEfGhIjKlMn',
+    });
+    const gdriveUploadZip = vi.fn().mockResolvedValue({
+      id: 'file-123',
+      name: 'Task_10_job_101_cvat_1.1.zip',
+      webViewLink: 'https://drive.google.com/file/d/file-123/view',
+      updated: false,
+    });
+    window.cvatDesktop = {
+      ...window.cvatDesktop!,
+      gdriveStatus,
+      gdriveUploadZip,
+    };
+
+    vi.mocked(loadCvatJobDataset).mockResolvedValue({
+      ...dataset('job-101.json'),
+      source: 'cvat',
+      taskName: 'Task 10 — Job #101',
+      cvatContext: { serverUrl: 'https://cvat.example.com', taskId: 10, jobId: 101 },
+      viewerPayload: {
+        task: { id: 10, name: 'Task 10', size: 1, mode: 'annotation' },
+        job: { id: 101, start_frame: 0, stop_frame: 0 },
+        meta: { size: 1, start_frame: 0, frames: [{ name: 'frame_0.jpg', width: 640, height: 480 }] },
+        labels: [{ id: 1, name: 'car', color: '#ff0000' }],
+        annotations: {
+          shapes: [
+            { id: 1, frame: 0, type: 'rectangle', label_id: 1, points: [10, 20, 100, 120] },
+          ],
+        },
+      },
+    });
+
+    await openJob();
+    await click('Save to Drive');
+
+    expect(container.querySelector('[role="dialog"]')).not.toBeNull();
+    expect(container.textContent).toContain('Drive User');
+
+    const uploadBtn = [...container.querySelectorAll('button')].find((b) =>
+      b.textContent?.includes('Upload to Drive'),
+    )!;
+    expect(uploadBtn).toBeDefined();
+    await act(async () => {
+      uploadBtn.click();
+    });
+
+    await vi.waitFor(() => {
+      expect(gdriveUploadZip).toHaveBeenCalledTimes(1);
+    });
+    const callArg = gdriveUploadZip.mock.calls[0][0];
+    expect(callArg.filename).toBe('Task_10_job_101_cvat_1.1.zip');
+    expect(callArg.data).toBeInstanceOf(Uint8Array);
+    expect(callArg.data.byteLength).toBeGreaterThan(0);
+    expect(callArg.folderUrl).toBe('https://drive.google.com/drive/folders/1AbCdEfGhIjKlMn');
+    expect(callArg.overwrite).toBe(true);
+
+    await vi.waitFor(() => {
+      const link = container.querySelector('a[href="https://drive.google.com/file/d/file-123/view"]');
+      expect(link).not.toBeNull();
+    });
+  });
 });

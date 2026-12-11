@@ -8,6 +8,7 @@ const { spawn } = require('node:child_process');
 const { safeStorage } = require('electron');
 const { buildUpdaterScript } = require('./updater-script.cjs');
 const imageView = require('./imageview-service.cjs').registerImageView({ ipcMain, app, path, tokenForServer });
+require('./google-drive.cjs').registerGoogleDrive({ ipcMain, app, safeStorage, shell });
 
 const APP_ID = 'com.ndcli.cvatboxcounter';
 const APP_TITLE = 'Cvat Tools';

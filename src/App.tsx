@@ -29,6 +29,7 @@ import { AnprProject } from './components/AnprProject';
 import { DpmSsegProject } from './components/DpmSsegProject';
 import { LayoutDashboard, CarFront, Settings, Images, House, ChevronsLeft, ChevronsRight, ScanSearch, Download } from 'lucide-react';
 import SettingsPanel from './components/SettingsPanel';
+import DriveUploadModal from './components/DriveUploadModal';
 import { createCvatSource, createZipSource } from './imageview/sources';
 
 interface PendingDeletePayload {
@@ -70,6 +71,7 @@ export default function App() {
   const [manualImages, setManualImages] = useState<Record<string, string>>({});
   const [cvatFrameSource, setCvatFrameSource] = useState<CvatFrameSource | null>(null);
   const [isPreviewOpen, setIsPreviewOpen] = useState(false);
+  const [isDriveUploadOpen, setIsDriveUploadOpen] = useState(false);
   const [isRefreshingJob, setIsRefreshingJob] = useState(false);
   const [pendingDelete, setPendingDelete] = useState<PendingDeletePayload | null>(null);
   const [isDeletingShapes, setIsDeletingShapes] = useState(false);
@@ -213,6 +215,7 @@ export default function App() {
   }, [fp.dataset, toggleSidebar]);
 
   const isDesktopJob = Boolean(cvatFrameSource?.taskId && fp.dataset?.source === 'cvat' && fp.dataset.cvatContext?.taskId);
+  const canSaveToDrive = Boolean(window.cvatDesktop?.gdriveUploadZip && fp.dataset?.source === 'cvat' && fp.dataset.viewerPayload);
 
   const handleDeleteGroups = useCallback((groups: DuplicateGroup[], source: 'list' | 'preview' = 'list') => {
     if (!isDesktopJob || !cvatFrameSource?.taskId || !fp.dataset?.cvatContext) {
@@ -303,6 +306,7 @@ export default function App() {
     fp.resetState();
     setCvatFrameSource(null);
     setIsPreviewOpen(false);
+    setIsDriveUploadOpen(false);
     setManualImages((prev) => {
       Object.values(prev).forEach((url) => {
         if (url) URL.revokeObjectURL(url);
@@ -634,6 +638,7 @@ export default function App() {
               onRefreshJob={cvatFrameSource ? handleRefreshJob : undefined}
               cvatScope={cvatFrameSource?.jobId ? 'Job' : 'Task'}
               isRefreshingJob={isRefreshingJob}
+              onSaveToDrive={canSaveToDrive ? () => { flushPendingDatasetSync(); setIsDriveUploadOpen(true); } : undefined}
               onOpenBackupFolder={project === 'count' && isDesktopJob ? () => void window.cvatDesktop?.openBackupFolder?.() : undefined}
             />
           )}
@@ -762,6 +767,17 @@ export default function App() {
         isSubmitting={isDeletingShapes}
         onCancel={() => { if (!isDeletingShapes) setPendingDelete(null); }}
         onConfirm={() => void executeConfirmedDelete()}
+      />
+
+      {/* Google Drive Export Modal */}
+      <DriveUploadModal
+        isOpen={isDriveUploadOpen}
+        payload={fp.dataset?.viewerPayload ?? null}
+        onClose={() => setIsDriveUploadOpen(false)}
+        onOpenSettings={() => {
+          setIsDriveUploadOpen(false);
+          setProject('settings');
+        }}
       />
 
       {project !== 'imageview' && <Footer dataset={fp.dataset} totalDuplicates={detection.stats.totalDuplicates} />}

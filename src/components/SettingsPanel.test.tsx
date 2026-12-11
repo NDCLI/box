@@ -330,4 +330,134 @@ describe('SettingsPanel updates', () => {
       root.unmount();
     });
   });
+
+  it('manages Google Drive config, sign-in, and sign-out in SettingsPanel', async () => {
+    localStorage.setItem('cvat-tools-locale', 'vi');
+    const gdriveStatus = vi.fn().mockResolvedValue({
+      configured: false,
+      connected: false,
+      userEmail: '',
+      userName: '',
+      clientId: '',
+      hasClientSecret: false,
+      defaultFolderUrl: '',
+      defaultFolderId: '',
+    });
+    const gdriveSaveConfig = vi.fn().mockResolvedValue({
+      configured: true,
+      connected: false,
+      userEmail: '',
+      userName: '',
+      clientId: 'my-client-id.apps.googleusercontent.com',
+      hasClientSecret: true,
+      defaultFolderUrl: 'https://drive.google.com/drive/folders/1AbCdEfGhIjKlMn',
+      defaultFolderId: '1AbCdEfGhIjKlMn',
+    });
+    const gdriveSignIn = vi.fn().mockResolvedValue({
+      configured: true,
+      connected: true,
+      userEmail: 'tester@example.com',
+      userName: 'QA Tester',
+      clientId: 'my-client-id.apps.googleusercontent.com',
+      hasClientSecret: true,
+      defaultFolderUrl: 'https://drive.google.com/drive/folders/1AbCdEfGhIjKlMn',
+      defaultFolderId: '1AbCdEfGhIjKlMn',
+    });
+    const gdriveSignOut = vi.fn().mockResolvedValue({
+      configured: true,
+      connected: false,
+      userEmail: '',
+      userName: '',
+      clientId: 'my-client-id.apps.googleusercontent.com',
+      hasClientSecret: true,
+      defaultFolderUrl: 'https://drive.google.com/drive/folders/1AbCdEfGhIjKlMn',
+      defaultFolderId: '1AbCdEfGhIjKlMn',
+    });
+
+    window.cvatDesktop = {
+      getAppInfo: vi.fn().mockResolvedValue({
+        version: '1.2.50',
+        executablePath: 'C:\\CVAT Tools.exe',
+        lastUpdate: null,
+      }),
+      gdriveStatus,
+      gdriveSaveConfig,
+      gdriveSignIn,
+      gdriveSignOut,
+      request: vi.fn(),
+      getStoredToken: vi.fn(),
+      saveToken: vi.fn(),
+      hasDefaultToken: vi.fn(),
+    };
+
+    const { container, root } = renderSettingsPanel();
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    const card = container.querySelector('[data-testid="gdrive-settings-card"]')!;
+    expect(card).not.toBeNull();
+    expect(card.textContent).toContain('Google Drive');
+    expect(card.textContent).toContain('Hướng dẫn thiết lập nhanh (3 bước)');
+
+    const clientIdInput = container.querySelector('#gdrive-client-id') as HTMLInputElement;
+    const secretInput = container.querySelector('#gdrive-client-secret') as HTMLInputElement;
+    const folderInput = container.querySelector('#gdrive-folder-url') as HTMLInputElement;
+
+    const setInputValue = (input: HTMLInputElement, value: string) => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
+      setter.call(input, value);
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    };
+
+    act(() => {
+      setInputValue(clientIdInput, 'my-client-id.apps.googleusercontent.com');
+      setInputValue(secretInput, 'super-secret');
+      setInputValue(folderInput, 'https://drive.google.com/drive/folders/1AbCdEfGhIjKlMn');
+    });
+
+    const saveBtn = Array.from(card.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('Lưu cấu hình'),
+    )!;
+    await act(async () => {
+      saveBtn.click();
+      await Promise.resolve();
+    });
+
+    expect(gdriveSaveConfig).toHaveBeenCalledWith({
+      clientId: 'my-client-id.apps.googleusercontent.com',
+      clientSecret: 'super-secret',
+      defaultFolderUrl: 'https://drive.google.com/drive/folders/1AbCdEfGhIjKlMn',
+    });
+    expect(secretInput.placeholder).toBe('••••••••');
+    expect(secretInput.value).toBe('');
+
+    const signInBtn = Array.from(card.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('Đăng nhập Google Drive'),
+    )!;
+    expect(signInBtn.disabled).toBe(false);
+    await act(async () => {
+      signInBtn.click();
+      await Promise.resolve();
+    });
+
+    expect(gdriveSignIn).toHaveBeenCalledTimes(1);
+    expect(card.textContent).toContain('QA Tester');
+    expect(card.textContent).toContain('tester@example.com');
+
+    const signOutBtn = Array.from(card.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('Đăng xuất'),
+    )!;
+    await act(async () => {
+      signOutBtn.click();
+      await Promise.resolve();
+    });
+
+    expect(gdriveSignOut).toHaveBeenCalledTimes(1);
+    expect(card.textContent).toContain('Đăng nhập Google Drive');
+
+    act(() => {
+      root.unmount();
+    });
+  });
 });
