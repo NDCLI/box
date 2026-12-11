@@ -1,6 +1,7 @@
 import {
   createCvatJobShapes,
   deleteCvatJobShapes,
+  listCvatJobs,
   loadCvatViewerPayload,
   updateCvatJobShapes,
   type CvatConnection,
@@ -16,6 +17,7 @@ import type {
   ViewerImage,
   ViewerAnnotation,
   ViewerBox,
+  ViewerJobRange,
   CreateBoxRequest,
   CreateBoxResult,
   UpdateBoxRequest,
@@ -144,6 +146,18 @@ export async function createCvatSource(
   }
   const payload = sharedPayload ?? await loadCvatViewerPayload(connection, taskId, jobId);
   const mapped = mapViewerPayload(payload);
+  const rawJobs = !jobId ? await listCvatJobs(connection, taskId).catch(() => []) : [];
+  const jobs: ViewerJobRange[] | undefined = !jobId
+    ? rawJobs
+        .filter(job => Number.isInteger(job.start_frame) && Number.isInteger(job.stop_frame))
+        .map(job => ({
+          id: job.id,
+          startFrame: job.start_frame!,
+          stopFrame: job.stop_frame!,
+          assignee: job.assignee?.username || undefined,
+        }))
+        .sort((a, b) => a.startFrame - b.startFrame || a.id - b.id)
+    : undefined;
   const desktop = window.cvatDesktop;
   const { sessionId } = await desktop.viewerOpen!(cvatSessionRequest(connection, taskId, jobId, payload));
   const queue = createImageQueue();
@@ -308,6 +322,7 @@ export async function createCvatSource(
   };
 
   return resume({ ...mapped, title: `${payload.task.name}${jobId ? ` — Job #${jobId}` : ` — Task #${taskId}`}`,
+    ...(jobs && jobs.length > 0 ? { jobs } : {}),
     copyBoxToFrames,
     createBox,
     updateBox,

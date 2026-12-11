@@ -4,6 +4,7 @@ import { createCvatJobShapes, deleteCvatJobShapes, loadCvatViewerPayload, update
 import type { ViewerPayload } from './metadata';
 vi.mock('../utils/cvatApi', () => ({
   loadCvatViewerPayload: vi.fn(),
+  listCvatJobs: vi.fn().mockResolvedValue([]),
   createCvatJobShapes: vi.fn(),
   updateCvatJobShapes: vi.fn(),
   deleteCvatJobShapes: vi.fn(),

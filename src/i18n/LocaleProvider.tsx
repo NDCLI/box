@@ -269,6 +269,8 @@ const english: Record<string, string> = {
   'Dán hoặc nhập tên ảnh để tìm...': 'Paste or enter image name to search...',
   'Tìm kiếm tên ảnh': 'Search image name',
   'Không tải được ảnh.': 'Unable to load image.',
+  'Khóa Job: Không chọn': 'Lock Job: None',
+  'Khóa chỉnh sửa theo Job': 'Lock editing to Job',
 };
 
 const vietnamese: Record<string, string> = {
@@ -352,6 +354,7 @@ function translateDynamic(source: string): string {
     [/^Copy sang (\d+) frame$/, (_, n) => `Copy to ${n} ${n === '1' ? 'frame' : 'frames'}`],
     [/^Đang tải Frame (.+)…$/, (_, f) => `Loading Frame ${f}…`],
     [/^Xem ảnh (.*)\. Dùng mũi tên trái và phải để chuyển ảnh\.$/, (_, name) => `Viewing image ${name}. Use left and right arrows to switch images.`],
+    [/^Khóa · Ngoài Job #(\d+)$/, (_, id) => `Locked · Outside Job #${id}`],
   ];
   for (const [pattern, formatter] of patternRules) {
     const match = source.match(pattern);

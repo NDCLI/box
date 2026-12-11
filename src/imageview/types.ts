@@ -15,6 +15,13 @@ export interface ViewerLabelOption {
   color?: string;
 }
 
+export interface ViewerJobRange {
+  id: number;
+  startFrame: number;
+  stopFrame: number;
+  assignee?: string;
+}
+
 export interface ViewerBox {
   serverShapeId?: number;
   label: string;
@@ -100,6 +107,7 @@ export interface ViewerSource {
   images: ViewerImage[];
   annotations: { labels: Record<string, string>; images: Record<string, ViewerAnnotation>; jobId?: number };
   labelOptions?: ViewerLabelOption[];
+  jobs?: ViewerJobRange[];
   warning?: string;
   initialIndex?: number;
   onIndexChange?: (index: number) => void;

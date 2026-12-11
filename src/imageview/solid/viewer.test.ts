@@ -2953,4 +2953,169 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
     expect(shadow.querySelectorAll('svg rect').length).toBe(2);
     expect(shadow.querySelector('.viewer-label-filter-reset')).toBeNull();
   });
+
+  it('locks editing outside the selected working job and prevents Copy liên tiếp from spilling into other jobs', async () => {
+    const { source, createBox, updateBox, deleteBoxes, restoreBoxes } = createMockSource(4);
+    source.jobs = [
+      { id: 101, startFrame: 0, stopFrame: 1, assignee: 'alice' },
+      { id: 102, startFrame: 2, stopFrame: 3 },
+    ];
+    source.annotations.images['1'].boxes = [
+      {
+        serverShapeId: 60,
+        label: 'car',
+        labelId: 1,
+        xtl: 15,
+        ytl: 15,
+        xbr: 55,
+        ybr: 55,
+        serverPayload: { id: 60, label_id: 1, frame: 1, type: 'rectangle', points: [15, 15, 55, 55] },
+      },
+    ];
+    source.annotations.images['2'].boxes = [
+      {
+        serverShapeId: 70,
+        label: 'car',
+        labelId: 1,
+        xtl: 20,
+        ytl: 20,
+        xbr: 60,
+        ybr: 60,
+        serverPayload: { id: 70, label_id: 1, frame: 2, type: 'rectangle', points: [20, 20, 60, 60] },
+      },
+    ];
+    const copyBoxToFrames = vi.fn(async ({ box, targetImages }: { box: Record<string, unknown>; targetImages: { key: string; frameId?: number }[] }) => ({
+      createdCount: targetImages.length,
+      createdBoxesByKey: Object.fromEntries(
+        targetImages.map((img, i) => [img.key, { ...box, serverShapeId: 300 + i }]),
+      ),
+    }));
+    source.copyBoxToFrames = copyBoxToFrames as unknown as ViewerSource['copyBoxToFrames'];
+
+    handle = mountViewer(host, source);
+    await flush();
+
+    const shadow = host.shadowRoot!;
+    const stage = mockStageBounds(shadow);
+
+    // 1. Default state: selector renders with value="" (unlocked) and no locked badge
+    const jobSelect = shadow.querySelector('.viewer-job-lock-select') as HTMLSelectElement | null;
+    expect(jobSelect).not.toBeNull();
+    expect(jobSelect!.value).toBe('');
+    expect(jobSelect!.options[0].textContent).toBe('Khóa Job: Không chọn');
+    expect(jobSelect!.options[1].textContent).toBe('Job #101 (0–1) · alice');
+    expect(jobSelect!.options[2].textContent).toBe('Job #102 (2–3)');
+    expect(shadow.querySelector('.viewer-job-locked-badge')).toBeNull();
+
+    // Turn on edit mode
+    (shadow.querySelector('.box-toggle-btn') as HTMLButtonElement).click();
+    await flush();
+
+    // 2. Select Job #101 (0–1)
+    jobSelect!.value = '101';
+    jobSelect!.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
+    await flush();
+
+    expect(jobSelect!.value).toBe('101');
+    expect(shadow.querySelector('.viewer-job-locked-badge')).toBeNull();
+
+    // On Frame 0 (inside Job #101): drawing works
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'n', bubbles: true, composed: true }));
+    await flush();
+    const drawBtn = shadow.querySelector('.viewer-mode-btn[aria-label="Vẽ box"]') as HTMLButtonElement;
+    expect(drawBtn.classList.contains('active')).toBe(true);
+    stage.dispatchEvent(new MouseEvent('mousedown', { button: 0, clientX: 80, clientY: 80, bubbles: true, composed: true }));
+    stage.dispatchEvent(new MouseEvent('mouseup', { button: 0, clientX: 80, clientY: 80, bubbles: true, composed: true }));
+    window.dispatchEvent(new MouseEvent('mousemove', { clientX: 130, clientY: 130, bubbles: true, composed: true }));
+    await flush();
+    stage.dispatchEvent(new MouseEvent('mousedown', { button: 0, clientX: 130, clientY: 130, bubbles: true, composed: true }));
+    stage.dispatchEvent(new MouseEvent('mouseup', { button: 0, clientX: 130, clientY: 130, bubbles: true, composed: true }));
+    await flush();
+    expect(createBox).toHaveBeenCalledTimes(1);
+
+    // Remember box on Frame 0 so we have a clipboard box for Ctrl+V test on Frame 2
+    stage.dispatchEvent(new MouseEvent('mousemove', { clientX: 25, clientY: 25, bubbles: true, composed: true }));
+    await flush();
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'c', ctrlKey: true, bubbles: true, composed: true }));
+    await flush();
+    expect(shadow.querySelector('.box-paste-btn')).not.toBeNull();
+
+    // Copy liên tiếp from Frame 0: max is 1 (only Frame 1, must NOT spill onto Frame 2 or 3)
+    const firstRect = shadow.querySelector('svg rect:not(.resize-handle)') as SVGRectElement;
+    firstRect.dispatchEvent(new MouseEvent('click', { bubbles: true, composed: true }));
+    await flush();
+    const copyBtn = shadow.querySelector('.box-copy-btn') as HTMLButtonElement;
+    expect(copyBtn.disabled).toBe(false);
+    copyBtn.click();
+    await flush();
+    const copyInput = shadow.querySelector('#copy-frame-count') as HTMLInputElement;
+    expect(copyInput.max).toBe('1');
+    (shadow.querySelector('.copy-box-confirm') as HTMLButtonElement).click();
+    await flush();
+    expect(copyBoxToFrames).toHaveBeenCalledTimes(1);
+    const copiedTargets = copyBoxToFrames.mock.calls[0][0].targetImages;
+    expect(copiedTargets.map((img: { frameId?: number }) => img.frameId)).toEqual([1]);
+
+    // 3. Navigate to Frame 1 (last frame inside Job #101): Copy liên tiếp must NOT spill onto Frame 2
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, composed: true }));
+    await flush();
+    expect(shadow.querySelector('.viewer-job-locked-badge')).toBeNull();
+    const copyBtnOnFrame1 = shadow.querySelector('.box-copy-btn') as HTMLButtonElement;
+    expect(copyBtnOnFrame1.disabled).toBe(true);
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'c', shiftKey: true, bubbles: true, composed: true }));
+    await flush();
+    expect(shadow.querySelector('.copy-box-popover')).toBeNull();
+    expect(copyBoxToFrames).toHaveBeenCalledTimes(1);
+
+    // 4. Navigate to Frame 2 (outside Job #101): badge shown and ALL edits blocked
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, composed: true }));
+    await flush();
+
+    const lockedBadge = shadow.querySelector('.viewer-job-locked-badge') as HTMLElement | null;
+    expect(lockedBadge).not.toBeNull();
+    expect(lockedBadge!.textContent).toBe('Khóa · Ngoài Job #101');
+    expect((shadow.querySelector('.viewer-mode-btn[aria-label="Vẽ box"]') as HTMLButtonElement).disabled).toBe(true);
+    expect((shadow.querySelector('.viewer-mode-btn[aria-label="Chọn vùng nhiều box"]') as HTMLButtonElement).disabled).toBe(true);
+    expect((shadow.querySelector('.box-paste-btn') as HTMLButtonElement).disabled).toBe(true);
+    expect((shadow.querySelector('.box-delete-btn') as HTMLButtonElement).disabled).toBe(true);
+
+    // Block draw (N)
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'n', bubbles: true, composed: true }));
+    await flush();
+    expect((shadow.querySelector('.viewer-mode-btn[aria-label="Vẽ box"]') as HTMLButtonElement).classList.contains('active')).toBe(false);
+    stage.dispatchEvent(new MouseEvent('mousedown', { button: 0, clientX: 80, clientY: 80, bubbles: true, composed: true }));
+    stage.dispatchEvent(new MouseEvent('mousedown', { button: 0, clientX: 130, clientY: 130, bubbles: true, composed: true }));
+    await flush();
+    expect(createBox).toHaveBeenCalledTimes(1);
+
+    // Block delete (Delete)
+    stage.dispatchEvent(new MouseEvent('mousemove', { clientX: 30, clientY: 30, bubbles: true, composed: true }));
+    await flush();
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Delete', bubbles: true, composed: true }));
+    await flush();
+    expect(deleteBoxes).not.toHaveBeenCalled();
+
+    // Block paste (Ctrl+V)
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'v', ctrlKey: true, bubbles: true, composed: true }));
+    await flush();
+    expect(restoreBoxes).not.toHaveBeenCalled();
+
+    // Block resize (no resize handles and box mousedown/drag does not update)
+    expect(shadow.querySelectorAll('.resize-handle').length).toBe(0);
+    const lockedRect = shadow.querySelector('svg rect:not(.resize-handle)') as SVGRectElement | null;
+    if (lockedRect) {
+      lockedRect.dispatchEvent(new MouseEvent('mousedown', { button: 0, clientX: 30, clientY: 30, bubbles: true, composed: true }));
+      window.dispatchEvent(new MouseEvent('mousemove', { clientX: 60, clientY: 60, bubbles: true, composed: true }));
+      window.dispatchEvent(new MouseEvent('mouseup', { button: 0, clientX: 60, clientY: 60, bubbles: true, composed: true }));
+      await flush();
+    }
+    expect(updateBox).not.toHaveBeenCalled();
+
+    // 5. Unlocking (back to "") removes badge and re-enables editing
+    jobSelect!.value = '';
+    jobSelect!.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
+    await flush();
+    expect(shadow.querySelector('.viewer-job-locked-badge')).toBeNull();
+    expect((shadow.querySelector('.viewer-mode-btn[aria-label="Vẽ box"]') as HTMLButtonElement).disabled).toBe(false);
+  });
 });

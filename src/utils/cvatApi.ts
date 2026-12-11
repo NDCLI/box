@@ -69,6 +69,7 @@ export interface CvatJobSummary {
   id: number;
   start_frame?: number;
   stop_frame?: number;
+  assignee?: { username?: string } | null;
 }
 
 interface CvatAttributeSpec {

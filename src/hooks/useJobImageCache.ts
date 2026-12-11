@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { CVATDataset } from '../types';
 import type { CvatFrameSource } from './useFrameImage';
 import type { JobCacheProgress } from '../utils/cvatApi';
@@ -9,20 +9,23 @@ export function useJobImageCache(dataset: CVATDataset | null, source: CvatFrameS
   const latestRef = useRef({ dataset, source });
   latestRef.current = { dataset, source };
 
-  const sessionKey =
-    source?.connection.mode === 'electron' && dataset?.viewerPayload
-      ? JSON.stringify([
-          source.connection.serverUrl,
-          source.taskId,
-          source.jobId,
-          cvatSessionRequest(
-            source.connection as Extract<typeof source.connection, { mode: 'electron' }>,
+  const sessionKey = useMemo(
+    () =>
+      source?.connection.mode === 'electron' && dataset?.viewerPayload
+        ? JSON.stringify([
+            source.connection.serverUrl,
             source.taskId,
             source.jobId,
-            dataset.viewerPayload,
-          ).revision,
-        ])
-      : '';
+            cvatSessionRequest(
+              source.connection as Extract<typeof source.connection, { mode: 'electron' }>,
+              source.taskId,
+              source.jobId,
+              dataset.viewerPayload,
+            ).revision,
+          ])
+        : '',
+    [source, dataset?.viewerPayload],
+  );
 
   useEffect(() => {
     setProgress(null);

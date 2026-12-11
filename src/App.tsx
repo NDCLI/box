@@ -113,6 +113,8 @@ export default function App() {
       detection.setCurrentPage(1);
     },
   });
+  const projectRef = useRef(project);
+  projectRef.current = project;
   const datasetRef = useRef(fp.dataset);
   datasetRef.current = fp.dataset;
   const fileRef = useRef(fp.file);
@@ -132,6 +134,12 @@ export default function App() {
     pendingDatasetPayloadRef.current = null;
     syncDatasetRef.current((prev) => (prev ? rebuildCvatDatasetFromPayload(prev, pendingPayload) : prev));
   }, []);
+
+  useEffect(() => {
+    if (project !== 'imageview') {
+      flushPendingDatasetSync();
+    }
+  }, [project, flushPendingDatasetSync]);
 
   useEffect(() => () => flushPendingDatasetSync(), [flushPendingDatasetSync]);
 
@@ -274,6 +282,11 @@ export default function App() {
   // ── Extended reset (clean up manual images too) ──
   const handleReset = useCallback(() => {
     refreshRequest.current++;
+    if (datasetSyncTimerRef.current !== null) {
+      clearTimeout(datasetSyncTimerRef.current);
+      datasetSyncTimerRef.current = null;
+    }
+    pendingDatasetPayloadRef.current = null;
     setProject('count');
     setImageViewVisited(false);
     setIsRefreshingJob(false);
@@ -386,12 +399,14 @@ export default function App() {
         activeDataset.viewerPayload,
         (updatedPayload) => {
           pendingDatasetPayloadRef.current = updatedPayload;
-          if (datasetSyncTimerRef.current !== null) {
-            clearTimeout(datasetSyncTimerRef.current);
+          if (projectRef.current !== 'imageview') {
+            if (datasetSyncTimerRef.current !== null) {
+              clearTimeout(datasetSyncTimerRef.current);
+            }
+            datasetSyncTimerRef.current = setTimeout(() => {
+              flushPendingDatasetSync();
+            }, 250);
           }
-          datasetSyncTimerRef.current = setTimeout(() => {
-            flushPendingDatasetSync();
-          }, 250);
         },
       );
       const originalDispose = source.dispose;

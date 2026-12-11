@@ -120,5 +120,9 @@ describe('LocaleProvider', () => {
     expect(translate('Từ vị trí 2/10 (Frame 5)', 'en')).toBe('From position 2/10 (Frame 5)');
     expect(translate('Đổi phím tắt cho Ẩn box lẻ', 'en')).toBe('Change shortcut for Hide box');
     expect(translate('Đã hoàn tác: Di chuyển box "car".', 'en')).toBe('Undid: move box "car".');
+    expect(translate('Khóa Job: Không chọn', 'en')).toBe('Lock Job: None');
+    expect(translate('Khóa chỉnh sửa theo Job', 'en')).toBe('Lock editing to Job');
+    expect(translate('Khóa · Ngoài Job #101', 'en')).toBe('Locked · Outside Job #101');
+    expect(translate('Khóa · Ngoài Job #101', 'vi')).toBe('Khóa · Ngoài Job #101');
   });
 });

@@ -1525,3 +1525,48 @@ kbd {
 .viewer-label-filter-reset:hover {
   background: rgba(59, 130, 246, 0.22);
 }
+
+.viewer-job-lock-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.viewer-job-lock-select {
+  height: 28px;
+  max-width: 195px;
+  padding: 2px 8px;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.06);
+  color: #f1f5f9;
+  font-size: 11px;
+  font-weight: 600;
+  outline: none;
+  cursor: pointer;
+}
+
+.viewer-job-lock-select.is-active {
+  border-color: rgba(59, 130, 246, 0.55);
+  background: rgba(59, 130, 246, 0.14);
+}
+
+.viewer-job-lock-select option {
+  background: #121824;
+  color: #f1f5f9;
+}
+
+.viewer-job-locked-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(245, 158, 11, 0.45);
+  background: rgba(245, 158, 11, 0.16);
+  color: #fcd34d;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}

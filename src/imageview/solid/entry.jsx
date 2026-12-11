@@ -72,11 +72,13 @@ export function mountViewer(host, source, translate = text => text) {
     .viewer-annot-group { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
     .viewer-mode-group { display: inline-flex; padding: 2px; gap: 2px; border-radius: 6px; border: 1px solid var(--border-subtle, #222c3f); background: var(--bg-surface-elevated, #171f2e); }
     .viewer-mode-btn { width: 28px; height: 24px; padding: 0; display: inline-flex; align-items: center; justify-content: center; border-radius: 4px; border: 1px solid transparent; background: transparent; color: var(--text-secondary, #94a3b8); cursor: pointer; }
-    .viewer-mode-btn:hover { color: var(--text-primary, #f1f5f9); background: var(--bg-surface-hover, rgba(255,255,255,0.06)); }
+    .viewer-mode-btn:hover:not(:disabled) { color: var(--text-primary, #f1f5f9); background: var(--bg-surface-hover, rgba(255,255,255,0.06)); }
     .viewer-mode-btn.active { background: var(--accent-primary, #3b82f6); color: var(--text-inverse, #ffffff); }
+    .viewer-mode-btn:disabled { opacity: 0.35; cursor: not-allowed; }
     .viewer-label-picker { display: inline-flex; align-items: center; gap: 5px; padding: 2px 6px 2px 7px; height: 26px; border-radius: 6px; border: 1px solid var(--border-strong, #33415c); background: var(--bg-surface-elevated, #171f2e); font-size: 11px; color: var(--text-secondary, #94a3b8); }
     .viewer-label-dot { width: 8px; height: 8px; border-radius: 999px; flex-shrink: 0; border: 1px solid var(--border-strong, rgba(255,255,255,0.35)); }
     .viewer-label-select { height: 20px; max-width: 145px; border: none; background: transparent; color: var(--text-primary, #f1f5f9); font-size: 11.5px; font-weight: 600; outline: none; cursor: pointer; }
+    .viewer-label-select:disabled { opacity: 0.45; cursor: not-allowed; }
     .viewer-label-select option { background: var(--bg-surface, #121824); color: var(--text-primary, #f1f5f9); }
     .viewer-annotation-bar .box-label-change-select { height: 26px; max-width: 145px; padding: 2px 6px; border-radius: 6px; border: 1px solid var(--border-strong, #33415c); background: var(--bg-surface-elevated, #171f2e); color: var(--text-primary, #f1f5f9); font-size: 11.5px; font-weight: 600; outline: none; cursor: pointer; }
     .viewer-annotation-bar .box-label-change-select:hover:not(:disabled) { border-color: var(--accent-border, rgba(59,130,246,0.45)); }
@@ -159,6 +161,12 @@ export function mountViewer(host, source, translate = text => text) {
     .shortcuts-key-btn { min-width: 82px; height: 26px; padding: 0 9px; border-radius: 6px; border: 1px solid var(--border-strong, #33415c); background: var(--bg-surface, #121824); color: var(--text-primary, #f1f5f9); font-family: var(--font-mono, monospace); font-size: 11px; font-weight: 600; cursor: pointer; text-align: center; }
     .shortcuts-key-btn:hover { border-color: var(--accent-border, rgba(59,130,246,0.45)); color: var(--accent-text, #93c5fd); }
     .shortcuts-key-btn.capturing { border-color: var(--status-warning, #f59e0b); background: var(--status-warning-subtle, rgba(245,158,11,0.16)); color: var(--status-warning-text, #fcd34d); }
+    .viewer-job-lock-group { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; }
+    .viewer-job-lock-select { height: 28px; max-width: 195px; padding: 2px 8px; border-radius: 6px; border: 1px solid var(--border-strong, #33415c); background: var(--bg-surface, #121824); color: var(--text-primary, #f1f5f9); font-size: 11px; font-weight: 600; outline: none; cursor: pointer; }
+    .viewer-job-lock-select:hover { border-color: var(--accent-border, rgba(59,130,246,0.45)); }
+    .viewer-job-lock-select.is-active { border-color: var(--accent-border, rgba(59,130,246,0.55)); background: var(--accent-subtle, rgba(59,130,246,0.14)); color: var(--accent-text, #93c5fd); }
+    .viewer-job-lock-select option { background: var(--bg-surface, #121824); color: var(--text-primary, #f1f5f9); }
+    .viewer-job-locked-badge { display: inline-flex; align-items: center; height: 24px; padding: 0 8px; border-radius: 999px; border: 1px solid var(--status-warning-border, rgba(245,158,11,0.45)); background: var(--status-warning-subtle, rgba(245,158,11,0.16)); color: var(--status-warning-text, #fcd34d); font-size: 11px; font-weight: 600; white-space: nowrap; }
   `
   const element = document.createElement('div')
   element.style.height = '100%'

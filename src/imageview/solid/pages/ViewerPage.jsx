@@ -94,6 +94,7 @@ export default function ViewerPage(props) {
   const [searchQuery, setSearchQuery] = createSignal('')
   const [viewerTx, setViewerTx] = createSignal({ scale: 1, panX: 0, panY: 0 })
   const [viewerAnnotations, setViewerAnnotations] = createSignal(props.source.annotations)
+  const [workingJobId, setWorkingJobId] = createSignal(null)
   const [showBoxes, setShowBoxes] = createSignal(false)
   const [hideAllFrameKeys, setHideAllFrameKeys] = createSignal(new Set())
   const [hiddenBoxKeys, setHiddenBoxKeys] = createSignal(new Set())
@@ -876,7 +877,7 @@ export default function ViewerPage(props) {
       }
 
       if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'a') {
-        if (showBoxes() && canEditAnnotations() && !drawMode()) {
+        if (showBoxes() && canEditAnnotations() && !isFrameLockedByJob() && !drawMode()) {
           event.preventDefault()
           event.stopPropagation()
           const boxes = currentBoxes()
@@ -892,7 +893,7 @@ export default function ViewerPage(props) {
       }
 
       if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'v') {
-        if (canCopyBox() && copiedBoxes().length > 0) {
+        if (canCopyBox() && !isFrameLockedByJob() && copiedBoxes().length > 0) {
           event.preventDefault()
           event.stopPropagation()
           void handlePasteBox()
@@ -904,7 +905,7 @@ export default function ViewerPage(props) {
         const selBoxes = selectedBoxes()
         const hovBox = !drawMode() ? hoveredBox() : null
         const boxesToRemember = selBoxes.length > 0 ? selBoxes : hovBox ? [hovBox] : []
-        if (canCopyBox() && boxesToRemember.length > 0) {
+        if (canCopyBox() && !isFrameLockedByJob() && boxesToRemember.length > 0) {
           event.preventDefault()
           event.stopPropagation()
           handleRememberBox(boxesToRemember)
@@ -916,7 +917,7 @@ export default function ViewerPage(props) {
         const selBoxes = selectedBoxes()
         const hovIdx = !drawMode() ? hoveredBoxIndex() : null
         const hovBox = !drawMode() ? hoveredBox() : null
-        if (remainingFramesCount() > 0 && !editBusy() && (selBoxes.length > 0 || hovBox)) {
+        if (!isFrameLockedByJob() && remainingFramesCount() > 0 && !editBusy() && (selBoxes.length > 0 || hovBox)) {
           event.preventDefault()
           event.stopPropagation()
           if (selBoxes.length === 0 && hovBox && hovIdx != null) {
@@ -931,7 +932,7 @@ export default function ViewerPage(props) {
         matchesShortcutEvent(event, currentShortcuts.deleteBox) ||
         (currentShortcuts.deleteBox === 'Delete' && !event.shiftKey && event.key === 'Backspace')
       if (matchesDeleteShortcut && !event.ctrlKey && !event.metaKey && !event.altKey) {
-        if (showBoxes() && canDeleteBox()) {
+        if (showBoxes() && canDeleteBox() && !isFrameLockedByJob()) {
           const boxes = currentBoxes()
           const imageKey = currentImageKey()
           const selTargets = selectedBoxIndices()
@@ -1015,7 +1016,7 @@ export default function ViewerPage(props) {
         const digit = Number(event.key)
         const nextOpt = labelOptions()[digit - 1]
         if (nextOpt) {
-          if (showBoxes() && canResizeBox()) {
+          if (showBoxes() && canResizeBox() && !isFrameLockedByJob()) {
             const targetBox = selectedBox() || (!drawMode() ? hoveredBox() : null)
             if (targetBox) {
               event.preventDefault()
@@ -1023,7 +1024,7 @@ export default function ViewerPage(props) {
               return
             }
           }
-          if (canDrawBox()) {
+          if (canDrawBox() && !isFrameLockedByJob()) {
             event.preventDefault()
             handleSelectDrawLabel(nextOpt.name)
             return
@@ -1039,7 +1040,7 @@ export default function ViewerPage(props) {
         !drawMode() &&
         spaceConfiguredForDraw
       ) {
-        if (canDrawBox()) {
+        if (canDrawBox() && !isFrameLockedByJob()) {
           event.preventDefault()
           if (!event.repeat) toggleDrawMode(true)
           return
@@ -1062,7 +1063,7 @@ export default function ViewerPage(props) {
         (bAliasFree && event.key.toLowerCase() === 'b')
 
       if (!event.ctrlKey && !event.metaKey && !event.altKey && matchesDrawShortcut) {
-        if (canDrawBox()) {
+        if (canDrawBox() && !isFrameLockedByJob()) {
           event.preventDefault()
           toggleDrawMode()
           return
@@ -1070,7 +1071,7 @@ export default function ViewerPage(props) {
       }
 
       if (!event.ctrlKey && !event.metaKey && !event.altKey && event.key.toLowerCase() === 'm') {
-        if (canEditAnnotations()) {
+        if (canEditAnnotations() && !isFrameLockedByJob()) {
           event.preventDefault()
           toggleMarqueeMode()
           return
@@ -1236,7 +1237,7 @@ export default function ViewerPage(props) {
       return
     }
 
-    if (drawMode() && canDrawBox() && event.button === 0 && !spacePanning()) {
+    if (drawMode() && canDrawBox() && !isFrameLockedByJob() && event.button === 0 && !spacePanning()) {
       event.preventDefault()
       const pt = toImageCoords(event.clientX, event.clientY, { clampToImage: false })
       if (!pt) return
@@ -1282,6 +1283,7 @@ export default function ViewerPage(props) {
     if (
       showBoxes() &&
       canEditAnnotations() &&
+      !isFrameLockedByJob() &&
       !drawMode() &&
       !spacePanning() &&
       !event.altKey &&
@@ -1395,7 +1397,7 @@ export default function ViewerPage(props) {
       return
     }
 
-    if (!drawMode() && !resizeDraft() && !viewerDrag && showBoxes() && canEditAnnotations()) {
+    if (!drawMode() && !resizeDraft() && !viewerDrag && showBoxes() && canEditAnnotations() && !isFrameLockedByJob()) {
       const target = event.composedPath?.()[0] || event.target
       if (target?.classList?.contains?.('resize-handle')) return
       const pt = toImageCoords(event.clientX, event.clientY)
@@ -1794,6 +1796,27 @@ export default function ViewerPage(props) {
     }
     return list
   })
+  const availableJobs = createMemo(() => (Array.isArray(props.source.jobs) ? props.source.jobs : []))
+  const workingJob = createMemo(() => {
+    const id = workingJobId()
+    if (id == null) return null
+    return availableJobs().find((job) => job.id === id) ?? null
+  })
+  function isImageInWorkingJob(img) {
+    const job = workingJob()
+    if (!job) return true
+    if (!img || !Number.isInteger(img.frameId)) return true
+    return img.frameId >= job.startFrame && img.frameId <= job.stopFrame
+  }
+  const isFrameLockedByJob = createMemo(() => {
+    const job = workingJob()
+    if (!job) return false
+    const activeFrameId = activeImage()?.frameId
+    const displayedFrameId = displayedImage()?.frameId
+    const activeLocked = Number.isInteger(activeFrameId) && (activeFrameId < job.startFrame || activeFrameId > job.stopFrame)
+    const displayedLocked = Number.isInteger(displayedFrameId) && (displayedFrameId < job.startFrame || displayedFrameId > job.stopFrame)
+    return activeLocked || displayedLocked
+  })
   const canCopyBox = () => typeof props.source.copyBoxToFrames === 'function'
   const canDrawBox = () => typeof props.source.createBox === 'function' && labelOptions().length > 0
   const canResizeBox = () => typeof props.source.updateBox === 'function'
@@ -1841,9 +1864,11 @@ export default function ViewerPage(props) {
     return options.find((opt) => opt.name === name) ?? options[0] ?? null
   })
 
-  const remainingFramesCount = createMemo(() =>
-    Math.max(0, viewerImages().length - 1 - viewerIndex()),
+  const eligibleCopyTargets = createMemo(() =>
+    viewerImages().slice(viewerIndex() + 1).filter((img) => isImageInWorkingJob(img)),
   )
+
+  const remainingFramesCount = createMemo(() => eligibleCopyTargets().length)
 
   const selectedBoxes = createMemo(() => {
     const boxes = currentBoxes()
@@ -1881,7 +1906,7 @@ export default function ViewerPage(props) {
   })
 
   const activeHandleBoxIndex = createMemo(() => {
-    if (!showBoxes() || !canEditAnnotations()) return null
+    if (!showBoxes() || !canEditAnnotations() || isFrameLockedByJob()) return null
     if (resizeDraft()) return resizeDraft().boxIndex
     if (drawMode() || drawDraft() || spacePanning()) return null
     const boxes = currentBoxes()
@@ -1916,6 +1941,20 @@ export default function ViewerPage(props) {
   })
 
   createEffect(() => {
+    if (isFrameLockedByJob()) {
+      setSelectedBoxIndices([])
+      setHoveredBoxIndex(null)
+      setCopyDialogOpen(false)
+      setDrawMode(false)
+      setMarqueeMode(false)
+      cancelActiveDraw()
+      cancelActiveResize()
+      cancelActiveMarquee()
+      setCursorImagePos(null)
+    }
+  })
+
+  createEffect(() => {
     if (!showBoxes()) {
       setHideAllFrameKeys((prev) => (prev.size > 0 ? new Set() : prev))
       setSelectedBoxIndices([])
@@ -1933,6 +1972,7 @@ export default function ViewerPage(props) {
   function toggleDrawMode(force) {
     if (!canDrawBox()) return
     const next = typeof force === 'boolean' ? force : !drawMode()
+    if (next && isFrameLockedByJob()) return
     setDrawMode(next)
     if (next) {
       setShowBoxes(true)
@@ -1950,6 +1990,7 @@ export default function ViewerPage(props) {
   function toggleMarqueeMode(force) {
     if (!canEditAnnotations()) return
     const next = typeof force === 'boolean' ? force : !marqueeMode()
+    if (next && isFrameLockedByJob()) return
     if (next) {
       setShowBoxes(true)
       if (drawMode()) toggleDrawMode(false)
@@ -2114,7 +2155,7 @@ export default function ViewerPage(props) {
   }
 
   async function commitResizedBox(draft) {
-    if (!canResizeBox() || !draft?.image) return
+    if (!canResizeBox() || !draft?.image || !isImageInWorkingJob(draft.image)) return
     setCopyNotice(null)
     const isMove = draft.handle === 'move'
     const optimisticBox = {
@@ -2160,7 +2201,7 @@ export default function ViewerPage(props) {
   }
 
   function startBoxResize(event, handleId, targetBoxIndex = hoveredBoxIndex() ?? primarySelectedBoxIndex()) {
-    if (event.button !== 0 || !showBoxes() || !canResizeBox() || drawDraft() || spacePanning()) return
+    if (event.button !== 0 || !showBoxes() || !canResizeBox() || isFrameLockedByJob() || drawDraft() || spacePanning()) return
     const img = displayedImage()
     const ann = currentAnnotation()
     const boxes = currentBoxes()
@@ -2233,7 +2274,7 @@ export default function ViewerPage(props) {
   let suppressNextBoxClick = false
 
   function handleBoxMouseDown(event, boxIndex) {
-    if (!canEditAnnotations() || drawMode()) return
+    if (!canEditAnnotations() || isFrameLockedByJob() || drawMode()) return
     event.stopPropagation()
     if (event.ctrlKey || event.metaKey || event.shiftKey) return
     if (event.button !== 0 || spacePanning() || !canResizeBox()) return
@@ -2354,7 +2395,7 @@ export default function ViewerPage(props) {
   const copyPreviewTargets = createMemo(() => {
     const count = clampedCopyCount()
     if (count <= 0) return []
-    return viewerImages().slice(viewerIndex() + 1, viewerIndex() + 1 + count)
+    return eligibleCopyTargets().slice(0, count)
   })
 
   const isColorAdjusted = createMemo(() => {
@@ -2424,7 +2465,7 @@ export default function ViewerPage(props) {
   }
 
   function openCopyDialog() {
-    if (selectedBoxes().length === 0 || remainingFramesCount() <= 0 || editBusy()) return
+    if (isFrameLockedByJob() || selectedBoxes().length === 0 || remainingFramesCount() <= 0 || editBusy()) return
     const max = remainingFramesCount()
     if (copyFrameCount() > max || copyFrameCount() < 1) {
       setCopyFrameCount(Math.min(5, max))
@@ -2452,7 +2493,7 @@ export default function ViewerPage(props) {
     const target = displayedImage()
     const labelOpt = activeLabelOption()
     const targetIndex = displayedViewerIndex()
-    if (!target || !labelOpt || !canDrawBox()) return
+    if (!target || !labelOpt || !canDrawBox() || !isImageInWorkingJob(target)) return
 
     const ann = currentAnnotation()
     const maxW = ann && ann.width ? ann.width : (target.width || 0)
@@ -2536,7 +2577,7 @@ export default function ViewerPage(props) {
     const target = displayedImage()
     const targetIndex = displayedViewerIndex()
     const list = (entries || []).filter((entry) => entry?.box)
-    if (list.length === 0 || !target || !canDeleteBox()) return
+    if (list.length === 0 || !target || !canDeleteBox() || !isImageInWorkingJob(target)) return
     if (list.some(({ box }) => !Number.isInteger(box.serverShapeId) || !box.serverPayload)) {
       setCopyNotice({
         type: 'error',
@@ -2633,7 +2674,7 @@ export default function ViewerPage(props) {
     const image = activeImage()
     const imageKey = image ? (resolveAnnotationKey(image, viewerAnnotations()) ?? image.key) : ''
     const navigateIndex = viewerIndex()
-    if (!canResizeBox() || !image || !targetBox || !nextLabelOpt) return
+    if (!canResizeBox() || !image || !targetBox || !nextLabelOpt || !isImageInWorkingJob(image)) return
     if (targetBox.label === nextLabelOpt.name && (targetBox.labelId == null || targetBox.labelId === nextLabelOpt.id)) {
       return
     }
@@ -2761,7 +2802,7 @@ export default function ViewerPage(props) {
     const boxes = copiedBoxes()
     const target = activeImage()
     const targetIndex = viewerIndex()
-    if (boxes.length === 0 || !target || !canCopyBox() || editBusy()) return
+    if (boxes.length === 0 || !target || !canCopyBox() || editBusy() || !isImageInWorkingJob(target)) return
 
     const currentAnns = viewerAnnotations()
     const ann = findAnnotationForImage(target, currentAnns)
@@ -2837,9 +2878,9 @@ export default function ViewerPage(props) {
     event.preventDefault()
     const boxes = selectedBoxes()
     const targetIndex = viewerIndex()
-    if (boxes.length === 0 || !canCopyBox() || editBusy()) return
+    if (isFrameLockedByJob() || boxes.length === 0 || !canCopyBox() || editBusy()) return
 
-    const candidates = copyPreviewTargets()
+    const candidates = copyPreviewTargets().filter((img) => isImageInWorkingJob(img))
     if (candidates.length === 0) return
 
     const currentAnns = viewerAnnotations()
@@ -3162,6 +3203,36 @@ export default function ViewerPage(props) {
                     </svg>
                     <span>Phím tắt</span>
                   </button>
+                  <Show when={availableJobs().length > 0}>
+                    <div class="viewer-job-lock-group">
+                      <select
+                        class={`viewer-job-lock-select ${workingJob() ? 'is-active' : ''}`}
+                        aria-label="Khóa chỉnh sửa theo Job"
+                        title="Khóa chỉnh sửa theo Job"
+                        value={workingJobId() != null ? String(workingJobId()) : ''}
+                        onChange={(e) => {
+                          const val = e.currentTarget.value
+                          setWorkingJobId(val ? Number(val) : null)
+                          e.currentTarget.blur()
+                          viewerStage?.focus()
+                        }}
+                      >
+                        <option value="">Khóa Job: Không chọn</option>
+                        <For each={availableJobs()}>
+                          {(job) => (
+                            <option value={String(job.id)}>
+                              {`Job #${job.id} (${job.startFrame}–${job.stopFrame})${job.assignee ? ` · ${job.assignee}` : ''}`}
+                            </option>
+                          )}
+                        </For>
+                      </select>
+                      <Show when={isFrameLockedByJob() && workingJob()}>
+                        <span class="viewer-job-locked-badge" role="status">
+                          {`Khóa · Ngoài Job #${workingJob().id}`}
+                        </span>
+                      </Show>
+                    </div>
+                  </Show>
                   <button
                     type="button"
                     class={`box-toggle-btn ${showBoxes() ? 'active' : ''}`}
@@ -3275,7 +3346,7 @@ export default function ViewerPage(props) {
                         aria-label="Chọn vùng nhiều box"
                         aria-pressed={marqueeMode() && !drawMode()}
                         title="Khoanh vùng chọn nhiều box (hoặc giữ Shift + kéo)"
-                        disabled={!canEditAnnotations()}
+                        disabled={!canEditAnnotations() || isFrameLockedByJob()}
                       >
                         <svg viewBox="0 0 16 16" width="14" height="14" fill="none" aria-hidden="true">
                           <path
@@ -3294,6 +3365,7 @@ export default function ViewerPage(props) {
                           onClick={() => toggleDrawMode(true)}
                           aria-label="Vẽ box"
                           aria-pressed={drawMode()}
+                          disabled={isFrameLockedByJob()}
                           title={`Chế độ vẽ box mới (${
                             shortcuts().spaceToDraw && shortcuts().drawBox !== ' '
                               ? `Space / ${formatShortcutKey(shortcuts().drawBox)}`
@@ -3320,6 +3392,7 @@ export default function ViewerPage(props) {
                         />
                         <select
                           class="viewer-label-select"
+                          disabled={isFrameLockedByJob()}
                           value={activeLabelOption()?.name || ''}
                           onChange={(e) => {
                             handleSelectDrawLabel(e.currentTarget.value)
@@ -3343,7 +3416,7 @@ export default function ViewerPage(props) {
                       <button
                         type="button"
                         class={`box-copy-btn ${copyDialogOpen() ? 'active' : ''}`}
-                        disabled={selectedBoxes().length === 0 || remainingFramesCount() <= 0 || editBusy()}
+                        disabled={isFrameLockedByJob() || selectedBoxes().length === 0 || remainingFramesCount() <= 0 || editBusy()}
                         onClick={openCopyDialog}
                         aria-label={selectedBoxes().length > 1 ? `Copy liên tiếp ${selectedBoxes().length} box` : 'Copy liên tiếp'}
                         title={
@@ -3368,7 +3441,7 @@ export default function ViewerPage(props) {
                       <button
                         type="button"
                         class="box-remember-btn"
-                        disabled={selectedBoxes().length === 0 || editBusy()}
+                        disabled={isFrameLockedByJob() || selectedBoxes().length === 0 || editBusy()}
                         onClick={handleRememberBox}
                         aria-label={selectedBoxes().length > 1 ? `Ghi nhớ ${selectedBoxes().length} box` : 'Ghi nhớ box'}
                         title={
@@ -3394,6 +3467,7 @@ export default function ViewerPage(props) {
                         type="button"
                         class="box-delete-btn"
                         disabled={
+                          isFrameLockedByJob() ||
                           selectedBoxes().length === 0 ||
                           selectedBoxes().some((box) => !Number.isInteger(box.serverShapeId)) ||
                           editBusy()
@@ -3424,7 +3498,7 @@ export default function ViewerPage(props) {
                         class="box-label-change-select"
                         aria-label="Đổi nhãn box đang chọn"
                         title="Đổi nhãn box đang chọn (hoặc nhấn phím 1-9)"
-                        disabled={editBusy()}
+                        disabled={isFrameLockedByJob() || editBusy()}
                         value={String(selectedBox()?.labelId ?? selectedBox()?.label ?? '')}
                         onChange={(e) => {
                           const val = e.currentTarget.value
@@ -3456,7 +3530,7 @@ export default function ViewerPage(props) {
                         <button
                           type="button"
                           class="box-paste-btn"
-                          disabled={editBusy()}
+                          disabled={isFrameLockedByJob() || editBusy()}
                           onClick={handlePasteBox}
                           aria-label={
                             editBusy()
@@ -4005,14 +4079,14 @@ export default function ViewerPage(props) {
                                   stroke-width={isSelected() || isHovered() ? 1.25 : 0.75}
                                   vector-effect="non-scaling-stroke"
                                   style={{
-                                    'pointer-events': (canEditAnnotations() && !drawMode()) ? 'auto' : 'none',
-                                    cursor: (canEditAnnotations() && !drawMode())
+                                    'pointer-events': (canEditAnnotations() && !isFrameLockedByJob() && !drawMode()) ? 'auto' : 'none',
+                                    cursor: (canEditAnnotations() && !isFrameLockedByJob() && !drawMode())
                                       ? (canResizeBox() ? 'move' : 'pointer')
                                       : 'default',
                                   }}
                                   onMouseDown={(e) => handleBoxMouseDown(e, index())}
                                   onClick={(e) => {
-                                    if (!canEditAnnotations() || drawMode()) return
+                                    if (!canEditAnnotations() || isFrameLockedByJob() || drawMode()) return
                                     e.stopPropagation()
                                     if (suppressNextBoxClick) {
                                       suppressNextBoxClick = false
