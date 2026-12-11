@@ -1,4 +1,4 @@
-import { useState, useMemo, useEffect } from 'react';
+import { useState, useMemo, useEffect, useDeferredValue } from 'react';
 import { detectDuplicates } from '../utils/parser';
 import type { CVATDataset, CVATFrameData, DetectionSettings, DuplicateGroup, DuplicateSelection } from '../types';
 
@@ -74,10 +74,10 @@ export function useDuplicateDetection({
   const [settings, setSettings] = useState<DetectionSettings>({
     matchLabelOnly: true,
     tolerancePx: 0.0,
-    // Start at the lower end of the supported IoU range so near-identical
-    // boxes are surfaced for explicit review. This only affects detection;
-    // the user must still choose which Shape to keep before deleting.
-    overlapThreshold: 50.0,
+    // Default to 70% IoU so clearly overlapping duplicate boxes are surfaced
+    // for explicit review. This only affects detection; the user must still
+    // choose which Shape to keep before deleting.
+    overlapThreshold: 70.0,
     useIoU: true,
   });
 
@@ -95,6 +95,12 @@ export function useDuplicateDetection({
   // Pagination
   const [currentPage, setCurrentPage] = useState(1);
   const itemsPerPage = 8;
+
+  // Defer heavy detection/filtering inputs so typing and slider drags stay responsive on 8,000+ frame datasets
+  const deferredSettings = useDeferredValue(settings);
+  const deferredSearchTerm = useDeferredValue(searchTerm);
+  const deferredFrameRangeStart = useDeferredValue(frameRangeStart);
+  const deferredFrameRangeEnd = useDeferredValue(frameRangeEnd);
 
   // Init frameRangeStart/End from dataset
   useEffect(() => {
@@ -126,11 +132,11 @@ export function useDuplicateDetection({
     });
   };
 
-  // Calculate duplicates dynamically based on dataset and settings
+  // Calculate duplicates dynamically based on dataset and deferred settings
   const duplicateGroups = useMemo(() => {
     if (!dataset) return [];
-    return detectDuplicates(dataset, settings, { skipFramesWithSkipLabel: skipFrameFilterEnabled });
-  }, [dataset, settings, skipFrameFilterEnabled]);
+    return detectDuplicates(dataset, deferredSettings, { skipFramesWithSkipLabel: skipFrameFilterEnabled });
+  }, [dataset, deferredSettings, skipFrameFilterEnabled]);
 
   // Reset page when duplicates change or search filters update
   useEffect(() => {
@@ -141,8 +147,17 @@ export function useDuplicateDetection({
   // Frame range (min/max) from dataset
   const frameRange = useMemo(() => {
     if (!dataset || dataset.frames.length === 0) return { min: 0, max: 0 };
-    const ids = dataset.frames.map(f => parseInt(f.id, 10)).filter(n => !isNaN(n));
-    return { min: Math.min(...ids), max: Math.max(...ids) };
+    let min = Infinity;
+    let max = -Infinity;
+    for (const f of dataset.frames) {
+      const id = parseInt(f.id, 10);
+      if (!isNaN(id)) {
+        if (id < min) min = id;
+        if (id > max) max = id;
+      }
+    }
+    if (min === Infinity) return { min: 0, max: 0 };
+    return { min, max };
   }, [dataset]);
 
   // Extract statistics
@@ -165,14 +180,13 @@ export function useDuplicateDetection({
       };
     }
 
-    const ids = dataset.frames.map(f => parseInt(f.id, 10)).filter(id => !isNaN(id));
-    const minDatasetFrame = ids.length ? Math.min(...ids) : 0;
-    const maxDatasetFrame = ids.length ? Math.max(...ids) : 0;
+    const minDatasetFrame = frameRange.min;
+    const maxDatasetFrame = frameRange.max;
 
-    const sVal = frameRangeStart ? parseInt(frameRangeStart, 10) : minDatasetFrame;
-    const eVal = frameRangeEnd ? parseInt(frameRangeEnd, 10) : maxDatasetFrame;
-    const clampedStart = Math.max(minDatasetFrame, Math.min(sVal, maxDatasetFrame));
-    const clampedEnd = Math.max(clampedStart, Math.min(eVal, maxDatasetFrame));
+    const sVal = deferredFrameRangeStart ? parseInt(deferredFrameRangeStart, 10) : minDatasetFrame;
+    const eVal = deferredFrameRangeEnd ? parseInt(deferredFrameRangeEnd, 10) : maxDatasetFrame;
+    const clampedStart = Math.max(minDatasetFrame, Math.min(isNaN(sVal) ? minDatasetFrame : sVal, maxDatasetFrame));
+    const clampedEnd = Math.max(clampedStart, Math.min(isNaN(eVal) ? maxDatasetFrame : eVal, maxDatasetFrame));
 
     const filteredFrames = dataset.frames.filter(img => {
       const id = parseInt(img.id, 10);
@@ -276,30 +290,28 @@ export function useDuplicateDetection({
       totalValidBoxes: Math.max(0, totalBoxes - totalDuplicates),
       frameRange: { min: minDatasetFrame, max: maxDatasetFrame },
     };
-  }, [dataset, duplicateGroups, frameRangeStart, frameRangeEnd, excludeLabels, skipFrameFilterEnabled]);
+  }, [dataset, duplicateGroups, frameRange, deferredFrameRangeStart, deferredFrameRangeEnd, excludeLabels, skipFrameFilterEnabled]);
 
-  // Filter duplicate groups based on search term and frame range
+  // Filter duplicate groups based on deferred search term and frame range
   const baseFilteredGroups = useMemo(() => {
+    const lowerSearch = deferredSearchTerm.toLowerCase();
+    const parsedStart = deferredFrameRangeStart === '' ? NaN : parseInt(deferredFrameRangeStart, 10);
+    const parsedEnd = deferredFrameRangeEnd === '' ? NaN : parseInt(deferredFrameRangeEnd, 10);
+
     return duplicateGroups.filter(group => {
       // Search matches frame name/id
       const matchesSearch =
-        group.frameName.toLowerCase().includes(searchTerm.toLowerCase()) ||
-        group.frameId.toString().includes(searchTerm);
+        group.frameName.toLowerCase().includes(lowerSearch) ||
+        group.frameId.toString().includes(deferredSearchTerm);
 
       // Frame range filter
       const frameNum = parseInt(group.frameId, 10);
-      const startOk =
-        frameRangeStart === '' ||
-        isNaN(parseInt(frameRangeStart, 10)) ||
-        frameNum >= parseInt(frameRangeStart, 10);
-      const endOk =
-        frameRangeEnd === '' ||
-        isNaN(parseInt(frameRangeEnd, 10)) ||
-        frameNum <= parseInt(frameRangeEnd, 10);
+      const startOk = isNaN(parsedStart) || frameNum >= parsedStart;
+      const endOk = isNaN(parsedEnd) || frameNum <= parsedEnd;
 
       return matchesSearch && startOk && endOk;
     });
-  }, [duplicateGroups, searchTerm, frameRangeStart, frameRangeEnd]);
+  }, [duplicateGroups, deferredSearchTerm, deferredFrameRangeStart, deferredFrameRangeEnd]);
 
   // Filter by selected labels
   const filteredDuplicateGroups = useMemo(() => {

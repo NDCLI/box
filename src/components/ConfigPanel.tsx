@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ChevronDown, ChevronUp, SlidersHorizontal, X } from 'lucide-react';
 import { type DetectionSettings } from '../types';
 import { useLocale } from '../i18n/LocaleProvider';
@@ -33,9 +33,94 @@ export default function ConfigPanel({
   const { t } = useLocale();
   const [newExcludeLabel, setNewExcludeLabel] = useState('');
   const [collapsed, setCollapsed] = useState(true);
+  const [startFrameDraft, setStartFrameDraft] = useState(frameRangeStart);
+  const [endFrameDraft, setEndFrameDraft] = useState(frameRangeEnd);
+  const startDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const endDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    if (startDebounceRef.current) {
+      clearTimeout(startDebounceRef.current);
+      startDebounceRef.current = null;
+    }
+    setStartFrameDraft(frameRangeStart);
+  }, [frameRangeStart]);
+
+  useEffect(() => {
+    if (endDebounceRef.current) {
+      clearTimeout(endDebounceRef.current);
+      endDebounceRef.current = null;
+    }
+    setEndFrameDraft(frameRangeEnd);
+  }, [frameRangeEnd]);
+
+  useEffect(() => {
+    return () => {
+      if (startDebounceRef.current) clearTimeout(startDebounceRef.current);
+      if (endDebounceRef.current) clearTimeout(endDebounceRef.current);
+    };
+  }, []);
+
+  const handleStartFrameChange = (value: string) => {
+    setStartFrameDraft(value);
+    if (startDebounceRef.current) clearTimeout(startDebounceRef.current);
+    startDebounceRef.current = setTimeout(() => {
+      startDebounceRef.current = null;
+      onFrameRangeStartChange(value);
+    }, 180);
+  };
+
+  const handleEndFrameChange = (value: string) => {
+    setEndFrameDraft(value);
+    if (endDebounceRef.current) clearTimeout(endDebounceRef.current);
+    endDebounceRef.current = setTimeout(() => {
+      endDebounceRef.current = null;
+      onFrameRangeEndChange(value);
+    }, 180);
+  };
+
+  const flushStartFrame = (value: string) => {
+    if (startDebounceRef.current) {
+      clearTimeout(startDebounceRef.current);
+      startDebounceRef.current = null;
+    }
+    if (value !== frameRangeStart) {
+      onFrameRangeStartChange(value);
+    }
+  };
+
+  const flushEndFrame = (value: string) => {
+    if (endDebounceRef.current) {
+      clearTimeout(endDebounceRef.current);
+      endDebounceRef.current = null;
+    }
+    if (value !== frameRangeEnd) {
+      onFrameRangeEndChange(value);
+    }
+  };
+
+  const handleClearFrameRange = () => {
+    if (startDebounceRef.current) {
+      clearTimeout(startDebounceRef.current);
+      startDebounceRef.current = null;
+    }
+    if (endDebounceRef.current) {
+      clearTimeout(endDebounceRef.current);
+      endDebounceRef.current = null;
+    }
+    const minStr = String(frameRange.min);
+    const maxStr = String(frameRange.max);
+    setStartFrameDraft(minStr);
+    setEndFrameDraft(maxStr);
+    onFrameRangeStartChange(minStr);
+    onFrameRangeEndChange(maxStr);
+  };
 
   const hasCustomRange =
-    frameRangeStart !== String(frameRange.min) || frameRangeEnd !== String(frameRange.max);
+    startFrameDraft !== String(frameRange.min) ||
+    endFrameDraft !== String(frameRange.max) ||
+    frameRangeStart !== String(frameRange.min) ||
+    frameRangeEnd !== String(frameRange.max);
 
   return (
     <div className="flex flex-col gap-2.5">
@@ -53,8 +138,14 @@ export default function ConfigPanel({
                 min={frameRange.min}
                 max={frameRange.max}
                 placeholder={`Start: ${frameRange.min}`}
-                value={frameRangeStart}
-                onChange={(e) => onFrameRangeStartChange(e.target.value)}
+                value={startFrameDraft}
+                onChange={(e) => handleStartFrameChange(e.target.value)}
+                onBlur={(e) => flushStartFrame(e.currentTarget.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    flushStartFrame(e.currentTarget.value);
+                  }
+                }}
                 className="dt-input dt-input-sm dt-mono min-w-0 flex-1 font-semibold"
               />
               <span className="text-xs font-bold text-[var(--text-muted)]">&rarr;</span>
@@ -63,17 +154,20 @@ export default function ConfigPanel({
                 min={frameRange.min}
                 max={frameRange.max}
                 placeholder={`End: ${frameRange.max}`}
-                value={frameRangeEnd}
-                onChange={(e) => onFrameRangeEndChange(e.target.value)}
+                value={endFrameDraft}
+                onChange={(e) => handleEndFrameChange(e.target.value)}
+                onBlur={(e) => flushEndFrame(e.currentTarget.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    flushEndFrame(e.currentTarget.value);
+                  }
+                }}
                 className="dt-input dt-input-sm dt-mono min-w-0 flex-1 font-semibold"
               />
               {hasCustomRange && (
                 <button
                   type="button"
-                  onClick={() => {
-                    onFrameRangeStartChange(String(frameRange.min));
-                    onFrameRangeEndChange(String(frameRange.max));
-                  }}
+                  onClick={handleClearFrameRange}
                   className="dt-icon-btn border border-[var(--border-strong)]"
                   title="Xóa bộ lọc vùng frame"
                 >
