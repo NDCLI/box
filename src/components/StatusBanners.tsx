@@ -1,5 +1,9 @@
+import { useEffect, useRef } from 'react';
 import { motion } from 'motion/react';
 import { AlertTriangle, CheckCircle2, Loader2, X } from 'lucide-react';
+
+const SUCCESS_AUTO_DISMISS_MS = 3500;
+const ERROR_AUTO_DISMISS_MS = 6000;
 
 interface StatusBannersProps {
   isLoading: boolean;
@@ -16,6 +20,27 @@ function StatusBanners({
   onDismissError,
   onDismissSuccess,
 }: StatusBannersProps) {
+  const onDismissSuccessRef = useRef(onDismissSuccess);
+  const onDismissErrorRef = useRef(onDismissError);
+  onDismissSuccessRef.current = onDismissSuccess;
+  onDismissErrorRef.current = onDismissError;
+
+  useEffect(() => {
+    if (!successMsg) return;
+    const timer = setTimeout(() => {
+      onDismissSuccessRef.current();
+    }, SUCCESS_AUTO_DISMISS_MS);
+    return () => clearTimeout(timer);
+  }, [successMsg]);
+
+  useEffect(() => {
+    if (!error) return;
+    const timer = setTimeout(() => {
+      onDismissErrorRef.current();
+    }, ERROR_AUTO_DISMISS_MS);
+    return () => clearTimeout(timer);
+  }, [error]);
+
   return (
     <>
       {isLoading && (

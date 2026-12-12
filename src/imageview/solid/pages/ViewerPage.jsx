@@ -117,6 +117,16 @@ export default function ViewerPage(props) {
   const [mutationCount, setMutationCount] = createSignal(0)
   const [copyNotice, setCopyNotice] = createSignal(null)
   const [copiedBoxes, setCopiedBoxes] = createSignal([])
+
+  createEffect(() => {
+    const notice = copyNotice()
+    if (!notice) return
+    const timer = setTimeout(
+      () => setCopyNotice((cur) => (cur === notice ? null : cur)),
+      notice.type === 'error' ? 5000 : 3000,
+    )
+    onCleanup(() => clearTimeout(timer))
+  })
   const [drawMode, setDrawMode] = createSignal(false)
   const [marqueeMode, setMarqueeMode] = createSignal(false)
   const [selectedDrawLabel, setSelectedDrawLabel] = createSignal('')

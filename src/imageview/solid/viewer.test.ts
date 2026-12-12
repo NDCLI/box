@@ -3222,4 +3222,73 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
       });
     }
   });
+
+  it('auto-dismisses copyNotice after 3000ms for info/success and 5000ms for error', async () => {
+    vi.useFakeTimers();
+    try {
+      const { source, deleteBoxes } = createMockSource(2);
+      deleteBoxes.mockRejectedValueOnce(new Error('Không thể xóa box'));
+
+      handle = mountViewer(host, source);
+      await vi.advanceTimersByTimeAsync(0);
+
+      const shadow = host.shadowRoot!;
+      const stage = mockStageBounds(shadow);
+
+      // Show boxes and select box #50
+      (shadow.querySelector('.box-toggle-btn') as HTMLButtonElement).click();
+      await vi.advanceTimersByTimeAsync(0);
+      (shadow.querySelector('svg rect') as SVGRectElement).dispatchEvent(
+        new MouseEvent('click', { bubbles: true, composed: true }),
+      );
+      await vi.advanceTimersByTimeAsync(0);
+
+      // 1. Info notice (hide box via 'h') auto-dismisses after 3000ms
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'h', bubbles: true, composed: true }));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(shadow.querySelector('.copy-box-notice-info')).not.toBeNull();
+
+      await vi.advanceTimersByTimeAsync(2999);
+      expect(shadow.querySelector('.copy-box-notice-info')).not.toBeNull();
+
+      await vi.advanceTimersByTimeAsync(1);
+      expect(shadow.querySelector('.copy-box-notice')).toBeNull();
+
+      // 2. Success notice (draw box) auto-dismisses after 3000ms
+      (shadow.querySelector('.viewer-mode-btn[aria-label="Vẽ box"]') as HTMLButtonElement).click();
+      await vi.advanceTimersByTimeAsync(0);
+      stage.dispatchEvent(new MouseEvent('mousedown', { button: 0, clientX: 20, clientY: 30, bubbles: true, composed: true }));
+      stage.dispatchEvent(new MouseEvent('mouseup', { button: 0, clientX: 20, clientY: 30, bubbles: true, composed: true }));
+      window.dispatchEvent(new MouseEvent('mousemove', { clientX: 90, clientY: 100, bubbles: true, composed: true }));
+      await vi.advanceTimersByTimeAsync(0);
+      stage.dispatchEvent(new MouseEvent('mousedown', { button: 0, clientX: 90, clientY: 100, bubbles: true, composed: true }));
+      stage.dispatchEvent(new MouseEvent('mouseup', { button: 0, clientX: 90, clientY: 100, bubbles: true, composed: true }));
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(shadow.querySelector('.copy-box-notice-success')).not.toBeNull();
+
+      await vi.advanceTimersByTimeAsync(2999);
+      expect(shadow.querySelector('.copy-box-notice-success')).not.toBeNull();
+
+      await vi.advanceTimersByTimeAsync(1);
+      expect(shadow.querySelector('.copy-box-notice')).toBeNull();
+
+      // 3. Error notice (failed delete) auto-dismisses after 5000ms
+      const createdRect = shadow.querySelector('svg rect') as SVGRectElement;
+      createdRect.dispatchEvent(new MouseEvent('click', { bubbles: true, composed: true }));
+      await vi.advanceTimersByTimeAsync(0);
+      (shadow.querySelector('.box-delete-btn') as HTMLButtonElement).click();
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(shadow.querySelector('.copy-box-notice-error')?.textContent).toContain('Không thể xóa box');
+
+      await vi.advanceTimersByTimeAsync(4999);
+      expect(shadow.querySelector('.copy-box-notice-error')).not.toBeNull();
+
+      await vi.advanceTimersByTimeAsync(1);
+      expect(shadow.querySelector('.copy-box-notice')).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

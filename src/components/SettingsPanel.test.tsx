@@ -460,4 +460,93 @@ describe('SettingsPanel updates', () => {
       root.unmount();
     });
   });
+
+  it('auto-dismisses update message, gdriveMessage, and cache message after 4000ms', async () => {
+    vi.useFakeTimers();
+    try {
+      localStorage.setItem('cvat-tools-locale', 'vi');
+      window.cvatDesktop = {
+        getAppInfo: vi.fn().mockResolvedValue({
+          version: '1.2.53',
+          executablePath: 'C:\\CVAT Tools.exe',
+          lastUpdate: null,
+        }),
+        checkForUpdates: vi.fn().mockResolvedValue({
+          available: false,
+          message: 'Bạn đang dùng phiên bản mới nhất.',
+        }),
+        gdriveStatus: vi.fn().mockResolvedValue({
+          configured: true,
+          connected: false,
+          userEmail: '',
+          userName: '',
+          clientId: 'client-123',
+          hasClientSecret: false,
+          defaultFolderUrl: '',
+          defaultFolderId: '',
+        }),
+        gdriveSaveConfig: vi.fn().mockResolvedValue({
+          configured: true,
+          connected: false,
+          userEmail: '',
+          userName: '',
+          clientId: 'client-123',
+          hasClientSecret: false,
+          defaultFolderUrl: '',
+          defaultFolderId: '',
+        }),
+        viewerCache: vi.fn().mockResolvedValue({ bytes: 1024, entries: 2, limitGB: 5 }),
+        request: vi.fn(),
+        getStoredToken: vi.fn(),
+        saveToken: vi.fn(),
+        hasDefaultToken: vi.fn(),
+      };
+
+      const { container, root } = renderSettingsPanel();
+      await act(async () => {
+        await Promise.resolve();
+      });
+
+      const checkButton = Array.from(container.querySelectorAll('button')).find((b) =>
+        b.textContent?.includes('Kiểm tra cập nhật'),
+      )!;
+      const saveGdriveBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+        b.textContent?.includes('Lưu cấu hình'),
+      )!;
+      const saveCacheBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+        b.textContent?.includes('Lưu giới hạn'),
+      )!;
+
+      await act(async () => {
+        checkButton.click();
+        saveGdriveBtn.click();
+        saveCacheBtn.click();
+        await Promise.resolve();
+      });
+
+      expect(container.textContent).toContain('Bạn đang dùng phiên bản mới nhất.');
+      expect(container.textContent).toContain('Đã lưu cấu hình Google Drive.');
+      expect(container.textContent).toContain('Đã cập nhật cache.');
+
+      await act(async () => {
+        vi.advanceTimersByTime(3999);
+      });
+      expect(container.textContent).toContain('Bạn đang dùng phiên bản mới nhất.');
+      expect(container.textContent).toContain('Đã lưu cấu hình Google Drive.');
+      expect(container.textContent).toContain('Đã cập nhật cache.');
+
+      await act(async () => {
+        vi.advanceTimersByTime(1);
+      });
+      expect(container.textContent).not.toContain('Bạn đang dùng phiên bản mới nhất.');
+      expect(container.textContent).not.toContain('Đã lưu cấu hình Google Drive.');
+      expect(container.textContent).not.toContain('Đã cập nhật cache.');
+
+      act(() => {
+        root.unmount();
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

@@ -26,6 +26,12 @@ export default function ImageViewCacheSettings() {
     return () => { active = false; };
   }, [cache]);
 
+  useEffect(() => {
+    if (!message || busy) return;
+    const timer = setTimeout(() => setMessage(''), 4000);
+    return () => clearTimeout(timer);
+  }, [message, busy]);
+
   if (!cache) return null;
 
   const run = async (action: 'clear' | 'configure') => {

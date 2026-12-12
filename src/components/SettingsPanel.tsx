@@ -135,6 +135,18 @@ export default function SettingsPanel() {
     };
   }, []);
 
+  useEffect(() => {
+    if (!message || checking) return;
+    const timer = setTimeout(() => setMessage(''), 4000);
+    return () => clearTimeout(timer);
+  }, [message, checking]);
+
+  useEffect(() => {
+    if (!gdriveMessage || gdriveBusy) return;
+    const timer = setTimeout(() => setGdriveMessage(''), 4000);
+    return () => clearTimeout(timer);
+  }, [gdriveMessage, gdriveBusy]);
+
   const handleSaveGDriveConfig = async () => {
     if (!window.cvatDesktop?.gdriveSaveConfig) return;
     setGdriveBusy('save');

@@ -529,6 +529,8 @@ function createGoogleDriveService({
     const clauses = [`name = '${escapedName}'`, 'trashed = false'];
     if (folderId) {
       clauses.push(`'${escapeDriveQueryValue(folderId)}' in parents`);
+    } else {
+      clauses.push("'root' in parents");
     }
     const queryUrl = new URL(DRIVE_FILES_URL);
     queryUrl.searchParams.set('q', clauses.join(' and '));

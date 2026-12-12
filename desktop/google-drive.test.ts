@@ -468,4 +468,66 @@ describe('createGoogleDriveService', () => {
     expect(requests[1].url).toBe('https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&supportsAllDrives=true&fields=id,name,webViewLink');
     expect(requests[1].bodyText).toContain('"parents":["1OverrideFolderId777"]');
   });
+
+  it("scopes overwrite lookup to 'root' in parents when uploading to Drive root (no folderId)", async () => {
+    const userDataDir = makeTempDir();
+    const safeStorage = makeMockSafeStorage();
+    const nowValue = 5_000_000;
+    const fs = require('node:fs');
+    fs.writeFileSync(
+      join(userDataDir, 'gdrive-auth.bin'),
+      safeStorage.encryptString(JSON.stringify({
+        clientId: 'client-1',
+        clientSecret: '',
+        defaultFolderUrl: '',
+        defaultFolderId: '',
+        accessToken: 'valid-token',
+        refreshToken: 'refresh-1',
+        expiresAt: nowValue + 3_600_000,
+        userEmail: 'u@example.com',
+        userName: 'User',
+      })),
+    );
+
+    let capturedQuery = '';
+    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+      const method = init?.method || 'GET';
+      if (method === 'GET' && url.startsWith('https://www.googleapis.com/drive/v3/files?')) {
+        capturedQuery = new URL(url).searchParams.get('q') || '';
+        return jsonResponse({ files: [{ id: 'root-file-7', name: 'root-export.zip' }] });
+      }
+      if (method === 'PATCH') {
+        return jsonResponse({
+          id: 'root-file-7',
+          name: 'root-export.zip',
+          webViewLink: 'https://drive.google.com/file/d/root-file-7/view',
+        });
+      }
+      throw new Error(`Unexpected request: ${method} ${url}`);
+    });
+
+    const service = createGoogleDriveService({
+      userDataDir,
+      safeStorage,
+      shell: { openExternal: vi.fn() },
+      fetchImpl: fetchMock,
+      now: () => nowValue,
+    });
+
+    const res = await service.uploadZip({
+      filename: 'root-export.zip',
+      data: Buffer.from('PK\x03\x04root'),
+      overwrite: true,
+    });
+
+    expect(capturedQuery).toContain("name = 'root-export.zip'");
+    expect(capturedQuery).toContain('trashed = false');
+    expect(capturedQuery).toContain("'root' in parents");
+    expect(res).toEqual({
+      id: 'root-file-7',
+      name: 'root-export.zip',
+      webViewLink: 'https://drive.google.com/file/d/root-file-7/view',
+      updated: true,
+    });
+  });
 });
