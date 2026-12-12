@@ -1,7 +1,7 @@
 import { act, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { LocaleProvider, translate } from './LocaleProvider';
+import { LocaleProvider, translate, useLocale } from './LocaleProvider';
 
 describe('LocaleProvider', () => {
   let root: ReturnType<typeof createRoot>;
@@ -124,5 +124,140 @@ describe('LocaleProvider', () => {
     expect(translate('Khóa chỉnh sửa theo Job', 'en')).toBe('Lock editing to Job');
     expect(translate('Khóa · Ngoài Job #101', 'en')).toBe('Locked · Outside Job #101');
     expect(translate('Khóa · Ngoài Job #101', 'vi')).toBe('Khóa · Ngoài Job #101');
+  });
+
+  it('incrementally translates dynamic elements, characterData updates, and title/aria-label attributes in en and vi and toggles cleanly', async () => {
+    function IncrementalDemo() {
+      const { locale, setLocale } = useLocale();
+      const [showEnDynamic, setShowEnDynamic] = useState(false);
+      const [showViDynamic, setShowViDynamic] = useState(false);
+      const [statusText, setStatusText] = useState('Đang tải ảnh…');
+      const [viText, setViText] = useState('Hide Boxes');
+      const [attrs, setAttrs] = useState({ title: 'Cài đặt', ariaLabel: 'Show Boxes' });
+
+      return (
+        <div>
+          <span data-testid="locale">{locale}</span>
+          <button data-testid="to-vi" onClick={() => setLocale('vi')}>vi</button>
+          <button data-testid="to-en" onClick={() => setLocale('en')}>en</button>
+          <button data-testid="add-en" onClick={() => setShowEnDynamic(true)}>add-en</button>
+          <button data-testid="add-vi" onClick={() => setShowViDynamic(true)}>add-vi</button>
+          <button data-testid="update-en-text" onClick={() => setStatusText('60% trùng nhau')}>update-en-text</button>
+          <button data-testid="update-vi-text" onClick={() => setViText('Show Boxes')}>update-vi-text</button>
+          <button
+            data-testid="update-en-attrs"
+            onClick={() => setAttrs({ title: 'Mở Job', ariaLabel: 'Hide Boxes' })}
+          >
+            update-en-attrs
+          </button>
+          <button
+            data-testid="update-vi-attrs"
+            onClick={() => setAttrs({ title: 'Language', ariaLabel: 'ZIP archive' })}
+          >
+            update-vi-attrs
+          </button>
+
+          <p data-testid="attr-target" title={attrs.title} aria-label={attrs.ariaLabel}>
+            <span />
+            {statusText}
+          </p>
+          <p data-testid="vi-text-target">
+            <span />
+            {viText}
+          </p>
+
+          {showEnDynamic && (
+            <div data-testid="en-dynamic" title="Thử lại" aria-label="Đóng">
+              <span data-testid="en-dynamic-text">Đã xảy ra lỗi</span>
+              <input data-testid="en-dynamic-input" placeholder="Nhập Task ID" />
+            </div>
+          )}
+
+          {showViDynamic && (
+            <div data-testid="vi-dynamic" title="CVAT Online" aria-label="Show Boxes">
+              <span data-testid="vi-dynamic-text">Hide Boxes</span>
+            </div>
+          )}
+        </div>
+      );
+    }
+
+    const clickAndFlush = async (testId: string) => {
+      await act(async () => {
+        container.querySelector<HTMLButtonElement>(`[data-testid="${testId}"]`)?.click();
+        await Promise.resolve();
+      });
+    };
+
+    await act(async () => {
+      root.render(<LocaleProvider><IncrementalDemo /></LocaleProvider>);
+      await Promise.resolve();
+    });
+
+    const attrTarget = container.querySelector('[data-testid="attr-target"]')!;
+    const viTextTarget = container.querySelector('[data-testid="vi-text-target"]')!;
+    const initialEnTextNode = attrTarget.lastChild as Text;
+    const initialViTextNode = viTextTarget.lastChild as Text;
+
+    // Initial EN mount
+    expect(attrTarget.getAttribute('title')).toBe('Settings');
+    expect(attrTarget.getAttribute('aria-label')).toBe('Show boxes');
+    expect(initialEnTextNode.nodeValue).toBe('Loading image…');
+
+    // Dynamically add element under EN (childList -> Element + own attrs + descendants)
+    await clickAndFlush('add-en');
+    const enDynamic = container.querySelector('[data-testid="en-dynamic"]')!;
+    expect(enDynamic.getAttribute('title')).toBe('Retry');
+    expect(enDynamic.getAttribute('aria-label')).toBe('Close');
+    expect(container.querySelector('[data-testid="en-dynamic-text"]')?.textContent).toBe('Something went wrong');
+    expect(container.querySelector('[data-testid="en-dynamic-input"]')?.getAttribute('placeholder')).toBe('Enter Task ID');
+
+    // Update existing Text node in place (characterData) and attributes (title/aria-label) under EN
+    await clickAndFlush('update-en-text');
+    expect(attrTarget.lastChild).toBe(initialEnTextNode);
+    expect(initialEnTextNode.nodeValue).toBe('60% overlap');
+
+    await clickAndFlush('update-en-attrs');
+    expect(attrTarget.getAttribute('title')).toBe('Open Job');
+    expect(attrTarget.getAttribute('aria-label')).toBe('Hide boxes');
+
+    // Toggle to VI: all dynamically added & incrementally updated nodes/attrs switch cleanly
+    await clickAndFlush('to-vi');
+    expect(attrTarget.getAttribute('title')).toBe('Mở Job');
+    expect(attrTarget.getAttribute('aria-label')).toBe('Ẩn box');
+    expect(initialEnTextNode.nodeValue).toBe('60% trùng nhau');
+    expect(enDynamic.getAttribute('title')).toBe('Thử lại');
+    expect(enDynamic.getAttribute('aria-label')).toBe('Đóng');
+    expect(container.querySelector('[data-testid="en-dynamic-text"]')?.textContent).toBe('Đã xảy ra lỗi');
+    expect(container.querySelector('[data-testid="en-dynamic-input"]')?.getAttribute('placeholder')).toBe('Nhập Task ID');
+    expect(initialViTextNode.nodeValue).toBe('Ẩn box');
+
+    // Dynamically add element, update Text node (characterData), and update attributes under VI
+    await clickAndFlush('add-vi');
+    const viDynamic = container.querySelector('[data-testid="vi-dynamic"]')!;
+    expect(viDynamic.getAttribute('title')).toBe('CVAT trực tuyến');
+    expect(viDynamic.getAttribute('aria-label')).toBe('Hiện box');
+    expect(container.querySelector('[data-testid="vi-dynamic-text"]')?.textContent).toBe('Ẩn box');
+
+    await clickAndFlush('update-vi-text');
+    expect(viTextTarget.lastChild).toBe(initialViTextNode);
+    expect(initialViTextNode.nodeValue).toBe('Hiện box');
+
+    await clickAndFlush('update-vi-attrs');
+    expect(attrTarget.getAttribute('title')).toBe('Ngôn ngữ');
+    expect(attrTarget.getAttribute('aria-label')).toBe('Tệp nén ZIP');
+
+    // Toggle back to EN: nodes/attrs added and updated under VI switch cleanly to EN
+    await clickAndFlush('to-en');
+    expect(attrTarget.getAttribute('title')).toBe('Language');
+    expect(attrTarget.getAttribute('aria-label')).toBe('ZIP archive');
+    expect(initialEnTextNode.nodeValue).toBe('60% overlap');
+    expect(initialViTextNode.nodeValue).toBe('Show boxes');
+    expect(viDynamic.getAttribute('title')).toBe('CVAT Online');
+    expect(viDynamic.getAttribute('aria-label')).toBe('Show boxes');
+    expect(container.querySelector('[data-testid="vi-dynamic-text"]')?.textContent).toBe('Hide boxes');
+    expect(enDynamic.getAttribute('title')).toBe('Retry');
+    expect(enDynamic.getAttribute('aria-label')).toBe('Close');
+    expect(container.querySelector('[data-testid="en-dynamic-text"]')?.textContent).toBe('Something went wrong');
   });
 });

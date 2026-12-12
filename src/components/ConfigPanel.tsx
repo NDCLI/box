@@ -1,9 +1,11 @@
-import { useEffect, useRef, useState } from 'react';
+import { memo, startTransition, useEffect, useRef, useState } from 'react';
 import { ChevronDown, ChevronUp, SlidersHorizontal, X } from 'lucide-react';
 import { type DetectionSettings } from '../types';
 import { useLocale } from '../i18n/LocaleProvider';
 
-interface ConfigPanelProps {
+const FRAME_RANGE_DEBOUNCE_MS = 250;
+
+export interface ConfigPanelProps {
   frameRange: { min: number; max: number };
   frameRangeStart: string;
   frameRangeEnd: string;
@@ -17,7 +19,7 @@ interface ConfigPanelProps {
   onSettingsChange: (settings: DetectionSettings) => void;
 }
 
-export default function ConfigPanel({
+function ConfigPanel({
   frameRange,
   frameRangeStart,
   frameRangeEnd,
@@ -66,8 +68,10 @@ export default function ConfigPanel({
     if (startDebounceRef.current) clearTimeout(startDebounceRef.current);
     startDebounceRef.current = setTimeout(() => {
       startDebounceRef.current = null;
-      onFrameRangeStartChange(value);
-    }, 180);
+      startTransition(() => {
+        onFrameRangeStartChange(value);
+      });
+    }, FRAME_RANGE_DEBOUNCE_MS);
   };
 
   const handleEndFrameChange = (value: string) => {
@@ -75,8 +79,10 @@ export default function ConfigPanel({
     if (endDebounceRef.current) clearTimeout(endDebounceRef.current);
     endDebounceRef.current = setTimeout(() => {
       endDebounceRef.current = null;
-      onFrameRangeEndChange(value);
-    }, 180);
+      startTransition(() => {
+        onFrameRangeEndChange(value);
+      });
+    }, FRAME_RANGE_DEBOUNCE_MS);
   };
 
   const flushStartFrame = (value: string) => {
@@ -85,7 +91,9 @@ export default function ConfigPanel({
       startDebounceRef.current = null;
     }
     if (value !== frameRangeStart) {
-      onFrameRangeStartChange(value);
+      startTransition(() => {
+        onFrameRangeStartChange(value);
+      });
     }
   };
 
@@ -95,7 +103,9 @@ export default function ConfigPanel({
       endDebounceRef.current = null;
     }
     if (value !== frameRangeEnd) {
-      onFrameRangeEndChange(value);
+      startTransition(() => {
+        onFrameRangeEndChange(value);
+      });
     }
   };
 
@@ -112,8 +122,10 @@ export default function ConfigPanel({
     const maxStr = String(frameRange.max);
     setStartFrameDraft(minStr);
     setEndFrameDraft(maxStr);
-    onFrameRangeStartChange(minStr);
-    onFrameRangeEndChange(maxStr);
+    startTransition(() => {
+      onFrameRangeStartChange(minStr);
+      onFrameRangeEndChange(maxStr);
+    });
   };
 
   const hasCustomRange =
@@ -384,3 +396,5 @@ export default function ConfigPanel({
     </div>
   );
 }
+
+export default memo(ConfigPanel);

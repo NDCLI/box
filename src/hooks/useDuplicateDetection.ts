@@ -2,6 +2,36 @@ import { useState, useMemo, useEffect, useDeferredValue } from 'react';
 import { detectDuplicates } from '../utils/parser';
 import type { CVATDataset, CVATFrameData, DetectionSettings, DuplicateGroup, DuplicateSelection } from '../types';
 
+const PASS_ATTR_VALUES = new Set(['true', '1', 'yes', 'y', 'on']);
+
+interface FrameLabelCount {
+  label: string;
+  count: number;
+}
+
+interface FrameNonSkipLabelCount {
+  label: string;
+  lowerLabel: string;
+  count: number;
+}
+
+interface FrameSummary {
+  frameId: number;
+  boxCount: number;
+  minBoxId: number;
+  maxBoxId: number;
+  hasPass: boolean;
+  skipLabelCount: number;
+  nonSkipLabels: FrameNonSkipLabelCount[];
+  allLabels: FrameLabelCount[];
+}
+
+interface IndexedDuplicateGroup {
+  group: DuplicateGroup;
+  frameNum: number;
+  lowerFrameName: string;
+}
+
 export interface UseDuplicateDetectionArgs {
   dataset: CVATDataset | null;
   excludeLabels: string[];
@@ -102,18 +132,99 @@ export function useDuplicateDetection({
   const deferredFrameRangeStart = useDeferredValue(frameRangeStart);
   const deferredFrameRangeEnd = useDeferredValue(frameRangeEnd);
 
+  // Precompute lightweight per-frame summaries ONCE per dataset so frame-range edits never re-scan boxes
+  const frameSummaries = useMemo((): FrameSummary[] => {
+    if (!dataset || dataset.frames.length === 0) return [];
+    const summaries: FrameSummary[] = [];
+    for (let fIdx = 0; fIdx < dataset.frames.length; fIdx++) {
+      const f = dataset.frames[fIdx];
+      const frameId = parseInt(f.id, 10);
+      if (isNaN(frameId)) continue;
+
+      const boxes = f.boxes;
+      const boxCount = boxes.length;
+      let minBoxId = Infinity;
+      let maxBoxId = -Infinity;
+      let hasPass = false;
+      let skipLabelCount = 0;
+
+      const allLabelMap = new Map<string, number>();
+      const nonSkipLabelMap = new Map<string, FrameNonSkipLabelCount>();
+
+      for (let i = 0; i < boxCount; i++) {
+        const b = boxes[i];
+        const id = b.globalIndex;
+        if (id < minBoxId) minBoxId = id;
+        if (id > maxBoxId) maxBoxId = id;
+
+        const label = b.label;
+        allLabelMap.set(label, (allLabelMap.get(label) || 0) + 1);
+
+        const existingNonSkip = nonSkipLabelMap.get(label);
+        if (existingNonSkip) {
+          existingNonSkip.count++;
+        } else {
+          const lowerLabel = label.toLowerCase();
+          if (lowerLabel.includes('skip')) {
+            skipLabelCount++;
+          } else {
+            nonSkipLabelMap.set(label, { label, lowerLabel, count: 1 });
+          }
+        }
+
+        if (!hasPass) {
+          for (let j = 0; j < b.attributes.length; j++) {
+            const a = b.attributes[j];
+            if (
+              a.name.toLowerCase() === 'pass' &&
+              PASS_ATTR_VALUES.has(a.value.trim().toLowerCase())
+            ) {
+              hasPass = true;
+              break;
+            }
+          }
+        }
+      }
+
+      const allLabels: FrameLabelCount[] = [];
+      allLabelMap.forEach((count, label) => {
+        allLabels.push({ label, count });
+      });
+
+      summaries.push({
+        frameId,
+        boxCount,
+        minBoxId,
+        maxBoxId,
+        hasPass,
+        skipLabelCount,
+        nonSkipLabels: Array.from(nonSkipLabelMap.values()),
+        allLabels,
+      });
+    }
+    return summaries;
+  }, [dataset]);
+
+  // Frame range (min/max) derived directly from frameSummaries (O(frames), no second parseInt pass)
+  const frameRange = useMemo(() => {
+    if (frameSummaries.length === 0) return { min: 0, max: 0 };
+    let min = Infinity;
+    let max = -Infinity;
+    for (let i = 0; i < frameSummaries.length; i++) {
+      const id = frameSummaries[i].frameId;
+      if (id < min) min = id;
+      if (id > max) max = id;
+    }
+    return { min, max };
+  }, [frameSummaries]);
+
   // Init frameRangeStart/End from dataset
   useEffect(() => {
-    if (dataset && dataset.frames.length > 0) {
-      const ids = dataset.frames
-        .map((f: { id: string }) => parseInt(f.id, 10))
-        .filter((n: number) => !isNaN(n));
-      if (ids.length > 0) {
-        setFrameRangeStart(String(Math.min(...ids)));
-        setFrameRangeEnd(String(Math.max(...ids)));
-      }
+    if (frameSummaries.length > 0) {
+      setFrameRangeStart(String(frameRange.min));
+      setFrameRangeEnd(String(frameRange.max));
     }
-  }, [dataset]);
+  }, [dataset, frameRange, frameSummaries.length]);
 
   useEffect(() => {
     setSelectedGroupIds([]);
@@ -138,29 +249,28 @@ export function useDuplicateDetection({
     return detectDuplicates(dataset, deferredSettings, { skipFramesWithSkipLabel: skipFrameFilterEnabled });
   }, [dataset, deferredSettings, skipFrameFilterEnabled]);
 
+  // Precompute numeric frameId and lowercase frameName for duplicateGroups to avoid repeated parseInt/toLowerCase
+  const indexedDuplicateGroups = useMemo((): IndexedDuplicateGroup[] => {
+    return duplicateGroups.map(group => ({
+      group,
+      frameNum: parseInt(group.frameId, 10),
+      lowerFrameName: group.frameName.toLowerCase(),
+    }));
+  }, [duplicateGroups]);
+
   // Reset page when duplicates change or search filters update
   useEffect(() => {
     setCurrentPage(1);
     setSelectedGroupId(null);
   }, [searchTerm, selectedLabels, settings, frameRangeStart, frameRangeEnd]);
 
-  // Frame range (min/max) from dataset
-  const frameRange = useMemo(() => {
-    if (!dataset || dataset.frames.length === 0) return { min: 0, max: 0 };
-    let min = Infinity;
-    let max = -Infinity;
-    for (const f of dataset.frames) {
-      const id = parseInt(f.id, 10);
-      if (!isNaN(id)) {
-        if (id < min) min = id;
-        if (id > max) max = id;
-      }
-    }
-    if (min === Infinity) return { min: 0, max: 0 };
-    return { min, max };
-  }, [dataset]);
+  // Precompute lowercase exclude label lookup set
+  const excludeSet = useMemo(
+    () => new Set(excludeLabels.map(x => x.toLowerCase())),
+    [excludeLabels]
+  );
 
-  // Extract statistics
+  // Extract statistics from precomputed frameSummaries and indexedDuplicateGroups
   const stats = useMemo((): DuplicateStats => {
     if (!dataset) {
       return {
@@ -188,12 +298,7 @@ export function useDuplicateDetection({
     const clampedStart = Math.max(minDatasetFrame, Math.min(isNaN(sVal) ? minDatasetFrame : sVal, maxDatasetFrame));
     const clampedEnd = Math.max(clampedStart, Math.min(isNaN(eVal) ? maxDatasetFrame : eVal, maxDatasetFrame));
 
-    const filteredFrames = dataset.frames.filter(img => {
-      const id = parseInt(img.id, 10);
-      return !isNaN(id) && id >= clampedStart && id <= clampedEnd;
-    });
-
-    const totalFrames = filteredFrames.length;
+    let totalFrames = 0;
     let totalBoxes = 0;
 
     let minBoxId = Infinity;
@@ -203,58 +308,71 @@ export function useDuplicateDetection({
     let excludeCount = 0;
     let finalExcludeCount = 0;
     let framesWithSkipCount = 0;
-    const excludeSet = new Set(excludeLabels.map(x => x.toLowerCase()));
+    const hasCustomExcludes = excludeSet.size > 0;
 
-    filteredFrames.forEach(f => {
-      totalBoxes += f.boxes.length;
+    for (let i = 0; i < frameSummaries.length; i++) {
+      const s = frameSummaries[i];
+      if (s.frameId < clampedStart || s.frameId > clampedEnd) continue;
 
-      let frameHasSkip = f.boxes.length === 0; // frameNoBox
-      let framePass = false;
-      let frameSkipLabelCount = 0;
-      let frameExtraExclude = 0;
+      totalFrames++;
+      totalBoxes += s.boxCount;
 
-      f.boxes.forEach(b => {
-        const id = b.globalIndex;
-        if (id < minBoxId) minBoxId = id;
-        if (id > maxBoxId) maxBoxId = id;
-        labelCounts[b.label] = (labelCounts[b.label] || 0) + 1;
+      if (s.minBoxId < minBoxId) minBoxId = s.minBoxId;
+      if (s.maxBoxId > maxBoxId) maxBoxId = s.maxBoxId;
 
-        const lbl = b.label.toLowerCase();
-        if (lbl.includes('skip')) {
-          frameSkipLabelCount++;
-        } else if (lbl === '_excl' || lbl === '_exclude' || lbl === '_excl_area' || excludeSet.has(lbl)) {
-          frameExtraExclude++;
-        }
+      const allLabels = s.allLabels;
+      for (let j = 0; j < allLabels.length; j++) {
+        const entry = allLabels[j];
+        labelCounts[entry.label] = (labelCounts[entry.label] || 0) + entry.count;
+      }
 
-        const hasPassAttr = b.attributes.some(
-          a =>
-            a.name.toLowerCase() === 'pass' &&
-            ['true', '1', 'yes', 'y', 'on'].includes(a.value.trim().toLowerCase())
-        );
-        if (hasPassAttr) framePass = true;
-      });
-
-      if (framePass) {
-        excludeCount += f.boxes.length; // whole frame skipped
-        finalExcludeCount += f.boxes.length;
-        frameHasSkip = true;
-      } else if (frameSkipLabelCount > 0) {
-        frameHasSkip = true;
-        finalExcludeCount += f.boxes.length;
+      if (s.hasPass) {
+        excludeCount += s.boxCount; // whole frame skipped
+        finalExcludeCount += s.boxCount;
+        framesWithSkipCount++;
+      } else if (s.skipLabelCount > 0) {
+        framesWithSkipCount++;
+        finalExcludeCount += s.boxCount;
         if (skipFrameFilterEnabled) {
+          let frameExtraExclude = 0;
+          const nonSkipLabels = s.nonSkipLabels;
+          for (let j = 0; j < nonSkipLabels.length; j++) {
+            const entry = nonSkipLabels[j];
+            const lbl = entry.lowerLabel;
+            if (
+              lbl === '_excl' ||
+              lbl === '_exclude' ||
+              lbl === '_excl_area' ||
+              (hasCustomExcludes && excludeSet.has(lbl))
+            ) {
+              frameExtraExclude += entry.count;
+            }
+          }
           excludeCount += 1 + frameExtraExclude;
         } else {
-          excludeCount += f.boxes.length;
+          excludeCount += s.boxCount;
         }
+      } else if (s.boxCount === 0) {
+        framesWithSkipCount++;
       } else {
+        let frameExtraExclude = 0;
+        const nonSkipLabels = s.nonSkipLabels;
+        for (let j = 0; j < nonSkipLabels.length; j++) {
+          const entry = nonSkipLabels[j];
+          const lbl = entry.lowerLabel;
+          if (
+            lbl === '_excl' ||
+            lbl === '_exclude' ||
+            lbl === '_excl_area' ||
+            (hasCustomExcludes && excludeSet.has(lbl))
+          ) {
+            frameExtraExclude += entry.count;
+          }
+        }
         excludeCount += frameExtraExclude;
         finalExcludeCount += frameExtraExclude;
       }
-
-      if (frameHasSkip) {
-        framesWithSkipCount++;
-      }
-    });
+    }
 
     const firstBoxId = minBoxId === Infinity ? '—' : String(minBoxId);
     const lastBoxId = maxBoxId === -Infinity ? '—' : String(maxBoxId);
@@ -264,14 +382,18 @@ export function useDuplicateDetection({
       .sort((a, b) => b.count - a.count);
 
     // Count duplicate boxes (total boxes in groups minus 1 per group, which is kept)
-    // Only count duplicates for filtered frames
-    const relevantDuplicates = duplicateGroups.filter(g => {
-      const frameId = parseInt(g.frameId, 10);
-      return !isNaN(frameId) && frameId >= clampedStart && frameId <= clampedEnd;
-    });
+    // Only count duplicates for filtered frames using precomputed numeric frameId
+    let totalDuplicates = 0;
+    const affectedFrameIds = new Set<string>();
+    for (let i = 0; i < indexedDuplicateGroups.length; i++) {
+      const entry = indexedDuplicateGroups[i];
+      if (!isNaN(entry.frameNum) && entry.frameNum >= clampedStart && entry.frameNum <= clampedEnd) {
+        totalDuplicates += entry.group.boxes.length - 1;
+        affectedFrameIds.add(entry.group.frameId);
+      }
+    }
 
-    const totalDuplicates = relevantDuplicates.reduce((sum, g) => sum + (g.boxes.length - 1), 0);
-    const affectedFramesCount = new Set(relevantDuplicates.map(g => g.frameId)).size;
+    const affectedFramesCount = affectedFrameIds.size;
     const duplicatePercent = totalBoxes > 0 ? (totalDuplicates / totalBoxes) * 100 : 0;
     const finalCount = Math.max(0, totalBoxes - finalExcludeCount);
 
@@ -290,28 +412,33 @@ export function useDuplicateDetection({
       totalValidBoxes: Math.max(0, totalBoxes - totalDuplicates),
       frameRange: { min: minDatasetFrame, max: maxDatasetFrame },
     };
-  }, [dataset, duplicateGroups, frameRange, deferredFrameRangeStart, deferredFrameRangeEnd, excludeLabels, skipFrameFilterEnabled]);
+  }, [dataset, frameSummaries, indexedDuplicateGroups, frameRange, deferredFrameRangeStart, deferredFrameRangeEnd, excludeSet, skipFrameFilterEnabled]);
 
   // Filter duplicate groups based on deferred search term and frame range
   const baseFilteredGroups = useMemo(() => {
     const lowerSearch = deferredSearchTerm.toLowerCase();
+    const hasSearch = deferredSearchTerm.length > 0;
     const parsedStart = deferredFrameRangeStart === '' ? NaN : parseInt(deferredFrameRangeStart, 10);
     const parsedEnd = deferredFrameRangeEnd === '' ? NaN : parseInt(deferredFrameRangeEnd, 10);
+    const hasStart = !isNaN(parsedStart);
+    const hasEnd = !isNaN(parsedEnd);
 
-    return duplicateGroups.filter(group => {
-      // Search matches frame name/id
-      const matchesSearch =
-        group.frameName.toLowerCase().includes(lowerSearch) ||
-        group.frameId.toString().includes(deferredSearchTerm);
-
-      // Frame range filter
-      const frameNum = parseInt(group.frameId, 10);
-      const startOk = isNaN(parsedStart) || frameNum >= parsedStart;
-      const endOk = isNaN(parsedEnd) || frameNum <= parsedEnd;
-
-      return matchesSearch && startOk && endOk;
-    });
-  }, [duplicateGroups, deferredSearchTerm, deferredFrameRangeStart, deferredFrameRangeEnd]);
+    const result: DuplicateGroup[] = [];
+    for (let i = 0; i < indexedDuplicateGroups.length; i++) {
+      const { group, frameNum, lowerFrameName } = indexedDuplicateGroups[i];
+      if (hasStart && !(frameNum >= parsedStart)) continue;
+      if (hasEnd && !(frameNum <= parsedEnd)) continue;
+      if (
+        hasSearch &&
+        !lowerFrameName.includes(lowerSearch) &&
+        !group.frameId.toString().includes(deferredSearchTerm)
+      ) {
+        continue;
+      }
+      result.push(group);
+    }
+    return result;
+  }, [indexedDuplicateGroups, deferredSearchTerm, deferredFrameRangeStart, deferredFrameRangeEnd]);
 
   // Filter by selected labels
   const filteredDuplicateGroups = useMemo(() => {

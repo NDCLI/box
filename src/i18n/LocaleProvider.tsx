@@ -304,59 +304,68 @@ function translateHistoryActionLabel(label: string): string {
     .replace(/\((\d+) frame\)$/, (_, n) => `(${n} ${n === '1' ? 'frame' : 'frames'})`);
 }
 
+const TRANSLATABLE_ATTRS = ['title', 'placeholder', 'aria-label', 'alt'] as const;
+const TRANSLATABLE_ATTR_SELECTOR = '[title], [placeholder], [aria-label], [alt]';
+const TRANSLATE_CACHE_MAX_SIZE = 10_000;
+const translateCaches: Record<Locale, Map<string, string>> = {
+  en: new Map<string, string>(),
+  vi: new Map<string, string>(),
+};
+const SORTED_ENGLISH_ENTRIES = Object.entries(english).sort(([a], [b]) => b.length - a.length);
+const DYNAMIC_PATTERN_RULES: Array<[RegExp, (...args: string[]) => string]> = [
+  [/^Vẽ box mới \((.+)\)$/, (_, k) => `Draw new box (${k})`],
+  [/^Chế độ vẽ box mới \((.+)\)$/, (_, k) => `Draw new box mode (${k})`],
+  [/^Đang sắp xếp theo thứ tự mặc định của server CVAT \(bấm để tắt\) \((.+)\)$/, (_, k) => `Sorting by CVAT server frame order (click to turn off) (${k})`],
+  [/^Đang sắp xếp theo thứ tự hiện tại \(bấm để bật thứ tự mặc định của server CVAT\) \((.+)\)$/, (_, k) => `Sorting by current order (click to sort by CVAT server frame order) (${k})`],
+  [/^Đổi phím tắt cho (.+)$/, (_, label) => `Change shortcut for ${translate(label, 'en')}`],
+  [/^Hiện (\d+) box ẩn \((.+)\)$/, (_, n, k) => `Show ${n} hidden ${n === '1' ? 'box' : 'boxes'} (${k})`],
+  [/^Hiện lại tất cả box đang ẩn trên frame này \((.+)\)$/, (_, k) => `Show all hidden boxes on this frame (${k})`],
+  [/^Đã ẩn box "(.+)" \(nhấn (.+) để hiện lại\)\.$/, (_, label, k) => `Hid box "${label}" (press ${k} to show again).`],
+  [/^Đã ẩn (\d+) box \(nhấn (.+) để hiện lại\)\.$/, (_, n, k) => `Hid ${n} boxes (press ${k} to show again).`],
+  [/^Đã hiện lại (\d+) box ẩn trên frame này\.$/, (_, n) => `Restored ${n} hidden ${n === '1' ? 'box' : 'boxes'} on this frame.`],
+  [/^Copy liên tiếp (\d+) box$/, (_, n) => `Copy ${n} boxes consecutively`],
+  [/^Click chọn 1 hoặc nhiều box trên ảnh trước khi copy \((.+)\)$/, (_, k) => `Click to select 1 or more boxes on the image before copying (${k})`],
+  [/^Copy (\d+) box đang chọn sang nhiều frame kế tiếp \((.+)\)$/, (_, n, k) => `Copy ${n} selected boxes to consecutive next frames (${k})`],
+  [/^Copy box đang chọn sang nhiều frame kế tiếp \((.+)\)$/, (_, k) => `Copy selected box to consecutive next frames (${k})`],
+  [/^Ghi nhớ (\d+) box$/, (_, n) => `Remember ${n} boxes`],
+  [/^Click chọn 1 hoặc nhiều box trên ảnh để ghi nhớ \((.+)\)$/, (_, k) => `Click to select 1 or more boxes on the image to remember (${k})`],
+  [/^Ghi nhớ (\d+) box đang chọn để dán thủ công sang các ảnh bất kỳ \((.+)\)$/, (_, n, k) => `Remember ${n} selected boxes to paste manually onto any frame (${k})`],
+  [/^Ghi nhớ box đang chọn để dán thủ công sang các ảnh bất kỳ \((.+)\)$/, (_, k) => `Remember selected box to paste manually onto any frame (${k})`],
+  [/^Xóa (\d+) box$/, (_, n) => `Delete ${n} boxes`],
+  [/^Click chọn 1 hoặc nhiều box trên ảnh để xóa \((.+)\)$/, (_, k) => `Click to select 1 or more boxes on the image to delete (${k})`],
+  [/^Xóa (\d+) box đang chọn trên CVAT \((.+)\)$/, (_, n, k) => `Delete ${n} selected boxes in CVAT (${k})`],
+  [/^Xóa box đang chọn trên CVAT \((.+)\)$/, (_, k) => `Delete selected box in CVAT (${k})`],
+  [/^Dán (\d+) box$/, (_, n) => `Paste ${n} boxes`],
+  [/^Dán (\d+) box vào ảnh đang xem \(Ctrl\+V\)$/, (_, n) => `Paste ${n} boxes into current image (Ctrl+V)`],
+  [/^Đã ghi nhớ (\d+) box\. Chuyển tới ảnh cần dán rồi bấm "Dán \d+ box"\.$/, (_, n) => `Remembered ${n} boxes. Go to target frame and press Paste.`],
+  [/^Kéo ảnh tự do · Shift\+kéo hoặc nút Khoanh vùng chọn nhiều box · (.+) vẽ · (.+) xóa$/, (_, drawKey, delKey) => `Drag to pan · Shift+drag or Marquee button to select multiple boxes · ${drawKey} draw · ${delKey} delete`],
+  [/^Kéo chọn nhiều box · Giữ chuột giữa\/Alt kéo ảnh · (.+) vẽ · (.+) xóa$/, (_, drawKey, delKey) => `Drag to select multiple boxes · Hold middle-click/Alt to pan · ${drawKey} draw · ${delKey} delete`],
+  [/^Đã chọn (\d+) box · Ctrl\+A chọn hết · Ctrl\/Shift\+kéo chọn thêm$/, (_, n) => `Selected ${n} boxes · Ctrl+A select all · Ctrl/Shift+drag to add`],
+  [/^Đã di chuyển box "(.+)"\.$/, (_, label) => `Moved box "${label}".`],
+  [/^Đã cập nhật kích thước box "(.+)"\.$/, (_, label) => `Resized box "${label}".`],
+  [/^Đã đổi nhãn box thành "(.+)"\.$/, (_, label) => `Changed box label to "${label}".`],
+  [/^Đã xóa (\d+) box trên Frame (.+)\.$/, (_, n, frame) => `Deleted ${n} boxes on Frame ${frame}.`],
+  [/^Frame (.+) đã có box giống hệt\.$/, (_, frame) => `Frame ${frame} already has an identical box.`],
+  [/^Frame (.+) đã có tất cả (\d+) box giống hệt\.$/, (_, frame, n) => `Frame ${frame} already has all ${n} identical boxes.`],
+  [/^Đã dán (\d+) box vào Frame (.+) \(bỏ qua (\d+) box trùng\)\.$/, (_, n, frame, skipped) => `Pasted ${n} boxes into Frame ${frame} (skipped ${skipped} duplicates).`],
+  [/^Đã dán (\d+) box vào Frame (.+)\.$/, (_, n, frame) => `Pasted ${n} boxes into Frame ${frame}.`],
+  [/^Cả (\d+) frame kế tiếp đã có box giống hệt\.$/, (_, n) => `All ${n} next frames already have an identical box.`],
+  [/^Cả (\d+) frame kế tiếp đã có tất cả (\d+) box giống hệt\.$/, (_, n, b) => `All ${n} next frames already have all ${b} identical boxes.`],
+  [/^Đã copy (\d+) box sang (\d+) frame \(bỏ qua (\d+) box trùng\)\.$/, (_, n, f, skipped) => `Copied ${n} boxes to ${f} frames (skipped ${skipped} duplicates).`],
+  [/^Đã copy (\d+) box sang (\d+) frame kế tiếp \((\d+) box\)\.$/, (_, b, f, n) => `Copied ${b} boxes to next ${f} frames (${n} boxes).`],
+  [/^Copy (\d+) box$/, (_, n) => `Copy ${n} boxes`],
+  [/^Từ vị trí (\d+)\/(\d+) \(Frame (.+)\)$/, (_, i, total, f) => `From position ${i}/${total} (Frame ${f})`],
+  [/^\/ tối đa (\d+)$/, (_, n) => `/ max ${n}`],
+  [/^Thứ tự app: vị trí (\d+) → (\d+) \((.+)\)$/, (_, a, b, frames) => `App order: position ${a} → ${b} (${frames})`],
+  [/^Copy sang (\d+) frame$/, (_, n) => `Copy to ${n} ${n === '1' ? 'frame' : 'frames'}`],
+  [/^Đang tải Frame (.+)…$/, (_, f) => `Loading Frame ${f}…`],
+  [/^Xem ảnh (.*)\. Dùng mũi tên trái và phải để chuyển ảnh\.$/, (_, name) => `Viewing image ${name}. Use left and right arrows to switch images.`],
+  [/^Khóa · Ngoài Job #(\d+)$/, (_, id) => `Locked · Outside Job #${id}`],
+];
+
 function translateDynamic(source: string): string {
   if (english[source]) return english[source];
-  const patternRules: Array<[RegExp, (...args: string[]) => string]> = [
-    [/^Vẽ box mới \((.+)\)$/, (_, k) => `Draw new box (${k})`],
-    [/^Chế độ vẽ box mới \((.+)\)$/, (_, k) => `Draw new box mode (${k})`],
-    [/^Đang sắp xếp theo thứ tự mặc định của server CVAT \(bấm để tắt\) \((.+)\)$/, (_, k) => `Sorting by CVAT server frame order (click to turn off) (${k})`],
-    [/^Đang sắp xếp theo thứ tự hiện tại \(bấm để bật thứ tự mặc định của server CVAT\) \((.+)\)$/, (_, k) => `Sorting by current order (click to sort by CVAT server frame order) (${k})`],
-    [/^Đổi phím tắt cho (.+)$/, (_, label) => `Change shortcut for ${translateDynamic(label)}`],
-    [/^Hiện (\d+) box ẩn \((.+)\)$/, (_, n, k) => `Show ${n} hidden ${n === '1' ? 'box' : 'boxes'} (${k})`],
-    [/^Hiện lại tất cả box đang ẩn trên frame này \((.+)\)$/, (_, k) => `Show all hidden boxes on this frame (${k})`],
-    [/^Đã ẩn box "(.+)" \(nhấn (.+) để hiện lại\)\.$/, (_, label, k) => `Hid box "${label}" (press ${k} to show again).`],
-    [/^Đã ẩn (\d+) box \(nhấn (.+) để hiện lại\)\.$/, (_, n, k) => `Hid ${n} boxes (press ${k} to show again).`],
-    [/^Đã hiện lại (\d+) box ẩn trên frame này\.$/, (_, n) => `Restored ${n} hidden ${n === '1' ? 'box' : 'boxes'} on this frame.`],
-    [/^Copy liên tiếp (\d+) box$/, (_, n) => `Copy ${n} boxes consecutively`],
-    [/^Click chọn 1 hoặc nhiều box trên ảnh trước khi copy \((.+)\)$/, (_, k) => `Click to select 1 or more boxes on the image before copying (${k})`],
-    [/^Copy (\d+) box đang chọn sang nhiều frame kế tiếp \((.+)\)$/, (_, n, k) => `Copy ${n} selected boxes to consecutive next frames (${k})`],
-    [/^Copy box đang chọn sang nhiều frame kế tiếp \((.+)\)$/, (_, k) => `Copy selected box to consecutive next frames (${k})`],
-    [/^Ghi nhớ (\d+) box$/, (_, n) => `Remember ${n} boxes`],
-    [/^Click chọn 1 hoặc nhiều box trên ảnh để ghi nhớ \((.+)\)$/, (_, k) => `Click to select 1 or more boxes on the image to remember (${k})`],
-    [/^Ghi nhớ (\d+) box đang chọn để dán thủ công sang các ảnh bất kỳ \((.+)\)$/, (_, n, k) => `Remember ${n} selected boxes to paste manually onto any frame (${k})`],
-    [/^Ghi nhớ box đang chọn để dán thủ công sang các ảnh bất kỳ \((.+)\)$/, (_, k) => `Remember selected box to paste manually onto any frame (${k})`],
-    [/^Xóa (\d+) box$/, (_, n) => `Delete ${n} boxes`],
-    [/^Click chọn 1 hoặc nhiều box trên ảnh để xóa \((.+)\)$/, (_, k) => `Click to select 1 or more boxes on the image to delete (${k})`],
-    [/^Xóa (\d+) box đang chọn trên CVAT \((.+)\)$/, (_, n, k) => `Delete ${n} selected boxes in CVAT (${k})`],
-    [/^Xóa box đang chọn trên CVAT \((.+)\)$/, (_, k) => `Delete selected box in CVAT (${k})`],
-    [/^Dán (\d+) box$/, (_, n) => `Paste ${n} boxes`],
-    [/^Dán (\d+) box vào ảnh đang xem \(Ctrl\+V\)$/, (_, n) => `Paste ${n} boxes into current image (Ctrl+V)`],
-    [/^Đã ghi nhớ (\d+) box\. Chuyển tới ảnh cần dán rồi bấm "Dán \d+ box"\.$/, (_, n) => `Remembered ${n} boxes. Go to target frame and press Paste.`],
-    [/^Kéo ảnh tự do · Shift\+kéo hoặc nút Khoanh vùng chọn nhiều box · (.+) vẽ · (.+) xóa$/, (_, drawKey, delKey) => `Drag to pan · Shift+drag or Marquee button to select multiple boxes · ${drawKey} draw · ${delKey} delete`],
-    [/^Kéo chọn nhiều box · Giữ chuột giữa\/Alt kéo ảnh · (.+) vẽ · (.+) xóa$/, (_, drawKey, delKey) => `Drag to select multiple boxes · Hold middle-click/Alt to pan · ${drawKey} draw · ${delKey} delete`],
-    [/^Đã chọn (\d+) box · Ctrl\+A chọn hết · Ctrl\/Shift\+kéo chọn thêm$/, (_, n) => `Selected ${n} boxes · Ctrl+A select all · Ctrl/Shift+drag to add`],
-    [/^Đã di chuyển box "(.+)"\.$/, (_, label) => `Moved box "${label}".`],
-    [/^Đã cập nhật kích thước box "(.+)"\.$/, (_, label) => `Resized box "${label}".`],
-    [/^Đã đổi nhãn box thành "(.+)"\.$/, (_, label) => `Changed box label to "${label}".`],
-    [/^Đã xóa (\d+) box trên Frame (.+)\.$/, (_, n, frame) => `Deleted ${n} boxes on Frame ${frame}.`],
-    [/^Frame (.+) đã có box giống hệt\.$/, (_, frame) => `Frame ${frame} already has an identical box.`],
-    [/^Frame (.+) đã có tất cả (\d+) box giống hệt\.$/, (_, frame, n) => `Frame ${frame} already has all ${n} identical boxes.`],
-    [/^Đã dán (\d+) box vào Frame (.+) \(bỏ qua (\d+) box trùng\)\.$/, (_, n, frame, skipped) => `Pasted ${n} boxes into Frame ${frame} (skipped ${skipped} duplicates).`],
-    [/^Đã dán (\d+) box vào Frame (.+)\.$/, (_, n, frame) => `Pasted ${n} boxes into Frame ${frame}.`],
-    [/^Cả (\d+) frame kế tiếp đã có box giống hệt\.$/, (_, n) => `All ${n} next frames already have an identical box.`],
-    [/^Cả (\d+) frame kế tiếp đã có tất cả (\d+) box giống hệt\.$/, (_, n, b) => `All ${n} next frames already have all ${b} identical boxes.`],
-    [/^Đã copy (\d+) box sang (\d+) frame \(bỏ qua (\d+) box trùng\)\.$/, (_, n, f, skipped) => `Copied ${n} boxes to ${f} frames (skipped ${skipped} duplicates).`],
-    [/^Đã copy (\d+) box sang (\d+) frame kế tiếp \((\d+) box\)\.$/, (_, b, f, n) => `Copied ${b} boxes to next ${f} frames (${n} boxes).`],
-    [/^Copy (\d+) box$/, (_, n) => `Copy ${n} boxes`],
-    [/^Từ vị trí (\d+)\/(\d+) \(Frame (.+)\)$/, (_, i, total, f) => `From position ${i}/${total} (Frame ${f})`],
-    [/^\/ tối đa (\d+)$/, (_, n) => `/ max ${n}`],
-    [/^Thứ tự app: vị trí (\d+) → (\d+) \((.+)\)$/, (_, a, b, frames) => `App order: position ${a} → ${b} (${frames})`],
-    [/^Copy sang (\d+) frame$/, (_, n) => `Copy to ${n} ${n === '1' ? 'frame' : 'frames'}`],
-    [/^Đang tải Frame (.+)…$/, (_, f) => `Loading Frame ${f}…`],
-    [/^Xem ảnh (.*)\. Dùng mũi tên trái và phải để chuyển ảnh\.$/, (_, name) => `Viewing image ${name}. Use left and right arrows to switch images.`],
-    [/^Khóa · Ngoài Job #(\d+)$/, (_, id) => `Locked · Outside Job #${id}`],
-  ];
-  for (const [pattern, formatter] of patternRules) {
+  for (const [pattern, formatter] of DYNAMIC_PATTERN_RULES) {
     const match = source.match(pattern);
     if (match) return formatter(...match);
   }
@@ -389,8 +398,7 @@ function translateDynamic(source: string): string {
   const labelMissingMatch = source.match(/^Không tìm thấy Label ID cho nhãn "(.+)"\.$/);
   if (labelMissingMatch) return `Label ID not found for "${labelMissingMatch[1]}".`;
 
-  const translated = Object.entries(english)
-    .sort(([a], [b]) => b.length - a.length)
+  const translated = SORTED_ENGLISH_ENTRIES
     .reduce((value, [vietnamese, valueInEnglish]) => value.replaceAll(vietnamese, valueInEnglish), source);
   return translated
     .replace(/^Start: /, 'Start: ')
@@ -427,7 +435,16 @@ function translateDynamic(source: string): string {
 }
 
 export function translate(source: string, locale: Locale): string {
-  return locale === 'en' ? translateDynamic(source) : (vietnamese[source] ?? source);
+  const cache = translateCaches[locale];
+  const cached = cache.get(source);
+  if (cached !== undefined) return cached;
+  const result = locale === 'en' ? translateDynamic(source) : (vietnamese[source] ?? source);
+  if (cache.size >= TRANSLATE_CACHE_MAX_SIZE) {
+    const oldestKey = cache.keys().next().value;
+    if (oldestKey !== undefined) cache.delete(oldestKey);
+  }
+  cache.set(source, result);
+  return result;
 }
 
 interface LocaleContextValue {
@@ -449,15 +466,48 @@ export function LocaleProvider({ children }: { children: ReactNode }) {
     setLocaleState(next);
     try { localStorage.setItem(STORAGE_KEY, next); } catch { }
   }, []);
-  const translatePage = useCallback((reconcileReactUpdates: boolean) => {
-    const root = document.getElementById('root');
-    if (!root) return;
-    const prevLocale = prevLocaleRef.current;
-    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-    let node: Text | null;
-    while ((node = walker.nextNode() as Text | null)) {
-      const previous = textSources.current.get(node);
-      const current = node.nodeValue ?? '';
+  const translateTextNode = useCallback((
+    node: Text,
+    targetLocale: Locale,
+    prevLocale: Locale,
+    reconcileReactUpdates: boolean,
+  ) => {
+    const previous = textSources.current.get(node);
+    const current = node.nodeValue ?? '';
+    const reactUpdatedOnLocaleSwitch =
+      !reconcileReactUpdates &&
+      previous !== undefined &&
+      current !== translate(previous, prevLocale) &&
+      current !== previous;
+    const original =
+      reactUpdatedOnLocaleSwitch ||
+      (reconcileReactUpdates && previous !== undefined && current !== translate(previous, targetLocale))
+        ? current
+        : (previous ?? current);
+    textSources.current.set(node, original);
+    const value = translate(original, targetLocale);
+    if (node.nodeValue !== value) node.nodeValue = value;
+  }, []);
+
+  const translateElementAttrs = useCallback((
+    element: Element,
+    targetLocale: Locale,
+    prevLocale: Locale,
+    reconcileReactUpdates: boolean,
+    attrNames: readonly string[] = TRANSLATABLE_ATTRS,
+  ) => {
+    let saved = attrSources.current.get(element);
+    for (const name of attrNames) {
+      if (!element.hasAttribute(name)) {
+        saved?.delete(name);
+        continue;
+      }
+      if (!saved) {
+        saved = new Map<string, string>();
+        attrSources.current.set(element, saved);
+      }
+      const current = element.getAttribute(name) ?? '';
+      const previous = saved.get(name);
       const reactUpdatedOnLocaleSwitch =
         !reconcileReactUpdates &&
         previous !== undefined &&
@@ -465,47 +515,77 @@ export function LocaleProvider({ children }: { children: ReactNode }) {
         current !== previous;
       const original =
         reactUpdatedOnLocaleSwitch ||
-        (reconcileReactUpdates && previous !== undefined && current !== translate(previous, locale))
+        (reconcileReactUpdates && previous !== undefined && current !== translate(previous, targetLocale))
           ? current
           : (previous ?? current);
-      textSources.current.set(node, original);
-      const value = translate(original, locale);
-      if (node.nodeValue !== value) node.nodeValue = value;
+      saved.set(name, original);
+      const value = translate(original, targetLocale);
+      if (element.getAttribute(name) !== value) element.setAttribute(name, value);
     }
-    root.querySelectorAll('[title], [placeholder], [aria-label], [alt]').forEach((element) => {
-      const saved = attrSources.current.get(element) ?? new Map<string, string>();
-      attrSources.current.set(element, saved);
-      for (const name of ['title', 'placeholder', 'aria-label', 'alt']) {
-        if (!element.hasAttribute(name)) continue;
-        const current = element.getAttribute(name) ?? '';
-        const previous = saved.get(name);
-        const reactUpdatedOnLocaleSwitch =
-          !reconcileReactUpdates &&
-          previous !== undefined &&
-          current !== translate(previous, prevLocale) &&
-          current !== previous;
-        const original =
-          reactUpdatedOnLocaleSwitch ||
-          (reconcileReactUpdates && previous !== undefined && current !== translate(previous, locale))
-            ? current
-            : (previous ?? current);
-        saved.set(name, original);
-        const value = translate(original, locale);
-        if (element.getAttribute(name) !== value) element.setAttribute(name, value);
-      }
+  }, []);
+
+  const translateSubtree = useCallback((
+    container: Element,
+    targetLocale: Locale,
+    prevLocale: Locale,
+    reconcileReactUpdates: boolean,
+  ) => {
+    const walker = document.createTreeWalker(container, NodeFilter.SHOW_TEXT);
+    let node: Text | null;
+    while ((node = walker.nextNode() as Text | null)) {
+      translateTextNode(node, targetLocale, prevLocale, reconcileReactUpdates);
+    }
+    translateElementAttrs(container, targetLocale, prevLocale, reconcileReactUpdates);
+    container.querySelectorAll(TRANSLATABLE_ATTR_SELECTOR).forEach((element) => {
+      translateElementAttrs(element, targetLocale, prevLocale, reconcileReactUpdates);
     });
-    prevLocaleRef.current = locale;
-  }, [locale]);
+  }, [translateElementAttrs, translateTextNode]);
+
   useEffect(() => {
     document.documentElement.lang = locale;
     document.title = locale === 'en' ? 'CVAT Tools' : 'Công cụ CVAT';
-    translatePage(false);
     const root = document.getElementById('root');
     if (!root) return;
-    const observer = new MutationObserver(() => translatePage(true));
-    observer.observe(root, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['title', 'placeholder', 'aria-label', 'alt'] });
+    const prevLocale = prevLocaleRef.current;
+    translateSubtree(root, locale, prevLocale, false);
+    prevLocaleRef.current = locale;
+
+    const observer = new MutationObserver((records) => {
+      try {
+        const currentPrevLocale = prevLocaleRef.current;
+        for (const record of records) {
+          if (record.type === 'characterData') {
+            if (record.target.nodeType === Node.TEXT_NODE && record.target.isConnected) {
+              translateTextNode(record.target as Text, locale, currentPrevLocale, true);
+            }
+          } else if (record.type === 'attributes') {
+            if (record.target instanceof Element && record.attributeName && record.target.isConnected) {
+              translateElementAttrs(record.target, locale, currentPrevLocale, true, [record.attributeName]);
+            }
+          } else if (record.type === 'childList') {
+            for (const added of record.addedNodes) {
+              if (!added.isConnected) continue;
+              if (added.nodeType === Node.TEXT_NODE) {
+                translateTextNode(added as Text, locale, currentPrevLocale, true);
+              } else if (added instanceof Element) {
+                translateSubtree(added, locale, currentPrevLocale, true);
+              }
+            }
+          }
+        }
+      } finally {
+        observer.takeRecords();
+      }
+    });
+    observer.observe(root, {
+      subtree: true,
+      childList: true,
+      characterData: true,
+      attributes: true,
+      attributeFilter: [...TRANSLATABLE_ATTRS],
+    });
     return () => observer.disconnect();
-  }, [locale, translatePage]);
+  }, [locale, translateElementAttrs, translateSubtree, translateTextNode]);
   const value = useMemo(() => ({ locale, setLocale, t: (source: string) => translate(source, locale) }), [locale, setLocale]);
   return <LocaleContext.Provider value={value}>{children}</LocaleContext.Provider>;
 }
