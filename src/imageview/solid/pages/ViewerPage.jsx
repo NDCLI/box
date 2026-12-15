@@ -3975,7 +3975,7 @@ export default function ViewerPage(props) {
                   style={{
                     cursor: ((drawMode() || marqueeMode()) && !spacePanning())
                       ? 'crosshair'
-                      : (viewerTx().scale > 1 || spacePanning() ? 'grab' : 'default'),
+                      : (spacePanning() ? 'grab' : 'default'),
                   }}
                   onMouseDown={handleViewerMouseDown}
                   onMouseMove={handleViewerMouseMove}
