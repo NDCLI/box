@@ -38,6 +38,7 @@ class ImageViewCache {
   }
 
   filename(key) { return `${crypto.createHash('sha256').update(key).digest('hex')}.cache`; }
+  has(key) { return this.entries.has(this.filename(key)); }
   protect(owner, keys) { this.pins.set(owner, new Set(keys.map(key => this.filename(key)))); }
   release(owner) { this.pins.delete(owner); }
   protected(file) { return [...this.pins.values()].some(files => files.has(file)); }

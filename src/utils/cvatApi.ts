@@ -293,13 +293,13 @@ export function toCvatDataset(task: CvatTask, annotations: CvatAnnotations, fram
   const attributeNames = new Map<number, string>();
   labels.forEach(label => label.attributes?.forEach(attribute => attributeNames.set(attribute.id, attribute.name)));
 
-  const frameMap = new Map<string, CVATFrameData>();
+  const frameMap = new Map<number, CVATFrameData>();
   const getFrame = (frameId: number): CVATFrameData => {
-    const id = String(frameId);
-    let frame = frameMap.get(id);
+    let frame = frameMap.get(frameId);
     if (!frame) {
+      const id = String(frameId);
       frame = { id, name: `Frame ${id}`, width: 0, height: 0, boxes: [] };
-      frameMap.set(id, frame);
+      frameMap.set(frameId, frame);
     }
     return frame;
   };
@@ -366,7 +366,7 @@ export function toCvatDataset(task: CvatTask, annotations: CvatAnnotations, fram
     labels: labels.map(label => label.name),
     labelColors: Object.fromEntries(labels.filter(label => label.color).map(label => [label.name, label.color!])),
     type: tracks.length > 0 ? 'tracks' : 'images',
-    frames: [...frameMap.values()].sort((a, b) => Number(a.id) - Number(b.id)),
+    frames: [...frameMap.entries()].sort((a, b) => a[0] - b[0]).map(([, frame]) => frame),
   };
 }
 

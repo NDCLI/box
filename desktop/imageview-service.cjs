@@ -30,7 +30,7 @@ function createImageViewService({ cacheDirectory, tokenForServer, fetchImpl = fe
       pump();
     });
   }
-  const frameKey = (session, frame) => JSON.stringify([session.scope, session.taskId, session.jobId, session.revision, frame, 'compressed']);
+  const frameKey = (session, frame) => JSON.stringify([session.scope, session.taskId, session.revision, frame, 'compressed']);
 
   function sessionFor(owner, id) {
     const session = sessions.get(id);
@@ -155,13 +155,19 @@ function createImageViewService({ cacheDirectory, tokenForServer, fetchImpl = fe
       const session = sessionFor(owner, id);
       if (session.preload) return { ...session.preload };
       const progress = session.preload = { state: 'running', total: session.frames.size, completed: 0, failed: 0, message: '', stopped: false };
-      cache.protect(id, [...session.frames].map(frame => frameKey(session, frame)));
+      if (session.frames.size <= 5000) {
+        cache.protect(id, [...session.frames].map(frame => frameKey(session, frame)));
+      }
       const iterator = session.frames.values();
       const workerCount = Math.min(3, session.frames.size);
       let aborted = false;
       const worker = async () => {
         for (const frameId of iterator) {
           if (aborted || progress.stopped || !sessions.has(id)) break;
+          if (cache.has(frameKey(session, frameId))) {
+            progress.completed++;
+            continue;
+          }
           await api.frame(owner, { sessionId: id, requestId: `preload-${crypto.randomUUID()}`, frameId, priority: false, requireCache: true });
           if (aborted || progress.stopped || !sessions.has(id)) break;
           progress.completed++;

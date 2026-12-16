@@ -79,9 +79,21 @@ export async function createZipSource(file: File, dataset?: CVATDataset): Promis
 
 export function cvatSessionRequest(connection: Extract<CvatConnection, { mode: 'electron' }>, taskId: number, jobId: number | undefined, payload: ViewerPayload) {
   const mapped = mapViewerPayload(payload);
-  // Annotation edits do not invalidate image bytes. The metadata describes image identity.
-  const revision = JSON.stringify(['images-v2',
-    mapped.images.map(image => [image.frameId, image.name, image.width, image.height])]);
+  // Annotation edits do not invalidate image bytes.
+  // Use task-level metadata (not job-sliced images) so Job and Task sessions share the exact same disk cache keys.
+  const meta = payload.meta;
+  const framesMeta = Array.isArray(meta.frames) ? meta.frames : [];
+  const first = framesMeta[0];
+  const last = framesMeta[framesMeta.length - 1];
+  const revision = JSON.stringify([
+    'images-v3',
+    meta.size ?? framesMeta.length,
+    meta.start_frame ?? 0,
+    meta.stop_frame ?? 0,
+    framesMeta.length,
+    first ? [first.name, first.width, first.height] : null,
+    last ? [last.name, last.width, last.height] : null,
+  ]);
   return { serverUrl: connection.serverUrl, token: connection.token, taskId, jobId, revision, frames: mapped.images.map(image => image.frameId!) };
 }
 
