@@ -412,6 +412,24 @@ export function rebuildCvatDatasetFromPayload(previous: CVATDataset, payload: Vi
   };
 }
 
+export async function refreshCvatAnnotations(
+  connection: CvatConnection,
+  previous: CVATDataset,
+  taskId: number,
+  jobId?: number,
+): Promise<CVATDataset> {
+  if (!previous.viewerPayload) {
+    return jobId
+      ? loadCvatJobDataset(connection, taskId, jobId)
+      : loadCvatTaskDataset(connection, taskId);
+  }
+  const annotations = await getAnnotations(connection, taskId, jobId);
+  return rebuildCvatDatasetFromPayload(previous, {
+    ...previous.viewerPayload,
+    annotations,
+  });
+}
+
 export async function loadCvatJobDataset(connection: CvatConnection, taskId: number, jobId: number): Promise<CVATDataset> {
   const [task, job, annotations, labels, meta, jobMeta] = await Promise.all([
     cvatFetch<CvatTask>(connection, `/tasks/${taskId}`),

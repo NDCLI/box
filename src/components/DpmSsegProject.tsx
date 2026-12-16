@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Loader2, RotateCcw, ScanSearch } from 'lucide-react';
+import { Eye, EyeOff, Loader2, Maximize2, RotateCcw, ScanSearch } from 'lucide-react';
 import type { CVATBox, CVATDataset, CVATFrameData } from '../types';
 import type { MaskFrame, MaskOverlapPair } from '../utils/maskOverlap';
 import { getMaskSpans } from '../utils/maskOverlap';
@@ -7,6 +7,7 @@ import type { Locale } from '../i18n/LocaleProvider';
 import { useFrameImage, type CvatFrameSource } from '../hooks/useFrameImage';
 import type { Entry } from '@zip.js/zip.js';
 import { getLabelColor } from '../constants/colors';
+import DpmSsegPreviewModal from './DpmSsegPreviewModal';
 
 export function DpmSsegProject({ dataset, locale, zipEntries, manualImages, cvatFrameSource }: {
   dataset: CVATDataset | null;
@@ -33,6 +34,9 @@ export function DpmSsegProject({ dataset, locale, zipEntries, manualImages, cvat
   const [scanError, setScanError] = useState('');
   const [isScanning, setIsScanning] = useState(false);
   const [selectedPairKey, setSelectedPairKey] = useState('');
+  const [isPreviewModalOpen, setIsPreviewModalOpen] = useState(false);
+  const [inlineHideA, setInlineHideA] = useState(false);
+  const [inlineHideB, setInlineHideB] = useState(false);
   const previewViewportRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [previewZoom, setPreviewZoom] = useState({ scale: 1, x: 0, y: 0 });
@@ -42,7 +46,13 @@ export function DpmSsegProject({ dataset, locale, zipEntries, manualImages, cvat
   const frames = useMemo(() => (dataset?.frames ?? []).filter((frame) => Number(frame.id) >= from && Number(frame.id) <= to), [dataset, from, to]);
   const maskCount = useMemo(() => frames.reduce((sum, frame) => sum + frame.boxes.filter((box) => box.shapeType === 'mask' && !box.outside).length, 0), [frames]);
   const pairKey = (pair: MaskOverlapPair) => `${pair.frameId}:${pair.first.id}:${pair.second.id}`;
-  const selectedPair = results?.find((pair) => pairKey(pair) === selectedPairKey) ?? results?.[0] ?? null;
+  const visibleResults = useMemo(() => (results ?? []).slice(0, 1000), [results]);
+  const selectedPairIndex = useMemo(() => {
+    if (!visibleResults.length) return -1;
+    const idx = visibleResults.findIndex((pair) => pairKey(pair) === selectedPairKey);
+    return idx >= 0 ? idx : 0;
+  }, [visibleResults, selectedPairKey]);
+  const selectedPair = selectedPairIndex >= 0 ? visibleResults[selectedPairIndex] : null;
   const previewFrame: CVATFrameData | null = selectedPair ? dataset?.frames.find((frame) => frame.id === selectedPair.frameId) ?? null : null;
   const previewMaskA: CVATBox | undefined = previewFrame?.boxes.find((box) => box.id === selectedPair?.first.id);
   const previewMaskB: CVATBox | undefined = previewFrame?.boxes.find((box) => box.id === selectedPair?.second.id);
@@ -55,6 +65,8 @@ export function DpmSsegProject({ dataset, locale, zipEntries, manualImages, cvat
 
   useEffect(() => {
     setPreviewZoom({ scale: 1, x: 0, y: 0 });
+    setInlineHideA(false);
+    setInlineHideB(false);
   }, [selectedPair?.frameId, selectedPair?.first.id, selectedPair?.second.id]);
 
   useEffect(() => {
@@ -96,23 +108,27 @@ export function DpmSsegProject({ dataset, locale, zipEntries, manualImages, cvat
       for (const span of getMaskSpans(box, { width, height })) context.fillRect(span.x1, span.y, span.x2 - span.x1, 1);
       context.restore();
     };
-    drawSolidMask(previewMaskB, getLabelColor(previewMaskB.label, dataset));
-    const hatchSpans = getMaskSpans(previewMaskA, { width, height });
-    const hatchPath = new Path2D();
-    for (const span of hatchSpans) hatchPath.rect(span.x1, span.y, span.x2 - span.x1, 1);
-    context.save();
-    context.clip(hatchPath);
-    context.strokeStyle = 'rgba(255,255,255,0.95)';
-    context.lineWidth = Math.max(1.5, width / 1200);
-    const spacing = Math.max(8, width / 160);
-    for (let x = -height; x < width + height; x += spacing) {
-      context.beginPath();
-      context.moveTo(x, 0);
-      context.lineTo(x + height, height);
-      context.stroke();
+    if (!inlineHideB) {
+      drawSolidMask(previewMaskB, getLabelColor(previewMaskB.label, dataset));
     }
-    context.restore();
-  }, [selectedPair, previewFrame, previewMaskA, previewMaskB, preview.imageDimensions, dataset]);
+    if (!inlineHideA) {
+      const hatchSpans = getMaskSpans(previewMaskA, { width, height });
+      const hatchPath = new Path2D();
+      for (const span of hatchSpans) hatchPath.rect(span.x1, span.y, span.x2 - span.x1, 1);
+      context.save();
+      context.clip(hatchPath);
+      context.strokeStyle = 'rgba(255,255,255,0.95)';
+      context.lineWidth = Math.max(1.5, width / 1200);
+      const spacing = Math.max(8, width / 160);
+      for (let x = -height; x < width + height; x += spacing) {
+        context.beginPath();
+        context.moveTo(x, 0);
+        context.lineTo(x + height, height);
+        context.stroke();
+      }
+      context.restore();
+    }
+  }, [selectedPair, previewFrame, previewMaskA, previewMaskB, preview.imageDimensions, dataset, inlineHideA, inlineHideB]);
 
   useEffect(() => {
     if (!scanRequest) return;
@@ -368,8 +384,16 @@ export function DpmSsegProject({ dataset, locale, zipEntries, manualImages, cvat
                       <tr
                         key={`${pair.frameId}-${pair.first.id}-${pair.second.id}-${index}`}
                         onClick={() => setSelectedPairKey(pairKey(pair))}
+                        onDoubleClick={() => {
+                          setSelectedPairKey(pairKey(pair));
+                          setIsPreviewModalOpen(true);
+                        }}
                         onKeyDown={(event) => {
-                          if (event.key === 'Enter' || event.key === ' ') {
+                          if (event.key === 'Enter') {
+                            event.preventDefault();
+                            setSelectedPairKey(pairKey(pair));
+                            setIsPreviewModalOpen(true);
+                          } else if (event.key === ' ') {
                             event.preventDefault();
                             setSelectedPairKey(pairKey(pair));
                           }
@@ -426,21 +450,41 @@ export function DpmSsegProject({ dataset, locale, zipEntries, manualImages, cvat
                     </span>
                   </div>
 
-                  <div className="flex items-center gap-3">
-                    <span className="inline-flex items-center gap-1 text-[11px] text-[var(--text-secondary)]">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setInlineHideA((v) => !v)}
+                      title={inlineHideA ? (en ? 'Show Mask A' : 'Hiện Mask A') : (en ? 'Hide Mask A' : 'Ẩn Mask A')}
+                      className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[11px] transition ${
+                        inlineHideA
+                          ? 'border-[var(--border-subtle)] bg-transparent text-[var(--text-muted)] line-through opacity-60'
+                          : 'border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-primary)]'
+                      }`}
+                    >
                       <i
                         className="inline-block h-2.5 w-2.5 rounded-xs border border-[var(--text-primary)]"
                         style={{ backgroundImage: 'repeating-linear-gradient(135deg, transparent 0 2px, currentColor 2px 3px)' }}
                       />
                       {selectedPair.first.label}
-                    </span>
-                    <span className="inline-flex items-center gap-1 text-[11px] text-[var(--text-secondary)]">
+                      {inlineHideA ? <EyeOff className="h-3 w-3" /> : <Eye className="h-3 w-3" />}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setInlineHideB((v) => !v)}
+                      title={inlineHideB ? (en ? 'Show Mask B' : 'Hiện Mask B') : (en ? 'Hide Mask B' : 'Ẩn Mask B')}
+                      className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[11px] transition ${
+                        inlineHideB
+                          ? 'border-[var(--border-subtle)] bg-transparent text-[var(--text-muted)] line-through opacity-60'
+                          : 'border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-primary)]'
+                      }`}
+                    >
                       <i
                         className="inline-block h-2.5 w-2.5 rounded-xs"
                         style={{ backgroundColor: getLabelColor(selectedPair.second.label, dataset) }}
                       />
                       {selectedPair.second.label}
-                    </span>
+                      {inlineHideB ? <EyeOff className="h-3 w-3" /> : <Eye className="h-3 w-3" />}
+                    </button>
                     {previewZoom.scale > 1 && (
                       <button
                         type="button"
@@ -450,6 +494,15 @@ export function DpmSsegProject({ dataset, locale, zipEntries, manualImages, cvat
                         <RotateCcw className="h-3 w-3" /> {Math.round(previewZoom.scale * 100)}%
                       </button>
                     )}
+                    <button
+                      type="button"
+                      onClick={() => setIsPreviewModalOpen(true)}
+                      className="dt-btn dt-btn-primary dt-btn-sm h-6 px-2"
+                      title={en ? 'Open full interactive preview' : 'Mở Preview kiểm tra chi tiết'}
+                    >
+                      <Maximize2 className="h-3 w-3" />
+                      {en ? 'Preview' : 'Mở Preview'}
+                    </button>
                   </div>
                 </div>
 
@@ -504,6 +557,22 @@ export function DpmSsegProject({ dataset, locale, zipEntries, manualImages, cvat
             )}
           </section>
         </div>
+      )}
+      {isPreviewModalOpen && selectedPair && previewFrame && dataset && (
+        <DpmSsegPreviewModal
+          pair={selectedPair}
+          frame={previewFrame}
+          dataset={dataset}
+          locale={locale}
+          currentImageSrc={preview.currentImageSrc}
+          imageLoading={preview.imageLoading}
+          imageError={preview.imageError}
+          imageDimensions={preview.imageDimensions}
+          pairPosition={{ index: selectedPairIndex, total: visibleResults.length }}
+          onPrevPair={selectedPairIndex > 0 ? () => setSelectedPairKey(pairKey(visibleResults[selectedPairIndex - 1])) : undefined}
+          onNextPair={selectedPairIndex < visibleResults.length - 1 ? () => setSelectedPairKey(pairKey(visibleResults[selectedPairIndex + 1])) : undefined}
+          onClose={() => setIsPreviewModalOpen(false)}
+        />
       )}
     </section>
   );

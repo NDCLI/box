@@ -22,7 +22,7 @@ const ImageViewProject = lazy(() => import('./components/ImageViewProject'));
 
 // Utils
 import { removeDuplicatesFromXML, generateCSVReport } from './utils/parser';
-import { deleteCvatJobShapes, loadCvatJobDataset, loadCvatTaskDataset, rebuildCvatDatasetFromPayload } from './utils/cvatApi';
+import { deleteCvatJobShapes, loadCvatJobDataset, loadCvatTaskDataset, rebuildCvatDatasetFromPayload, refreshCvatAnnotations } from './utils/cvatApi';
 import type { CVATBox, DuplicateGroup } from './types';
 import { useLocale } from './i18n/LocaleProvider';
 import { AnprProject } from './components/AnprProject';
@@ -270,18 +270,35 @@ export default function App() {
         cvatFrameSource.jobId,
         deleteBoxes,
         keepBoxes,
+        { skipVerification: true },
       );
       restorePreviewFrameRef.current = detection.selectedFrameData?.id ?? null;
       setPendingDelete(null);
       try {
-        const refreshed = cvatFrameSource.jobId
-          ? await loadCvatJobDataset(cvatFrameSource.connection, cvatFrameSource.taskId, cvatFrameSource.jobId)
-          : await loadCvatTaskDataset(cvatFrameSource.connection, cvatFrameSource.taskId);
-        fp.loadDataset(refreshed);
-        fp.setSuccessMsg(`Đã xác minh xóa ${result.deletedShapeIds.length} Shape trên CVAT. Bản sao đã lưu tại ${result.backupPath}${confirmation.source === 'preview' ? ' (nhóm đang xem).' : '.'}`);
+        if (fp.dataset?.viewerPayload) {
+          const deletedIdSet = new Set(result.deletedShapeIds);
+          const prevPayload = fp.dataset.viewerPayload;
+          const nextAnnotations = {
+            ...prevPayload.annotations,
+            shapes: (prevPayload.annotations.shapes ?? []).filter(
+              shape => !Number.isInteger(shape.id) || !deletedIdSet.has(shape.id!),
+            ),
+          };
+          const rebuilt = rebuildCvatDatasetFromPayload(fp.dataset, {
+            ...prevPayload,
+            annotations: nextAnnotations,
+          });
+          fp.loadDataset(rebuilt);
+        } else {
+          const refreshed = cvatFrameSource.jobId
+            ? await loadCvatJobDataset(cvatFrameSource.connection, cvatFrameSource.taskId, cvatFrameSource.jobId)
+            : await loadCvatTaskDataset(cvatFrameSource.connection, cvatFrameSource.taskId);
+          fp.loadDataset(refreshed);
+        }
+        fp.setSuccessMsg(`Đã xóa ${result.deletedShapeIds.length} Shape trên CVAT. Bản sao đã lưu tại ${result.backupPath}${confirmation.source === 'preview' ? ' (nhóm đang xem).' : '.'}`);
       } catch (refreshError) {
         restorePreviewFrameRef.current = null;
-        fp.setError(`Đã xác minh xóa ${result.deletedShapeIds.length} Shape trên CVAT nhưng chưa tải lại được giao diện: ${refreshError instanceof Error ? refreshError.message : 'lỗi mạng'}. Hãy bấm Tải lại Job.`);
+        fp.setError(`Đã xóa ${result.deletedShapeIds.length} Shape trên CVAT nhưng chưa cập nhật được giao diện: ${refreshError instanceof Error ? refreshError.message : 'lỗi mạng'}. Hãy bấm Tải lại Job.`);
       }
     } catch (err) {
       setPendingDelete(null);
@@ -324,9 +341,11 @@ export default function App() {
     fp.setError(null);
     fp.setSuccessMsg(null);
     try {
-      const dataset = jobId
-        ? await loadCvatJobDataset(connection, taskId, jobId)
-        : await loadCvatTaskDataset(connection, taskId);
+      const dataset = fp.dataset?.viewerPayload
+        ? await refreshCvatAnnotations(connection, fp.dataset, taskId, jobId)
+        : jobId
+          ? await loadCvatJobDataset(connection, taskId, jobId)
+          : await loadCvatTaskDataset(connection, taskId);
       if (refreshRequest.current !== requestId) return;
       fp.loadDataset(dataset);
     } catch (err) {
