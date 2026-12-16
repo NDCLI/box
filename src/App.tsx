@@ -217,6 +217,39 @@ export default function App() {
   const isDesktopJob = Boolean(cvatFrameSource?.taskId && fp.dataset?.source === 'cvat' && fp.dataset.cvatContext?.taskId);
   const canSaveToDrive = Boolean(window.cvatDesktop?.gdriveUploadZip && fp.dataset?.source === 'cvat' && fp.dataset.viewerPayload);
 
+  const handleDeleteSingleMask = useCallback(async (box: CVATBox) => {
+    if (!isDesktopJob || !cvatFrameSource?.taskId || !fp.dataset?.cvatContext) {
+      throw new Error('Xóa mask chỉ dùng được khi mở Job hoặc Task CVAT trên bản desktop.');
+    }
+    if (box.annotationKind !== 'shape' || !Number.isInteger(box.serverShapeId) || !box.serverPayload) {
+      throw new Error('Chỉ hỗ trợ xóa Shape có ID server từ CVAT (không hỗ trợ Track hoặc ZIP).');
+    }
+    const result = await deleteCvatJobShapes(
+      cvatFrameSource.connection,
+      cvatFrameSource.taskId,
+      cvatFrameSource.jobId,
+      [box],
+      [],
+      { skipVerification: true },
+    );
+    if (fp.dataset.viewerPayload) {
+      const deletedIdSet = new Set(result.deletedShapeIds);
+      const prevPayload = fp.dataset.viewerPayload;
+      const nextAnnotations = {
+        ...prevPayload.annotations,
+        shapes: (prevPayload.annotations.shapes ?? []).filter(
+          (shape) => !Number.isInteger(shape.id) || !deletedIdSet.has(shape.id!),
+        ),
+      };
+      const rebuilt = rebuildCvatDatasetFromPayload(fp.dataset, {
+        ...prevPayload,
+        annotations: nextAnnotations,
+      });
+      fp.loadDataset(rebuilt);
+    }
+    fp.setSuccessMsg(`Đã xóa Mask #${box.serverShapeId} (${box.label}) trên CVAT. Bản sao đã lưu tại ${result.backupPath}.`);
+  }, [cvatFrameSource, fp, isDesktopJob]);
+
   const handleDeleteGroups = useCallback((groups: DuplicateGroup[], source: 'list' | 'preview' = 'list') => {
     if (!isDesktopJob || !cvatFrameSource?.taskId || !fp.dataset?.cvatContext) {
       fp.setError('Xóa box chỉ dùng được khi mở một Job hoặc Task CVAT trên bản desktop.');
@@ -681,6 +714,7 @@ export default function App() {
               zipEntries={fp.zipEntries}
               manualImages={manualImages}
               cvatFrameSource={cvatFrameSource}
+              onDeleteShape={isDesktopJob ? handleDeleteSingleMask : undefined}
             />
           ) : (
             fp.dataset && project === 'count' && (

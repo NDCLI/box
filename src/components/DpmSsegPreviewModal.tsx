@@ -10,6 +10,7 @@ import {
   PanelRightOpen,
   Square,
   Target,
+  Trash2,
   X,
 } from 'lucide-react';
 import CustomZoomPanPinch, { type ZoomControls } from './CustomZoomPanPinch';
@@ -31,6 +32,7 @@ interface DpmSsegPreviewModalProps {
   pairPosition: { index: number; total: number };
   onPrevPair?: () => void;
   onNextPair?: () => void;
+  onDeleteShape?: (box: CVATBox) => Promise<void>;
   onClose: () => void;
 }
 
@@ -46,6 +48,7 @@ export default function DpmSsegPreviewModal({
   pairPosition,
   onPrevPair,
   onNextPair,
+  onDeleteShape,
   onClose,
 }: DpmSsegPreviewModalProps) {
   const en = locale === 'en';
@@ -60,6 +63,9 @@ export default function DpmSsegPreviewModal({
   const [showHatchOnA, setShowHatchOnA] = useState(false);
   const [maskOpacity, setMaskOpacity] = useState(0.5);
   const [hideAllTemporarily, setHideAllTemporarily] = useState(false);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
 
   const imageWidth = Math.max(1, Math.round(imageDimensions?.width ?? frame.width));
   const imageHeight = Math.max(1, Math.round(imageDimensions?.height ?? frame.height));
@@ -80,7 +86,28 @@ export default function DpmSsegPreviewModal({
   // Reset per-pair hidden state when switching pairs
   useEffect(() => {
     setHiddenBoxIds(new Set());
+    setConfirmDeleteId(null);
+    setDeleteError(null);
   }, [pair.frameId, pair.first.id, pair.second.id]);
+
+  const handleDeleteMask = async (box: CVATBox) => {
+    if (!onDeleteShape) return;
+    if (confirmDeleteId !== box.id) {
+      setConfirmDeleteId(box.id);
+      setDeleteError(null);
+      return;
+    }
+    setDeletingId(box.id);
+    setDeleteError(null);
+    try {
+      await onDeleteShape(box);
+      setConfirmDeleteId(null);
+    } catch (err) {
+      setDeleteError(err instanceof Error ? err.message : (en ? 'Failed to delete mask.' : 'Không thể xóa mask.'));
+    } finally {
+      setDeletingId(null);
+    }
+  };
 
   const toggleBoxVisibility = (boxId: string) => {
     setHiddenBoxIds((prev) => {
@@ -512,14 +539,32 @@ export default function DpmSsegPreviewModal({
                       [{Math.round(maskA.xtl)}, {Math.round(maskA.ytl)}, {Math.round(maskA.xbr)}, {Math.round(maskA.ybr)}]
                     </div>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => toggleBoxVisibility(maskA.id)}
-                    className={`dt-btn dt-btn-sm h-7 px-2 ${aHidden ? 'dt-btn-secondary' : 'dt-btn-primary'}`}
-                    title={aHidden ? (en ? 'Show Mask A (1)' : 'Hiện Mask A (1)') : (en ? 'Hide Mask A (1)' : 'Ẩn Mask A (1)')}
-                  >
-                    {aHidden ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
-                  </button>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => toggleBoxVisibility(maskA.id)}
+                      className={`dt-btn dt-btn-sm h-7 px-2 ${aHidden ? 'dt-btn-secondary' : 'dt-btn-primary'}`}
+                      title={aHidden ? (en ? 'Show Mask A (1)' : 'Hiện Mask A (1)') : (en ? 'Hide Mask A (1)' : 'Ẩn Mask A (1)')}
+                    >
+                      {aHidden ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                    </button>
+                    {onDeleteShape && maskA.annotationKind === 'shape' && Number.isInteger(maskA.serverShapeId) && (
+                      <button
+                        type="button"
+                        disabled={deletingId !== null}
+                        onClick={() => void handleDeleteMask(maskA)}
+                        className={`dt-btn dt-btn-sm h-7 px-2 ${
+                          confirmDeleteId === maskA.id
+                            ? 'bg-rose-600 text-white hover:bg-rose-500 border-rose-500'
+                            : 'dt-btn-secondary text-rose-400 hover:text-rose-300'
+                        }`}
+                        title={confirmDeleteId === maskA.id ? (en ? 'Click again to confirm delete' : 'Bấm lại để xác nhận xóa') : (en ? 'Delete Mask A on CVAT' : 'Xóa Mask A trên CVAT')}
+                      >
+                        {deletingId === maskA.id ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Trash2 className="h-3.5 w-3.5" />}
+                        {confirmDeleteId === maskA.id && <span className="text-[10px]">{en ? 'Confirm' : 'Xóa?'}</span>}
+                      </button>
+                    )}
+                  </div>
                 </div>
               )}
 
@@ -545,15 +590,39 @@ export default function DpmSsegPreviewModal({
                       [{Math.round(maskB.xtl)}, {Math.round(maskB.ytl)}, {Math.round(maskB.xbr)}, {Math.round(maskB.ybr)}]
                     </div>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => toggleBoxVisibility(maskB.id)}
-                    className={`dt-btn dt-btn-sm h-7 px-2 ${bHidden ? 'dt-btn-secondary' : 'dt-btn-primary'}`}
-                    title={bHidden ? (en ? 'Show Mask B (2)' : 'Hiện Mask B (2)') : (en ? 'Hide Mask B (2)' : 'Ẩn Mask B (2)')}
-                  >
-                    {bHidden ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
-                  </button>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => toggleBoxVisibility(maskB.id)}
+                      className={`dt-btn dt-btn-sm h-7 px-2 ${bHidden ? 'dt-btn-secondary' : 'dt-btn-primary'}`}
+                      title={bHidden ? (en ? 'Show Mask B (2)' : 'Hiện Mask B (2)') : (en ? 'Hide Mask B (2)' : 'Ẩn Mask B (2)')}
+                    >
+                      {bHidden ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                    </button>
+                    {onDeleteShape && maskB.annotationKind === 'shape' && Number.isInteger(maskB.serverShapeId) && (
+                      <button
+                        type="button"
+                        disabled={deletingId !== null}
+                        onClick={() => void handleDeleteMask(maskB)}
+                        className={`dt-btn dt-btn-sm h-7 px-2 ${
+                          confirmDeleteId === maskB.id
+                            ? 'bg-rose-600 text-white hover:bg-rose-500 border-rose-500'
+                            : 'dt-btn-secondary text-rose-400 hover:text-rose-300'
+                        }`}
+                        title={confirmDeleteId === maskB.id ? (en ? 'Click again to confirm delete' : 'Bấm lại để xác nhận xóa') : (en ? 'Delete Mask B on CVAT' : 'Xóa Mask B trên CVAT')}
+                      >
+                        {deletingId === maskB.id ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Trash2 className="h-3.5 w-3.5" />}
+                        {confirmDeleteId === maskB.id && <span className="text-[10px]">{en ? 'Confirm' : 'Xóa?'}</span>}
+                      </button>
+                    )}
+                  </div>
                 </div>
+              )}
+
+              {deleteError && (
+                <p className="rounded border border-rose-500/40 bg-rose-500/15 px-2.5 py-1.5 text-[11px] text-rose-300">
+                  {deleteError}
+                </p>
               )}
             </div>
 

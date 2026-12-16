@@ -9,12 +9,13 @@ import type { Entry } from '@zip.js/zip.js';
 import { getLabelColor } from '../constants/colors';
 import DpmSsegPreviewModal from './DpmSsegPreviewModal';
 
-export function DpmSsegProject({ dataset, locale, zipEntries, manualImages, cvatFrameSource }: {
+export function DpmSsegProject({ dataset, locale, zipEntries, manualImages, cvatFrameSource, onDeleteShape }: {
   dataset: CVATDataset | null;
   locale: Locale;
   zipEntries: Entry[] | null;
   manualImages: Record<string, string>;
   cvatFrameSource: CvatFrameSource | null;
+  onDeleteShape?: (box: CVATBox) => Promise<void>;
 }) {
   const en = locale === 'en';
   const bounds = useMemo(() => {
@@ -576,6 +577,15 @@ export function DpmSsegProject({ dataset, locale, zipEntries, manualImages, cvat
           pairPosition={{ index: selectedPairIndex, total: visibleResults.length }}
           onPrevPair={selectedPairIndex > 0 ? () => setSelectedPairKey(pairKey(visibleResults[selectedPairIndex - 1])) : undefined}
           onNextPair={selectedPairIndex < visibleResults.length - 1 ? () => setSelectedPairKey(pairKey(visibleResults[selectedPairIndex + 1])) : undefined}
+          onDeleteShape={onDeleteShape ? async (box) => {
+            await onDeleteShape(box);
+            setResults((prev) => {
+              if (!prev) return prev;
+              const next = prev.filter((p) => p.first.id !== box.id && p.second.id !== box.id);
+              if (next.length === 0) setIsPreviewModalOpen(false);
+              return next;
+            });
+          } : undefined}
           onClose={() => setIsPreviewModalOpen(false)}
         />
       )}
