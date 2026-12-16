@@ -57,7 +57,7 @@ export default function DpmSsegPreviewModal({
   const [showOtherObjects, setShowOtherObjects] = useState(false);
   const [showBoundingBoxes, setShowBoundingBoxes] = useState(true);
   const [showOverlapHighlight, setShowOverlapHighlight] = useState(true);
-  const [showHatchOnA, setShowHatchOnA] = useState(true);
+  const [showHatchOnA, setShowHatchOnA] = useState(false);
   const [maskOpacity, setMaskOpacity] = useState(0.5);
   const [hideAllTemporarily, setHideAllTemporarily] = useState(false);
 
@@ -265,7 +265,6 @@ export default function DpmSsegPreviewModal({
 
   const aHidden = Boolean(maskA && hiddenBoxIds.has(maskA.id));
   const bHidden = Boolean(maskB && hiddenBoxIds.has(maskB.id));
-  const strokeWidth = Math.max(1.5, Math.min(imageWidth, imageHeight) / 450);
 
   return (
     <div
@@ -387,7 +386,7 @@ export default function DpmSsegPreviewModal({
                     alt={`Frame ${pair.frameId}`}
                     draggable={false}
                     className="block h-full w-full"
-                    style={{ width: imageWidth, height: imageHeight }}
+                    style={{ width: imageWidth, height: imageHeight, imageRendering: 'pixelated' }}
                   />
                 )}
 
@@ -395,6 +394,7 @@ export default function DpmSsegPreviewModal({
                 <canvas
                   ref={canvasRef}
                   className="pointer-events-none absolute inset-0 h-full w-full"
+                  style={{ imageRendering: 'pixelated' }}
                 />
 
                 {/* SVG Bounding Boxes & Focus Target */}
@@ -426,9 +426,10 @@ export default function DpmSsegPreviewModal({
                         height={Math.max(1, box.ybr - box.ytl)}
                         fill="none"
                         stroke={color}
-                        strokeWidth={strokeWidth * 0.8}
-                        strokeDasharray={`${strokeWidth * 3} ${strokeWidth * 2}`}
-                        opacity={0.7}
+                        strokeWidth={1}
+                        vectorEffect="non-scaling-stroke"
+                        strokeDasharray="4 3"
+                        opacity={0.75}
                       />
                     );
                   })}
@@ -442,7 +443,8 @@ export default function DpmSsegPreviewModal({
                         height={Math.max(1, maskB.ybr - maskB.ytl)}
                         fill="none"
                         stroke={getLabelColor(maskB.label, dataset)}
-                        strokeWidth={strokeWidth * 1.25}
+                        strokeWidth={1.5}
+                        vectorEffect="non-scaling-stroke"
                       />
                     </g>
                   )}
@@ -456,8 +458,9 @@ export default function DpmSsegPreviewModal({
                         height={Math.max(1, maskA.ybr - maskA.ytl)}
                         fill="none"
                         stroke="#ffffff"
-                        strokeWidth={strokeWidth * 1.25}
-                        strokeDasharray={`${strokeWidth * 4} ${strokeWidth * 2}`}
+                        strokeWidth={1.5}
+                        vectorEffect="non-scaling-stroke"
+                        strokeDasharray="5 3"
                       />
                     </g>
                   )}

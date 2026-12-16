@@ -529,6 +529,7 @@ export function DpmSsegProject({ dataset, locale, zipEntries, manualImages, cvat
                           src={preview.currentImageSrc}
                           alt={`${en ? 'Frame' : 'Khung hình'} ${selectedPair.frameId}`}
                           className="absolute inset-0 h-full w-full object-fill"
+                          style={{ imageRendering: 'pixelated' }}
                         />
                       ) : (
                         <div className="absolute inset-0 grid place-items-center text-xs text-slate-400">
@@ -537,7 +538,11 @@ export function DpmSsegProject({ dataset, locale, zipEntries, manualImages, cvat
                             : preview.imageError ?? (en ? 'Frame image unavailable' : 'Không tải được ảnh frame')}
                         </div>
                       )}
-                      <canvas ref={canvasRef} className="pointer-events-none absolute inset-0 h-full w-full" />
+                      <canvas
+                        ref={canvasRef}
+                        className="pointer-events-none absolute inset-0 h-full w-full"
+                        style={{ imageRendering: 'pixelated' }}
+                      />
                     </div>
                   </div>
                 </div>
