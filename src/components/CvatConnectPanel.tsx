@@ -33,6 +33,7 @@ export default function CvatConnectPanel({ onDatasetLoaded }: CvatConnectPanelPr
   const [jobs, setJobs] = useState<CvatJobSummary[]>([]);
   const [jobId, setJobId] = useState('');
   const [isLoading, setIsLoading] = useState(false);
+  const [loadProgress, setLoadProgress] = useState<string | null>(null);
   const [isTokenRestoring, setIsTokenRestoring] = useState(false);
   const [hasDefaultToken, setHasDefaultToken] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -136,6 +137,7 @@ export default function CvatConnectPanel({ onDatasetLoaded }: CvatConnectPanelPr
     }
 
     setError(null);
+    setLoadProgress(wholeTask ? 'Đang lấy thông tin Task...' : 'Đang tải Job...');
     setIsLoading(true);
     try {
       const activeConnection = connection();
@@ -145,7 +147,10 @@ export default function CvatConnectPanel({ onDatasetLoaded }: CvatConnectPanelPr
         setTaskId(String(activeTaskId));
       }
       const dataset = wholeTask
-        ? await loadCvatTaskDataset(activeConnection, activeTaskId)
+        ? await loadCvatTaskDataset(activeConnection, activeTaskId, (p) => {
+            if (p.phase === 'meta') setLoadProgress(`Đang tải metadata Task (${p.current + 1}/${p.total})...`);
+            else if (p.phase === 'jobs') setLoadProgress(`Đang tải Job ${p.current}/${p.total} (#${p.jobId})${p.fromCache ? ' (từ cache)' : ''}...`);
+          })
         : await loadCvatJobDataset(activeConnection, activeTaskId, activeJobId);
       await window.cvatDesktop?.saveToken(token, serverUrl);
       try { localStorage.setItem(`cvat-last-selection:${serverUrl}`, JSON.stringify({ taskId: activeTaskId, jobId: wholeTask ? undefined : activeJobId })); } catch { /* Optional preference. */ }
@@ -154,6 +159,7 @@ export default function CvatConnectPanel({ onDatasetLoaded }: CvatConnectPanelPr
       setError(err instanceof Error ? err.message : 'Không thể tải annotation từ CVAT.');
     } finally {
       setIsLoading(false);
+      setLoadProgress(null);
     }
   };
 
@@ -372,6 +378,16 @@ export default function CvatConnectPanel({ onDatasetLoaded }: CvatConnectPanelPr
             </div>
           </div>
         </div>
+
+        {isLoading && loadProgress && (
+          <p
+            role="status"
+            className="flex items-center gap-2 rounded-lg border border-[var(--accent-border)] bg-[var(--accent-subtle)] px-3 py-2 text-xs font-medium text-[var(--accent-primary)]"
+          >
+            <LoaderCircle className="h-3.5 w-3.5 animate-spin shrink-0" />
+            <span>{loadProgress}</span>
+          </p>
+        )}
 
         {error && (
           <p

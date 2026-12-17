@@ -108,6 +108,7 @@ export interface CvatJobSummary {
   id: number;
   start_frame?: number;
   stop_frame?: number;
+  updated_date?: string;
   assignee?: { username?: string } | null;
 }
 
@@ -410,28 +411,112 @@ function cacheScopePrefix(connection: CvatConnection): string | null {
   return apiBaseUrl(connection.serverUrl);
 }
 
-export async function loadCvatTaskDataset(connection: CvatConnection, taskId: number): Promise<CVATDataset> {
+export interface CvatTaskLoadProgress {
+  phase: 'task' | 'meta' | 'jobs';
+  current: number;
+  total: number;
+  jobId?: number;
+  fromCache?: boolean;
+}
+
+function mergeAnnotationsList(list: CvatAnnotations[]): CvatAnnotations {
+  const shapes: CvatShape[] = [];
+  const seenShapeIds = new Set<number>();
+  const tracks: CvatTrack[] = [];
+  const seenTrackIds = new Set<number>();
+  for (const item of list) {
+    for (const shape of item.shapes ?? []) {
+      if (Number.isInteger(shape.id)) {
+        if (seenShapeIds.has(shape.id!)) continue;
+        seenShapeIds.add(shape.id!);
+      }
+      shapes.push(shape);
+    }
+    for (const track of item.tracks ?? []) {
+      if (Number.isInteger(track.id)) {
+        if (seenTrackIds.has(track.id)) continue;
+        seenTrackIds.add(track.id);
+      }
+      tracks.push(track);
+    }
+  }
+  return { shapes, tracks };
+}
+
+export async function loadCvatTaskDataset(
+  connection: CvatConnection,
+  taskId: number,
+  onProgress?: (progress: CvatTaskLoadProgress) => void,
+): Promise<CVATDataset> {
   const scope = cacheScopePrefix(connection);
+  onProgress?.({ phase: 'task', current: 0, total: 1 });
   const task = await cvatFetch<CvatTask>(connection, `/tasks/${taskId}`);
   const updated = task.updated_date ?? '';
   const sizeKey = task.size ?? '';
-  const [annotations, labels, meta] = await Promise.all([
-    cachedDesktopFetch(
+
+  onProgress?.({ phase: 'meta', current: 0, total: 2 });
+  const labels = await cachedDesktopFetch(
+    connection,
+    scope && updated ? `${scope}|task:${taskId}|labels|${updated}` : null,
+    () => listCvatTaskLabels(connection, taskId),
+  );
+  onProgress?.({ phase: 'meta', current: 1, total: 2 });
+  const meta = await cachedDesktopFetch(
+    connection,
+    scope ? `${scope}|task:${taskId}|meta|${sizeKey}` : null,
+    () => cvatFetch<CvatImageMeta>(connection, `/tasks/${taskId}/data/meta`),
+  );
+
+  let annotations: CvatAnnotations | null = null;
+  if (connection.mode === 'electron') {
+    let taskJobs: CvatJobSummary[] = [];
+    try {
+      taskJobs = await listCvatJobs(connection, taskId);
+    } catch {
+      taskJobs = [];
+    }
+    if (taskJobs.length > 0) {
+      const desktop = window.cvatDesktop;
+      const jobAnnotationsList: CvatAnnotations[] = [];
+      for (let i = 0; i < taskJobs.length; i++) {
+        const job = taskJobs[i];
+        const jobUpdated = job.updated_date ?? '';
+        const cacheKey = scope && jobUpdated ? `${scope}|job:${job.id}|annotations|${jobUpdated}` : null;
+        let hit: CvatAnnotations | null = null;
+        if (cacheKey && desktop?.getDatasetCache) {
+          try {
+            hit = await desktop.getDatasetCache<CvatAnnotations>(cacheKey);
+          } catch {
+            hit = null;
+          }
+        }
+        if (hit) {
+          jobAnnotationsList.push(hit);
+          onProgress?.({ phase: 'jobs', current: i + 1, total: taskJobs.length, jobId: job.id, fromCache: true });
+        } else {
+          onProgress?.({ phase: 'jobs', current: i + 1, total: taskJobs.length, jobId: job.id, fromCache: false });
+          const fresh = await cvatFetch<CvatAnnotations>(connection, `/jobs/${job.id}/annotations`);
+          jobAnnotationsList.push(fresh);
+          if (cacheKey && desktop?.setDatasetCache) {
+            void desktop.setDatasetCache(cacheKey, fresh).catch(() => {});
+          }
+          if (i + 1 < taskJobs.length) {
+            await new Promise((resolve) => setTimeout(resolve, 120));
+          }
+        }
+      }
+      annotations = mergeAnnotationsList(jobAnnotationsList);
+    }
+  }
+
+  if (!annotations) {
+    annotations = await cachedDesktopFetch(
       connection,
       scope && updated ? `${scope}|task:${taskId}|annotations|${updated}` : null,
       () => cvatFetch<CvatAnnotations>(connection, `/tasks/${taskId}/annotations`),
-    ),
-    cachedDesktopFetch(
-      connection,
-      scope && updated ? `${scope}|task:${taskId}|labels|${updated}` : null,
-      () => listCvatTaskLabels(connection, taskId),
-    ),
-    cachedDesktopFetch(
-      connection,
-      scope ? `${scope}|task:${taskId}|meta|${sizeKey}` : null,
-      () => cvatFetch<CvatImageMeta>(connection, `/tasks/${taskId}/data/meta`),
-    ),
-  ]);
+    );
+  }
+
   return {
     ...applyViewerMetadata(toCvatDataset({ ...task, labels: labels.length > 0 ? labels : task.labels }, annotations), { task, meta, labels, annotations }),
     source: 'cvat',
