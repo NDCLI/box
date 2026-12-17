@@ -87,6 +87,9 @@ declare global {
       viewerCache?: (request: { action: 'info' | 'clear' | 'configure'; limitGB?: number }) => Promise<{ bytes: number; entries: number; limitGB: number }>;
       viewerPreload?: (sessionId: string) => Promise<JobCacheProgress>;
       viewerPreloadStatus?: (sessionId: string) => Promise<JobCacheProgress>;
+      viewerPrefetchWindow?: (request: { serverUrl: string; token: string; taskId: number; jobId?: number; frameIds: number[] }) => Promise<void>;
+      getDatasetCache?: <T = unknown>(key: string) => Promise<T | null>;
+      setDatasetCache?: (key: string, data: unknown) => Promise<boolean>;
       gdriveStatus?: () => Promise<GDriveStatus>;
       gdriveSaveConfig?: (config: GDriveSaveConfigInput) => Promise<GDriveStatus>;
       gdriveSignIn?: () => Promise<GDriveStatus>;
@@ -129,6 +132,7 @@ interface CvatTask extends CvatTaskSummary {
 
 interface CvatJob extends CvatJobSummary {
   task_id?: number;
+  updated_date?: string;
 }
 
 export interface CvatShape extends Omit<CvatShapePayload, 'id'> {
@@ -382,12 +386,51 @@ function applyViewerMetadata(dataset: CVATDataset, payload: ViewerPayload): CVAT
   return dataset;
 }
 
+async function cachedDesktopFetch<T>(
+  connection: CvatConnection,
+  cacheKey: string | null,
+  fetcher: () => Promise<T>,
+): Promise<T> {
+  const desktop = connection.mode === 'electron' ? window.cvatDesktop : undefined;
+  if (cacheKey && desktop?.getDatasetCache) {
+    try {
+      const hit = await desktop.getDatasetCache<T>(cacheKey);
+      if (hit !== null && hit !== undefined) return hit;
+    } catch { /* Fall back to network fetch. */ }
+  }
+  const fresh = await fetcher();
+  if (cacheKey && desktop?.setDatasetCache) {
+    void desktop.setDatasetCache(cacheKey, fresh).catch(() => {});
+  }
+  return fresh;
+}
+
+function cacheScopePrefix(connection: CvatConnection): string | null {
+  if (connection.mode !== 'electron') return null;
+  return apiBaseUrl(connection.serverUrl);
+}
+
 export async function loadCvatTaskDataset(connection: CvatConnection, taskId: number): Promise<CVATDataset> {
-  const [task, annotations, labels, meta] = await Promise.all([
-    cvatFetch<CvatTask>(connection, `/tasks/${taskId}`),
-    cvatFetch<CvatAnnotations>(connection, `/tasks/${taskId}/annotations`),
-    listCvatTaskLabels(connection, taskId),
-    cvatFetch<CvatImageMeta>(connection, `/tasks/${taskId}/data/meta`),
+  const scope = cacheScopePrefix(connection);
+  const task = await cvatFetch<CvatTask>(connection, `/tasks/${taskId}`);
+  const updated = task.updated_date ?? '';
+  const sizeKey = task.size ?? '';
+  const [annotations, labels, meta] = await Promise.all([
+    cachedDesktopFetch(
+      connection,
+      scope && updated ? `${scope}|task:${taskId}|annotations|${updated}` : null,
+      () => cvatFetch<CvatAnnotations>(connection, `/tasks/${taskId}/annotations`),
+    ),
+    cachedDesktopFetch(
+      connection,
+      scope && updated ? `${scope}|task:${taskId}|labels|${updated}` : null,
+      () => listCvatTaskLabels(connection, taskId),
+    ),
+    cachedDesktopFetch(
+      connection,
+      scope ? `${scope}|task:${taskId}|meta|${sizeKey}` : null,
+      () => cvatFetch<CvatImageMeta>(connection, `/tasks/${taskId}/data/meta`),
+    ),
   ]);
   return {
     ...applyViewerMetadata(toCvatDataset({ ...task, labels: labels.length > 0 ? labels : task.labels }, annotations), { task, meta, labels, annotations }),
@@ -431,15 +474,40 @@ export async function refreshCvatAnnotations(
 }
 
 export async function loadCvatJobDataset(connection: CvatConnection, taskId: number, jobId: number): Promise<CVATDataset> {
-  const [task, job, annotations, labels, meta, jobMeta] = await Promise.all([
+  const scope = cacheScopePrefix(connection);
+  const [task, job] = await Promise.all([
     cvatFetch<CvatTask>(connection, `/tasks/${taskId}`),
     cvatFetch<CvatJob>(connection, `/jobs/${jobId}`),
-    cvatFetch<CvatAnnotations>(connection, `/jobs/${jobId}/annotations`),
-    listCvatTaskLabels(connection, taskId),
-    cvatFetch<CvatImageMeta>(connection, `/tasks/${taskId}/data/meta`),
-    connection.mode === 'electron' ? cvatFetch<ViewerMeta>(connection, `/jobs/${jobId}/data/meta`) : undefined,
   ]);
   if (job.task_id !== undefined && job.task_id !== taskId) throw new Error('Job không thuộc Task đã chọn.');
+  const taskUpdated = task.updated_date ?? '';
+  const jobUpdated = job.updated_date ?? taskUpdated;
+  const sizeKey = task.size ?? '';
+  const jobRange = `${job.start_frame ?? ''}-${job.stop_frame ?? ''}`;
+  const [annotations, labels, meta, jobMeta] = await Promise.all([
+    cachedDesktopFetch(
+      connection,
+      scope && jobUpdated ? `${scope}|job:${jobId}|annotations|${jobUpdated}` : null,
+      () => cvatFetch<CvatAnnotations>(connection, `/jobs/${jobId}/annotations`),
+    ),
+    cachedDesktopFetch(
+      connection,
+      scope && taskUpdated ? `${scope}|task:${taskId}|labels|${taskUpdated}` : null,
+      () => listCvatTaskLabels(connection, taskId),
+    ),
+    cachedDesktopFetch(
+      connection,
+      scope ? `${scope}|task:${taskId}|meta|${sizeKey}` : null,
+      () => cvatFetch<CvatImageMeta>(connection, `/tasks/${taskId}/data/meta`),
+    ),
+    connection.mode === 'electron'
+      ? cachedDesktopFetch(
+          connection,
+          scope ? `${scope}|job:${jobId}|meta|${jobRange}` : null,
+          () => cvatFetch<ViewerMeta>(connection, `/jobs/${jobId}/data/meta`),
+        )
+      : undefined,
+  ]);
   return {
     ...applyViewerMetadata(toCvatDataset({ ...task, name: `${task.name} — Job #${jobId}`, labels: labels.length > 0 ? labels : task.labels }, annotations, job), { task, meta, labels, annotations, job: job as NonNullable<ViewerPayload['job']>, jobMeta }),
     source: 'cvat',

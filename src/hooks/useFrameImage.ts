@@ -103,6 +103,23 @@ export function useFrameImage({
             localUrl = URL.createObjectURL(blob);
             setImageDimensions(await getImageDimensions(blob));
             setCurrentImageSrc(localUrl);
+            if (cvatFrameSource.connection.mode === 'electron' && window.cvatDesktop?.viewerPrefetchWindow) {
+              const currentNum = Number(selectedFrameData.id);
+              if (Number.isSafeInteger(currentNum) && currentNum >= 0) {
+                const nearby: number[] = [];
+                for (let offset = 1; offset <= 10; offset++) nearby.push(currentNum + offset);
+                for (let offset = 1; offset <= 5; offset++) {
+                  if (currentNum - offset >= 0) nearby.push(currentNum - offset);
+                }
+                void window.cvatDesktop.viewerPrefetchWindow({
+                  serverUrl: cvatFrameSource.connection.serverUrl,
+                  token: cvatFrameSource.connection.token,
+                  taskId: cvatFrameSource.taskId,
+                  jobId: cvatFrameSource.jobId,
+                  frameIds: nearby,
+                }).catch(() => {});
+              }
+            }
           }
         } catch (err) {
           console.error('Lỗi khi tải ảnh Frame từ CVAT:', err);

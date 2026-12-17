@@ -48,9 +48,15 @@ export function useJobImageCache(dataset: CVATDataset | null, source: CvatFrameS
       } catch (error) { reportError(error); }
     };
     void (async () => {
-      const result = await desktop.viewerOpen!(cvatSessionRequest(activeSource.connection as Extract<typeof activeSource.connection, { mode: 'electron' }>, activeSource.taskId, activeSource.jobId, activeDataset.viewerPayload!));
+      const request = cvatSessionRequest(activeSource.connection as Extract<typeof activeSource.connection, { mode: 'electron' }>, activeSource.taskId, activeSource.jobId, activeDataset.viewerPayload!);
+      const result = await desktop.viewerOpen!(request);
       sessionId = result.sessionId;
       if (disposed) { await desktop.viewerClose?.(sessionId); return; }
+      const shouldAutoPreload = activeSource.jobId != null && request.frames.length <= 1500;
+      if (!shouldAutoPreload) {
+        setProgress({ state: 'idle', total: request.frames.length, completed: 0, failed: 0, message: '' });
+        return;
+      }
       const initial = await desktop.viewerPreload!(sessionId);
       if (disposed) return;
       setProgress(initial);

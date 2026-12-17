@@ -203,6 +203,35 @@ ipcMain.handle('cvat:backup:open-folder', async () => {
   if (result) throw new Error(result);
 });
 
+function datasetCacheFilePath(key) {
+  const hash = crypto.createHash('sha256').update(String(key)).digest('hex');
+  return path.join(app.getPath('userData'), 'cache', 'cvat-data-v1', `${hash}.json`);
+}
+
+ipcMain.handle('cvat:dataset-cache:get', async (_event, key) => {
+  if (typeof key !== 'string' || !key || key.length > 2048) return null;
+  try {
+    const raw = await fs.readFile(datasetCacheFilePath(key), 'utf8');
+    return JSON.parse(raw);
+  } catch {
+    return null;
+  }
+});
+
+ipcMain.handle('cvat:dataset-cache:set', async (_event, key, data) => {
+  if (typeof key !== 'string' || !key || key.length > 2048) return false;
+  const target = datasetCacheFilePath(key);
+  await fs.mkdir(path.dirname(target), { recursive: true });
+  const tmp = `${target}.${crypto.randomUUID()}.tmp`;
+  try {
+    await fs.writeFile(tmp, JSON.stringify(data), 'utf8');
+    await fs.rename(tmp, target);
+    return true;
+  } finally {
+    await fs.unlink(tmp).catch(() => {});
+  }
+});
+
 let updateCheckRunning = false;
 async function cleanupUpdaterArtifacts() {
   const staleBefore = Date.now() - 24 * 60 * 60 * 1000;

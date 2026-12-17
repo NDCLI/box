@@ -159,8 +159,9 @@ function createImageViewService({ cacheDirectory, tokenForServer, fetchImpl = fe
         cache.protect(id, [...session.frames].map(frame => frameKey(session, frame)));
       }
       const iterator = session.frames.values();
-      const workerCount = Math.min(3, session.frames.size);
+      const workerCount = Math.min(1, session.frames.size);
       let aborted = false;
+      const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
       const worker = async () => {
         for (const frameId of iterator) {
           if (aborted || progress.stopped || !sessions.has(id)) break;
@@ -168,14 +169,17 @@ function createImageViewService({ cacheDirectory, tokenForServer, fetchImpl = fe
             progress.completed++;
             continue;
           }
+          const startedAt = Date.now();
           await api.frame(owner, { sessionId: id, requestId: `preload-${crypto.randomUUID()}`, frameId, priority: false, requireCache: true });
           if (aborted || progress.stopped || !sessions.has(id)) break;
           progress.completed++;
+          const elapsed = Date.now() - startedAt;
+          await sleep(elapsed > 3000 ? Math.min(2000, elapsed) : 80);
         }
       };
       void (async () => {
         try {
-          // Up to 3 low-priority background workers leave priority:true capacity for interactive frames.
+          // 1 low-priority throttled background worker leaves capacity for interactive frames and avoids overloading CVAT.
           await Promise.all(Array.from({ length: workerCount }, () => worker()));
           progress.state = progress.stopped ? 'stopped' : 'complete';
         } catch (error) {
@@ -190,6 +194,47 @@ function createImageViewService({ cacheDirectory, tokenForServer, fetchImpl = fe
     },
     preloadStatus(owner, id) {
       return { ...(sessionFor(owner, id).preload || { state: 'idle', total: 0, completed: 0, failed: 0, message: '' }) };
+    },
+    prefetchWindow(owner, request) {
+      if (!request || !Array.isArray(request.frameIds) || request.frameIds.length === 0) return;
+      const base = new URL(request.serverUrl).toString().replace(/\/+$/, '').replace(/\/api$/, '') + '/api';
+      const token = String(request.token || tokenForServer(request.serverUrl) || '').trim();
+      const targetJobId = request.jobId == null ? undefined : Number(request.jobId);
+      const targetTaskId = Number(request.taskId);
+      let matchedId = null;
+      let matchedSession = null;
+      for (const [sessionId, session] of sessions) {
+        const sameScope = targetJobId !== undefined
+          ? session.jobId === targetJobId
+          : !session.jobId && session.taskId === targetTaskId;
+        if (session.owner === owner && session.base === base && session.token === token && sameScope) {
+          matchedId = sessionId;
+          matchedSession = session;
+          break;
+        }
+      }
+      if (!matchedId || !matchedSession) return;
+      for (const [reqId, controller] of matchedSession.requests) {
+        if (reqId.startsWith('prefetch-')) controller.abort();
+      }
+      const frames = request.frameIds
+        .map(Number)
+        .filter((f) => Number.isSafeInteger(f) && matchedSession.frames.has(f) && !cache.has(frameKey(matchedSession, f)))
+        .slice(0, 16);
+      if (!frames.length) return;
+      const runId = crypto.randomUUID();
+      matchedSession.prefetchRunId = runId;
+      void (async () => {
+        for (const frameId of frames) {
+          if (matchedSession.prefetchRunId !== runId || !sessions.has(matchedId)) break;
+          if (cache.has(frameKey(matchedSession, frameId))) continue;
+          try {
+            await api.frame(owner, { sessionId: matchedId, requestId: `prefetch-${runId}-${frameId}`, frameId, priority: false });
+          } catch {
+            if (matchedSession.prefetchRunId !== runId || !sessions.has(matchedId)) break;
+          }
+        }
+      })();
     },
     frameForRequest(owner, request) {
       const base = new URL(request.serverUrl).toString().replace(/\/+$/, '').replace(/\/api$/, '') + '/api';
@@ -247,6 +292,7 @@ function registerImageView({ ipcMain, app, path, tokenForServer }) {
   ipcMain.handle('viewer:cache', (_event, request) => get().manage(request));
   ipcMain.handle('viewer:preload', (event, id) => get().preload(event.sender.id, id));
   ipcMain.handle('viewer:preload-status', (event, id) => get().preloadStatus(event.sender.id, id));
+  ipcMain.handle('viewer:prefetch-window', (event, request) => get().prefetchWindow(event.sender.id, request));
   return { frameForRequest: (owner, request) => get().frameForRequest(owner, request) };
 }
 
