@@ -119,11 +119,19 @@ export default function CvatConnectPanel({ onDatasetLoaded }: CvatConnectPanelPr
     }
   };
 
+  const parseNumericId = (raw: string, pathSegment: 'tasks' | 'jobs'): number => {
+    const trimmed = raw.trim();
+    const urlMatch = trimmed.match(new RegExp(`/${pathSegment}/(\\d+)(?:[/?#]|$)`));
+    if (urlMatch) return Number(urlMatch[1]);
+    const cleaned = trimmed.replace(/^#/, '');
+    return /^\d+$/.test(cleaned) ? Number(cleaned) : NaN;
+  };
+
   const handleLoad = async (wholeTask: boolean) => {
-    let activeTaskId = Number(taskId);
-    const activeJobId = Number(jobId.match(/\/jobs\/(\d+)(?:[/?#]|$)/)?.[1] ?? jobId);
+    let activeTaskId = parseNumericId(taskId, 'tasks');
+    const activeJobId = parseNumericId(jobId, 'jobs');
     if ((wholeTask && (!Number.isInteger(activeTaskId) || activeTaskId < 1)) || (!wholeTask && (!Number.isInteger(activeJobId) || activeJobId < 1))) {
-      setError(wholeTask ? 'Chọn Task hợp lệ.' : 'Chọn Task và Job hợp lệ.');
+      setError(wholeTask ? 'Nhập hoặc chọn Task ID hợp lệ.' : 'Nhập hoặc chọn Job ID hợp lệ.');
       return;
     }
 
@@ -131,7 +139,8 @@ export default function CvatConnectPanel({ onDatasetLoaded }: CvatConnectPanelPr
     setIsLoading(true);
     try {
       const activeConnection = connection();
-      if (!wholeTask && (!Number.isInteger(activeTaskId) || activeTaskId < 1)) {
+      const jobInCurrentTask = jobs.some((job) => job.id === activeJobId);
+      if (!wholeTask && (!Number.isInteger(activeTaskId) || activeTaskId < 1 || !jobInCurrentTask)) {
         activeTaskId = await getCvatJobTaskId(activeConnection, activeJobId);
         setTaskId(String(activeTaskId));
       }
@@ -267,57 +276,81 @@ export default function CvatConnectPanel({ onDatasetLoaded }: CvatConnectPanelPr
               Lấy danh sách Task
             </button>
 
-            <label className="flex min-w-0 flex-1 items-center gap-2 text-xs font-semibold text-[var(--text-secondary)]">
+            <div className="flex min-w-0 flex-1 items-center gap-2 text-xs font-semibold text-[var(--text-secondary)]">
               <span className="w-9 shrink-0">Task</span>
-              {tasks.length > 0 ? (
+              <input
+                aria-label="Nhập nhanh Task ID"
+                value={taskId}
+                onChange={(event) => setTaskId(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter') {
+                    event.preventDefault();
+                    void handleLoad(true);
+                  }
+                }}
+                placeholder="ID / link Task"
+                inputMode="text"
+                disabled={isLoading || !desktopAvailable}
+                className={`dt-input dt-mono ${tasks.length > 0 ? 'w-32 shrink-0' : 'min-w-0 flex-1'}`}
+              />
+              {tasks.length > 0 && (
                 <select
-                  value={taskId}
-                  onChange={(event) => void handleTaskChange(event.target.value)}
+                  aria-label="Chọn Task từ danh sách"
+                  value={tasks.some((t) => String(t.id) === taskId.trim()) ? taskId.trim() : ''}
+                  onChange={(event) => {
+                    if (event.target.value) void handleTaskChange(event.target.value);
+                  }}
                   disabled={isLoading || !desktopAvailable}
                   className="dt-select min-w-0 flex-1"
                 >
+                  {!tasks.some((t) => String(t.id) === taskId.trim()) && (
+                    <option value="">-- Chọn từ danh sách ({tasks.length}) --</option>
+                  )}
                   {tasks.map(task => <option key={task.id} value={task.id}>#{task.id} — {task.name}</option>)}
                 </select>
-              ) : (
-                <input
-                  value={taskId}
-                  onChange={(event) => setTaskId(event.target.value)}
-                  placeholder="Nhập Task ID"
-                  inputMode="numeric"
-                  disabled={isLoading || !desktopAvailable}
-                  className="dt-input min-w-0 flex-1 dt-mono"
-                />
               )}
-            </label>
+            </div>
           </div>
 
           <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center">
-            <label className="flex min-w-0 flex-1 items-center gap-2 text-xs font-semibold text-[var(--text-secondary)]">
+            <div className="flex min-w-0 flex-1 items-center gap-2 text-xs font-semibold text-[var(--text-secondary)]">
               <span className="w-9 shrink-0">Job</span>
-              {jobs.length > 0 ? (
+              <input
+                aria-label="Nhập nhanh Job ID"
+                value={jobId}
+                onChange={(event) => setJobId(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter') {
+                    event.preventDefault();
+                    void handleLoad(false);
+                  }
+                }}
+                placeholder="ID hoặc link Job"
+                inputMode="text"
+                disabled={isLoading || !desktopAvailable}
+                className={`dt-input dt-mono ${jobs.length > 0 ? 'w-32 shrink-0' : 'min-w-0 flex-1'}`}
+              />
+              {jobs.length > 0 && (
                 <select
-                  value={jobId}
-                  onChange={(event) => setJobId(event.target.value)}
+                  aria-label="Chọn Job từ danh sách"
+                  value={jobs.some((j) => String(j.id) === jobId.trim()) ? jobId.trim() : ''}
+                  onChange={(event) => {
+                    if (event.target.value) setJobId(event.target.value);
+                  }}
                   disabled={isLoading || !desktopAvailable}
                   className="dt-select min-w-0 flex-1"
                 >
+                  {!jobs.some((j) => String(j.id) === jobId.trim()) && (
+                    <option value="">-- Chọn từ danh sách ({jobs.length}) --</option>
+                  )}
                   {jobs.map(job => (
                     <option key={job.id} value={job.id}>
                       #{job.id} — Frame {job.start_frame ?? '?'}–{job.stop_frame ?? '?'}
                     </option>
                   ))}
                 </select>
-              ) : (
-                <input
-                  value={jobId}
-                  onChange={(event) => setJobId(event.target.value)}
-                  placeholder="Job ID hoặc link Job trên server đang chọn"
-                  inputMode="text"
-                  disabled={isLoading || !desktopAvailable}
-                  className="dt-input min-w-0 flex-1 dt-mono"
-                />
               )}
-            </label>
+            </div>
 
             <div className="flex shrink-0 items-center gap-2">
               <button
