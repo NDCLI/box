@@ -404,6 +404,10 @@ export async function createCvatSource(
     updateBoxes,
     restoreBoxes,
     deleteBoxes,
+    preloadFrames: async (frames?: number[]) => {
+      if (disposed) return;
+      await desktop.viewerPreload?.(sessionId, frames ? { frames } : undefined);
+    },
     getImage: (key, options) => {
       if (disposed) return Promise.reject(new DOMException('Session closed', 'AbortError'));
       const requestId = crypto.randomUUID();

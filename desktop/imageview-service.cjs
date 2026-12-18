@@ -6,6 +6,7 @@ function createImageViewService({ cacheDirectory, tokenForServer, fetchImpl = fe
   const sessions = new Map();
   let cacheGeneration = 0;
   let activeDownloads = 0;
+  let activePriorityDownloads = 0;
   const waiting = [];
   const inflight = new Map();
   const pump = () => {
@@ -14,7 +15,15 @@ function createImageViewService({ cacheDirectory, tokenForServer, fetchImpl = fe
       entry.signal.removeEventListener('abort', entry.abort);
       if (entry.signal.aborted) { entry.reject(new DOMException('Cancelled', 'AbortError')); continue; }
       activeDownloads++;
-      entry.resolve(() => { activeDownloads--; pump(); });
+      if (entry.priority) activePriorityDownloads++;
+      let released = false;
+      entry.resolve(() => {
+        if (released) return;
+        released = true;
+        activeDownloads--;
+        if (entry.priority) activePriorityDownloads--;
+        pump();
+      });
     }
   };
   function slot(priority, signal) {
@@ -151,43 +160,68 @@ function createImageViewService({ cacheDirectory, tokenForServer, fetchImpl = fe
       }
     },
 
-    preload(owner, id) {
+    preload(owner, id, options) {
       const session = sessionFor(owner, id);
-      if (session.preload) return { ...session.preload };
-      const progress = session.preload = { state: 'running', total: session.frames.size, completed: 0, failed: 0, message: '', stopped: false };
-      if (session.frames.size <= 5000) {
-        cache.protect(id, [...session.frames].map(frame => frameKey(session, frame)));
+      const hasTargetFrames = Array.isArray(options?.frames);
+      if (session.preload && !hasTargetFrames) return { ...session.preload };
+      if (session.preload && hasTargetFrames) {
+        session.preload.stopped = true;
+        if (session.preload.state === 'running') session.preload.state = 'stopped';
+        for (const [key, controller] of session.requests) {
+          if (key.startsWith('preload-')) controller.abort();
+        }
       }
-      const iterator = session.frames.values();
-      const workerCount = Math.min(1, session.frames.size);
-      let aborted = false;
+      const rawFrames = hasTargetFrames
+        ? [...new Set(options.frames.map(Number).filter((frame) => Number.isSafeInteger(frame) && session.frames.has(frame)))]
+        : [...session.frames];
+      const progress = session.preload = {
+        state: rawFrames.length === 0 ? 'complete' : 'running',
+        total: rawFrames.length,
+        completed: 0,
+        failed: 0,
+        message: '',
+        stopped: false,
+      };
+      if (rawFrames.length === 0) return { ...progress };
+      if (rawFrames.length <= 5000) {
+        cache.protect(id, rawFrames.map(frame => frameKey(session, frame)));
+      }
       const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
       const worker = async () => {
-        for (const frameId of iterator) {
-          if (aborted || progress.stopped || !sessions.has(id)) break;
+        for (let i = 0; i < rawFrames.length; i += 1) {
+          const frameId = rawFrames[i];
+          if (progress.stopped || !sessions.has(id)) break;
           if (cache.has(frameKey(session, frameId))) {
             progress.completed++;
             continue;
           }
+          while ((activePriorityDownloads > 0 || waiting.some((item) => item.priority)) && !progress.stopped && sessions.has(id)) {
+            await sleep(150);
+          }
+          if (progress.stopped || !sessions.has(id)) break;
           const startedAt = Date.now();
           await api.frame(owner, { sessionId: id, requestId: `preload-${crypto.randomUUID()}`, frameId, priority: false, requireCache: true });
-          if (aborted || progress.stopped || !sessions.has(id)) break;
+          if (progress.stopped || !sessions.has(id)) break;
           progress.completed++;
-          const elapsed = Date.now() - startedAt;
-          await sleep(elapsed > 3000 ? Math.min(2000, elapsed) : 80);
+          if (i < rawFrames.length - 1) {
+            const elapsed = Date.now() - startedAt;
+            await sleep(elapsed > 2000 ? Math.min(2000, elapsed) : 120);
+          }
         }
       };
       void (async () => {
         try {
           // 1 low-priority throttled background worker leaves capacity for interactive frames and avoids overloading CVAT.
-          await Promise.all(Array.from({ length: workerCount }, () => worker()));
-          progress.state = progress.stopped ? 'stopped' : 'complete';
+          await worker();
+          if (session.preload === progress) {
+            progress.state = progress.stopped ? 'stopped' : 'complete';
+          }
         } catch (error) {
-          aborted = true;
+          if (error?.name === 'AbortError' && progress.stopped) return;
           progress.state = progress.stopped ? 'stopped' : 'error';
           progress.failed++;
           progress.message = error.message;
-          cache.release(id);
+          if (session.preload === progress) cache.release(id);
         }
       })();
       return { ...progress };
@@ -290,7 +324,7 @@ function registerImageView({ ipcMain, app, path, tokenForServer }) {
   ipcMain.handle('viewer:cancel', (event, request) => get().cancel(event.sender.id, request));
   ipcMain.handle('viewer:close', (event, id) => get().close(event.sender.id, id));
   ipcMain.handle('viewer:cache', (_event, request) => get().manage(request));
-  ipcMain.handle('viewer:preload', (event, id) => get().preload(event.sender.id, id));
+  ipcMain.handle('viewer:preload', (event, id, options) => get().preload(event.sender.id, id, options));
   ipcMain.handle('viewer:preload-status', (event, id) => get().preloadStatus(event.sender.id, id));
   ipcMain.handle('viewer:prefetch-window', (event, request) => get().prefetchWindow(event.sender.id, request));
   return { frameForRequest: (owner, request) => get().frameForRequest(owner, request) };

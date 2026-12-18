@@ -21,7 +21,7 @@ contextBridge.exposeInMainWorld('cvatDesktop', {
   viewerCancel: (request) => ipcRenderer.invoke('viewer:cancel', request),
   viewerClose: (sessionId) => ipcRenderer.invoke('viewer:close', sessionId),
   viewerCache: (request) => ipcRenderer.invoke('viewer:cache', request),
-  viewerPreload: (sessionId) => ipcRenderer.invoke('viewer:preload', sessionId),
+  viewerPreload: (sessionId, options) => ipcRenderer.invoke('viewer:preload', sessionId, options),
   viewerPreloadStatus: (sessionId) => ipcRenderer.invoke('viewer:preload-status', sessionId),
   viewerPrefetchWindow: (request) => ipcRenderer.invoke('viewer:prefetch-window', request),
   getDatasetCache: (key) => ipcRenderer.invoke('cvat:dataset-cache:get', key),

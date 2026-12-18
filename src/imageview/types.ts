@@ -126,6 +126,7 @@ export interface ViewerSource {
   updateBoxes?: (request: UpdateBoxesRequest) => Promise<UpdateBoxesResult>;
   restoreBoxes?: (request: RestoreBoxesRequest) => Promise<RestoreBoxesResult>;
   deleteBoxes?: (request: DeleteBoxesRequest) => Promise<DeleteBoxesResult>;
+  preloadFrames?: (frames?: number[]) => Promise<void>;
   getImage(key: string, options: { signal: AbortSignal; priority: boolean }): Promise<Blob>;
   dispose(): void;
 }

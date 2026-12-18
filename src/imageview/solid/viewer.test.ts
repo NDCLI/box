@@ -3564,4 +3564,27 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
       vi.useRealTimers();
     }
   });
+
+  it('calls source.preloadFrames with only the selected Working Job frames', async () => {
+    const { source } = createMockSource(4);
+    source.jobs = [
+      { id: 101, startFrame: 0, stopFrame: 1, assignee: 'alice' },
+      { id: 102, startFrame: 2, stopFrame: 3 },
+    ];
+    const preloadFrames = vi.fn(async () => {});
+    source.preloadFrames = preloadFrames;
+
+    handle = mountViewer(host, source);
+    await flush();
+    expect(preloadFrames).not.toHaveBeenCalled();
+
+    const shadow = host.shadowRoot!;
+    const jobSelect = shadow.querySelector('.viewer-job-lock-select') as HTMLSelectElement;
+    jobSelect.value = '102';
+    jobSelect.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
+    await flush();
+
+    expect(preloadFrames).toHaveBeenCalledTimes(1);
+    expect(preloadFrames).toHaveBeenCalledWith([2, 3]);
+  });
 });

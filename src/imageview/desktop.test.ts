@@ -171,4 +171,52 @@ describe('ImageView CVAT sessions', () => {
     expect(downloads()).toBe(3);
     restored.closeOwner(1);
   });
+
+  it('supports per-Job targeted frames in preload and yields to interactive priority requests', async () => {
+    const fetchOrder: string[] = [];
+    let releaseFrame0!: () => void;
+    const frame0Blocked = new Promise<void>((resolve) => {
+      releaseFrame0 = resolve;
+    });
+    const fetchImpl = vi.fn(async (url: string) => {
+      if (!url.includes('/data?')) return Response.json({ id: 10, size: 5 });
+      const match = url.match(/number=(\d+)/);
+      const frameNum = match ? match[1] : '?';
+      fetchOrder.push(frameNum);
+      if (frameNum === '0') await frame0Blocked;
+      return new Response(`img-${frameNum}`, { headers: { 'Content-Type': 'image/png' } });
+    });
+
+    const service = createImageViewService({ cacheDirectory: await directory(), tokenForServer: () => '', fetchImpl });
+    const { sessionId } = await service.open(1, {
+      serverUrl: 'http://cvat.test',
+      token: 'test-only-pat',
+      taskId: 10,
+      jobId: undefined,
+      revision: 'task-r2',
+      frames: [0, 1, 2, 3, 4],
+    });
+
+    // Start preloading all frames; frame 0 is paused in flight
+    service.preload(1, sessionId);
+    for (let i = 0; i < 100 && !fetchOrder.includes('0'); i++) await new Promise(resolve => setTimeout(resolve, 5));
+    expect(fetchOrder).toEqual(['0']);
+
+    // Request interactive frame 4 with priority=true while preload is running, and retarget preload to [2, 3]
+    const interactive = service.frame(1, { sessionId, requestId: 'interactive-4', frameId: 4, priority: true });
+    service.preload(1, sessionId, { frames: [2, 3] });
+
+    releaseFrame0();
+    const res4 = await interactive;
+    expect(res4.data.toString()).toBe('img-4');
+
+    for (let i = 0; i < 150 && service.preloadStatus(1, sessionId).state === 'running'; i++) {
+      await new Promise(resolve => setTimeout(resolve, 5));
+    }
+    expect(service.preloadStatus(1, sessionId)).toMatchObject({ state: 'complete', completed: 2, total: 2, failed: 0 });
+    expect(fetchOrder).toContain('2');
+    expect(fetchOrder).toContain('3');
+    expect(fetchOrder).not.toContain('1');
+    service.closeOwner(1);
+  });
 });

@@ -1919,6 +1919,16 @@ export default function ViewerPage(props) {
     if (id == null) return null
     return availableJobs().find((job) => job.id === id) ?? null
   })
+  createEffect(() => {
+    const job = workingJob()
+    if (!job || typeof props.source.preloadFrames !== 'function') return
+    const jobFrames = props.source.images
+      .filter((img) => Number.isInteger(img?.frameId) && img.frameId >= job.startFrame && img.frameId <= job.stopFrame)
+      .map((img) => img.frameId)
+    if (jobFrames.length > 0) {
+      void props.source.preloadFrames(jobFrames).catch(() => {})
+    }
+  })
   function isImageInWorkingJob(img) {
     const job = workingJob()
     if (!job) return true
