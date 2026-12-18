@@ -486,6 +486,32 @@ img {
   color: #fcd34d;
 }
 
+.shortcuts-autosave-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: #121824;
+  font-size: 11.5px;
+}
+
+.shortcuts-autosave-input {
+  width: 64px;
+  height: 24px;
+  padding: 0 6px;
+  border-radius: 5px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: #0d121c;
+  color: #f1f5f9;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  font-weight: 600;
+  text-align: right;
+}
+
 .shortcuts-fixed-hints {
   padding-top: 6px;
   border-top: 1px solid rgba(255, 255, 255, 0.08);
@@ -1224,6 +1250,55 @@ kbd {
 .box-toggle-btn.active:hover {
   background: rgba(74, 222, 128, 0.25);
   border-color: #4ade80;
+}
+
+.viewer-save-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 10px;
+  font-size: 11.5px;
+  font-weight: 600;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.08);
+  color: rgba(249, 244, 235, 0.85);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: all 0.2s cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+.viewer-save-btn:hover:not(:disabled) {
+  background: rgba(59, 130, 246, 0.16);
+  border-color: rgba(59, 130, 246, 0.5);
+  color: #93c5fd;
+}
+
+.viewer-save-btn--dirty {
+  background: rgba(245, 158, 11, 0.18);
+  border-color: rgba(245, 158, 11, 0.6);
+  color: #fcd34d;
+}
+
+.viewer-save-btn--dirty:hover:not(:disabled) {
+  background: rgba(245, 158, 11, 0.28);
+  border-color: #fbbf24;
+  color: #fef3c7;
+}
+
+.viewer-save-btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.viewer-save-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: #f59e0b;
+  flex-shrink: 0;
 }
 
 .viewer-sort-btn {

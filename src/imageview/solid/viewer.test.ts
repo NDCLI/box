@@ -170,8 +170,13 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
     return stage;
   }
 
-  it('draws a box with the selected label, supports undo/redo, and deletes selected boxes immediately', async () => {
-    const { source, createBox, deleteBoxes, restoreBoxes } = createMockSource();
+  async function pressCtrlS() {
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 's', ctrlKey: true, bubbles: true, composed: true }));
+    await flush();
+  }
+
+  it('draws a box with the selected label locally, supports local undo/redo/delete, and syncs on Ctrl+S', async () => {
+    const { source, createBox, deleteBoxes } = createMockSource();
     handle = mountViewer(host, source);
     await flush();
 
@@ -213,31 +218,23 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
     stage.dispatchEvent(new MouseEvent('mouseup', { button: 0, clientX: 120, clientY: 140, bubbles: true, composed: true }));
     await flush();
 
-    expect(createBox).toHaveBeenCalledTimes(1);
-    expect(createBox).toHaveBeenCalledWith(expect.objectContaining({
-      label: 'person',
-      labelId: 2,
-      xtl: 20,
-      ytl: 30,
-      xbr: 120,
-      ybr: 140,
-    }));
+    // Drawn box appears immediately in UI with 0 server calls until Ctrl+S
+    expect(createBox).not.toHaveBeenCalled();
     expect(shadow.querySelectorAll('svg rect').length).toBe(2); // 2 boxes (no auto-select)
+    expect(shadow.querySelector('.viewer-save-btn')?.textContent).toContain('Lưu (1)');
 
-    // Undo draw via Ctrl+Z -> deletes the drawn box (#101)
+    // Undo draw via Ctrl+Z -> removes local drawn box without calling server
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', ctrlKey: true, bubbles: true, composed: true }));
     await flush();
-    expect(deleteBoxes).toHaveBeenCalledTimes(1);
-    expect(deleteBoxes.mock.calls[0][0].items[0].box.serverShapeId).toBe(101);
+    expect(deleteBoxes).not.toHaveBeenCalled();
     expect(shadow.querySelectorAll('svg rect').length).toBe(1);
 
-    // Redo draw via Ctrl+Y -> restores the drawn box (#200)
+    // Redo draw via Ctrl+Y -> restores local drawn box without calling server
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'y', ctrlKey: true, bubbles: true, composed: true }));
     await flush();
-    expect(restoreBoxes).toHaveBeenCalledTimes(1);
     expect(shadow.querySelectorAll('svg rect').length).toBe(2);
 
-    // Switch back to Select mode via Esc, select the first box, and delete it immediately via Delete button
+    // Switch back to Select mode via Esc, select the first box (#50), and delete it locally via Delete button
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, composed: true }));
     await flush();
     const firstBoxRect = shadow.querySelector('svg rect') as SVGRectElement;
@@ -249,36 +246,44 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
     deleteBtn.click();
     await flush();
 
-    expect(deleteBoxes).toHaveBeenCalledTimes(2);
-    expect(deleteBoxes.mock.calls[1][0].items[0].box.serverShapeId).toBe(50);
+    expect(deleteBoxes).not.toHaveBeenCalled();
     expect(shadow.querySelectorAll('svg rect').length).toBe(1);
 
-    // Undo the delete -> restores box #50 as new server shape (#201)
+    // Undo the delete -> restores box #50 locally
     const undoBtn = shadow.querySelectorAll('.box-history-btn')[0] as HTMLButtonElement;
     undoBtn.click();
     await flush();
-    expect(restoreBoxes).toHaveBeenCalledTimes(2);
     expect(shadow.querySelectorAll('svg rect').length).toBe(2);
 
-    // Select the restored box (#201) and delete via Delete key, then undo with Ctrl+Z and redo with Ctrl+Shift+Z
+    // Select the restored box (#50) and delete via Delete key, then undo with Ctrl+Z and redo with Ctrl+Shift+Z
     const restoredRect = shadow.querySelectorAll('svg rect')[1] as SVGRectElement;
     restoredRect.dispatchEvent(new MouseEvent('click', { bubbles: true, composed: true }));
     await flush();
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Delete', bubbles: true, composed: true }));
     await flush();
-    expect(deleteBoxes).toHaveBeenCalledTimes(3);
-    expect(deleteBoxes.mock.calls[2][0].items[0].box.serverShapeId).toBe(201);
     expect(shadow.querySelectorAll('svg rect').length).toBe(1);
 
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', ctrlKey: true, bubbles: true, composed: true }));
     await flush();
-    expect(restoreBoxes).toHaveBeenCalledTimes(3);
     expect(shadow.querySelectorAll('svg rect').length).toBe(2);
 
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Z', ctrlKey: true, shiftKey: true, bubbles: true, composed: true }));
     await flush();
-    expect(deleteBoxes).toHaveBeenCalledTimes(4);
     expect(shadow.querySelectorAll('svg rect').length).toBe(1);
+
+    // Press Ctrl+S -> syncs net changes: 1 created ('person') + 1 deleted (#50)
+    await pressCtrlS();
+    expect(createBox).toHaveBeenCalledTimes(1);
+    expect(createBox).toHaveBeenCalledWith(expect.objectContaining({
+      label: 'person',
+      labelId: 2,
+      xtl: 20,
+      ytl: 30,
+      xbr: 120,
+      ybr: 140,
+    }));
+    expect(deleteBoxes).toHaveBeenCalledTimes(1);
+    expect(deleteBoxes.mock.calls[0][0].items[0].box.serverShapeId).toBe(50);
 
     // Toggle Draw mode with B key
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'b', bubbles: true, composed: true }));
@@ -471,6 +476,8 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
     stage.dispatchEvent(new MouseEvent('mouseup', { button: 0, clientX: 127, clientY: 138, bubbles: true, composed: true }));
     await flush();
 
+    expect(createBox).not.toHaveBeenCalled();
+    await pressCtrlS();
     expect(createBox).toHaveBeenCalledTimes(1);
     expect(createBox).toHaveBeenCalledWith(expect.objectContaining({
       xtl: 20,
@@ -563,13 +570,13 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
     stage.dispatchEvent(new MouseEvent('mousedown', { button: 0, clientX: 60, clientY: 60, bubbles: true, composed: true }));
     stage.dispatchEvent(new MouseEvent('mouseup', { button: 0, clientX: 60, clientY: 60, bubbles: true, composed: true }));
 
-    // drawMode must exit synchronously before Box 1's createBox promise resolves
+    // drawMode must exit synchronously with 0 server calls
     expect(drawBtn.getAttribute('aria-pressed')).toBe('false');
     await flush();
-    expect(createBox).toHaveBeenCalledTimes(1);
-    expect(shadow.querySelectorAll('svg rect').length).toBe(2); // existing + pending Box 1
+    expect(createBox).not.toHaveBeenCalled();
+    expect(shadow.querySelectorAll('svg rect').length).toBe(2); // existing + Box 1
 
-    // Immediately press N to start Box 2 while Box 1 is still syncing
+    // Immediately press N to start Box 2 without waiting for any server sync
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'n', bubbles: true, composed: true }));
     await flush();
     expect(drawBtn.getAttribute('aria-pressed')).toBe('true');
@@ -578,21 +585,20 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
     stage.dispatchEvent(new MouseEvent('mouseup', { button: 0, clientX: 80, clientY: 80, bubbles: true, composed: true }));
     window.dispatchEvent(new MouseEvent('mousemove', { clientX: 140, clientY: 140, bubbles: true, composed: true }));
     await flush();
-    expect(shadow.querySelectorAll('svg rect').length).toBe(3); // existing + pending Box 1 + Box 2 draft
-
-    // Resolve Box 1 while Box 2 is actively being drawn -> must not cancel Box 2's draw state
-    resolveBox1();
-    await flush();
-    expect(drawBtn.getAttribute('aria-pressed')).toBe('true');
-    expect(shadow.querySelectorAll('svg rect').length).toBe(3); // existing + synced Box 1 + Box 2 draft
+    expect(shadow.querySelectorAll('svg rect').length).toBe(3); // existing + Box 1 + Box 2 draft
 
     // Finish Box 2
     stage.dispatchEvent(new MouseEvent('mousedown', { button: 0, clientX: 140, clientY: 140, bubbles: true, composed: true }));
     stage.dispatchEvent(new MouseEvent('mouseup', { button: 0, clientX: 140, clientY: 140, bubbles: true, composed: true }));
     expect(drawBtn.getAttribute('aria-pressed')).toBe('false');
     await flush();
+    expect(createBox).not.toHaveBeenCalled();
+    expect(shadow.querySelectorAll('svg rect').length).toBe(3); // existing + Box 1 + Box 2
 
-    expect(createBox).toHaveBeenCalledTimes(2);
+    // Pressing Ctrl+S while Box 1 sync is still pending does not interfere; resolving sync completes cleanly
+    await pressCtrlS();
+    resolveBox1();
+    await flush();
     expect(shadow.querySelectorAll('svg rect').length).toBe(3); // existing + Box 1 + Box 2
   });
 
@@ -867,6 +873,24 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
     window.dispatchEvent(new MouseEvent('mouseup', { button: 0, clientX: 250, clientY: 260, bubbles: true }));
     await flush();
 
+    expect(updateBox).not.toHaveBeenCalled();
+    const updatedRect = shadow.querySelector('svg rect') as SVGRectElement;
+    expect(updatedRect.getAttribute('width')).toBe('190');
+    expect(updatedRect.getAttribute('height')).toBe('190');
+
+    // 3. Undo with Ctrl+Z -> reverts locally to (10, 10, 50, 50)
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', ctrlKey: true, bubbles: true, composed: true }));
+    await flush();
+    expect(updateBox).not.toHaveBeenCalled();
+    expect((shadow.querySelector('svg rect') as SVGRectElement).getAttribute('width')).toBe('40');
+
+    // 4. Redo with Ctrl+Y -> re-applies (10, 10, 200, 200) locally, then Ctrl+S syncs
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'y', ctrlKey: true, bubbles: true, composed: true }));
+    await flush();
+    expect(updateBox).not.toHaveBeenCalled();
+    expect((shadow.querySelector('svg rect') as SVGRectElement).getAttribute('width')).toBe('190');
+
+    await pressCtrlS();
     expect(updateBox).toHaveBeenCalledTimes(1);
     expect(updateBox.mock.calls[0][0]).toMatchObject({
       xtl: 10,
@@ -874,33 +898,6 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
       xbr: 200,
       ybr: 200,
     });
-    const updatedRect = shadow.querySelector('svg rect') as SVGRectElement;
-    expect(updatedRect.getAttribute('width')).toBe('190');
-    expect(updatedRect.getAttribute('height')).toBe('190');
-
-    // 3. Undo with Ctrl+Z -> reverts to (10, 10, 50, 50)
-    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', ctrlKey: true, bubbles: true, composed: true }));
-    await flush();
-    expect(updateBox).toHaveBeenCalledTimes(2);
-    expect(updateBox.mock.calls[1][0]).toMatchObject({
-      xtl: 10,
-      ytl: 10,
-      xbr: 50,
-      ybr: 50,
-    });
-    expect((shadow.querySelector('svg rect') as SVGRectElement).getAttribute('width')).toBe('40');
-
-    // 4. Redo with Ctrl+Y -> re-applies (10, 10, 200, 200)
-    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'y', ctrlKey: true, bubbles: true, composed: true }));
-    await flush();
-    expect(updateBox).toHaveBeenCalledTimes(3);
-    expect(updateBox.mock.calls[2][0]).toMatchObject({
-      xtl: 10,
-      ytl: 10,
-      xbr: 200,
-      ybr: 200,
-    });
-    expect((shadow.querySelector('svg rect') as SVGRectElement).getAttribute('width')).toBe('190');
   });
 
   it('auto-exits draw mode after 1 box drawn via N shortcut without auto-selecting it, and shows handles on hover for resizing', async () => {
@@ -926,7 +923,7 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
     stage.dispatchEvent(new MouseEvent('mouseup', { button: 0, clientX: 100, clientY: 110, bubbles: true, composed: true }));
     await flush();
 
-    expect(createBox).toHaveBeenCalledTimes(1);
+    expect(createBox).not.toHaveBeenCalled();
     // Auto-exits drawMode after 1 box and does NOT auto-select the box
     expect(drawBtn.getAttribute('aria-pressed')).toBe('false');
     expect(shadow.querySelectorAll('svg rect.resize-handle').length).toBe(0);
@@ -938,7 +935,7 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
     const handles = shadow.querySelectorAll('svg rect.resize-handle');
     expect(handles.length).toBe(8);
 
-    // Drag SE handle from (100, 110) to (150, 160)
+    // Drag SE handle from (100, 110) to (150, 160) immediately with 0 server calls
     const seHandle = shadow.querySelector('svg rect.resize-handle[data-handle="se"]') as SVGRectElement;
     seHandle.dispatchEvent(new MouseEvent('mousedown', { button: 0, clientX: 100, clientY: 110, bubbles: true, composed: true }));
     await flush();
@@ -947,16 +944,20 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
     window.dispatchEvent(new MouseEvent('mouseup', { button: 0, clientX: 150, clientY: 160, bubbles: true }));
     await flush();
 
-    expect(updateBox).toHaveBeenCalledTimes(1);
-    expect(updateBox.mock.calls[0][0]).toMatchObject({
+    expect(updateBox).not.toHaveBeenCalled();
+    const drawnRect = shadow.querySelectorAll('svg rect')[1] as SVGRectElement;
+    expect(drawnRect.getAttribute('width')).toBe('130');
+    expect(drawnRect.getAttribute('height')).toBe('130');
+
+    // Ctrl+S syncs the final resized coordinates as 1 created box
+    await pressCtrlS();
+    expect(createBox).toHaveBeenCalledTimes(1);
+    expect(createBox.mock.calls[0][0]).toMatchObject({
       xtl: 20,
       ytl: 30,
       xbr: 150,
       ybr: 160,
     });
-    const drawnRect = shadow.querySelectorAll('svg rect')[1] as SVGRectElement;
-    expect(drawnRect.getAttribute('width')).toBe('130');
-    expect(drawnRect.getAttribute('height')).toBe('130');
   });
 
   it('shows 8 resize handles on hover without selecting and resizes directly on handle drag', async () => {
@@ -987,6 +988,8 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
     window.dispatchEvent(new MouseEvent('mouseup', { button: 0, clientX: 90, clientY: 80, bubbles: true }));
     await flush();
 
+    expect(updateBox).not.toHaveBeenCalled();
+    await pressCtrlS();
     expect(updateBox).toHaveBeenCalledTimes(1);
     expect(updateBox.mock.calls[0][0]).toMatchObject({
       xtl: 10,
@@ -1017,30 +1020,24 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
     window.dispatchEvent(new MouseEvent('mouseup', { button: 0, clientX: 205, clientY: 195, bubbles: true }));
     await flush();
 
-    expect(updateBox).toHaveBeenCalledTimes(1);
-    expect(updateBox.mock.calls[0][0]).toMatchObject({
-      xtl: 160,
-      ytl: 160,
-      xbr: 200,
-      ybr: 200,
-    });
+    expect(updateBox).not.toHaveBeenCalled();
+    expect((shadow.querySelector('svg rect') as SVGRectElement).getAttribute('x')).toBe('160');
 
-    // Undo move via Ctrl+Z -> reverts to (10, 10, 50, 50)
+    // Undo move via Ctrl+Z -> reverts locally to (10, 10, 50, 50)
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', ctrlKey: true, bubbles: true, composed: true }));
     await flush();
-    expect(updateBox).toHaveBeenCalledTimes(2);
-    expect(updateBox.mock.calls[1][0]).toMatchObject({
-      xtl: 10,
-      ytl: 10,
-      xbr: 50,
-      ybr: 50,
-    });
+    expect(updateBox).not.toHaveBeenCalled();
+    expect((shadow.querySelector('svg rect') as SVGRectElement).getAttribute('x')).toBe('10');
 
-    // Redo move via Ctrl+Y -> re-applies (160, 160, 200, 200)
+    // Redo move via Ctrl+Y -> re-applies (160, 160, 200, 200) locally, then Ctrl+S syncs
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'y', ctrlKey: true, bubbles: true, composed: true }));
     await flush();
-    expect(updateBox).toHaveBeenCalledTimes(3);
-    expect(updateBox.mock.calls[2][0]).toMatchObject({
+    expect(updateBox).not.toHaveBeenCalled();
+    expect((shadow.querySelector('svg rect') as SVGRectElement).getAttribute('x')).toBe('160');
+
+    await pressCtrlS();
+    expect(updateBox).toHaveBeenCalledTimes(1);
+    expect(updateBox.mock.calls[0][0]).toMatchObject({
       xtl: 160,
       ytl: 160,
       xbr: 200,
@@ -1080,6 +1077,8 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
     stage.dispatchEvent(new MouseEvent('mouseup', { button: 0, clientX: 240, clientY: 230, bubbles: true, composed: true }));
     await flush();
 
+    expect(createBox).not.toHaveBeenCalled();
+    await pressCtrlS();
     expect(createBox).toHaveBeenCalledTimes(1);
     expect(createBox.mock.calls[0][0]).toMatchObject({
       xtl: 0,
@@ -1117,6 +1116,8 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
     window.dispatchEvent(new MouseEvent('mouseup', { button: 0, clientX: 250, clientY: 260, bubbles: true }));
     await flush();
 
+    expect(updateBox).not.toHaveBeenCalled();
+    await pressCtrlS();
     expect(updateBox).toHaveBeenCalledTimes(1);
     expect(updateBox.mock.calls[0][0]).toMatchObject({
       xtl: 10,
@@ -1144,9 +1145,12 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Delete', bubbles: true, composed: true }));
     await flush();
 
+    expect(deleteBoxes).not.toHaveBeenCalled();
+    expect(shadow.querySelectorAll('svg rect').length).toBe(0);
+
+    await pressCtrlS();
     expect(deleteBoxes).toHaveBeenCalledTimes(1);
     expect(deleteBoxes.mock.calls[0][0].items[0].box.serverShapeId).toBe(50);
-    expect(shadow.querySelectorAll('svg rect').length).toBe(0);
   });
 
   it('toggles fullscreen via .viewer-fullscreen-btn and syncs aria-pressed on fullscreenchange', async () => {
@@ -1569,10 +1573,13 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
     stage.dispatchEvent(new MouseEvent('mouseup', { button: 0, clientX: 140, clientY: 140, bubbles: true, composed: true }));
     await flush();
 
-    expect(createBox).toHaveBeenCalledTimes(1);
+    expect(createBox).not.toHaveBeenCalled();
     // Newly drawn box is immediately visible while old box ('car') remains hidden
     expect(shadow.querySelectorAll('svg rect:not(.resize-handle)').length).toBe(1);
     expect(shadow.querySelector('.box-unhide-btn')?.textContent).toContain('Hiện 1 box ẩn (T + H)');
+
+    await pressCtrlS();
+    expect(createBox).toHaveBeenCalledTimes(1);
 
     // Press T+H again -> reveals all boxes (both old and newly drawn)
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 't', bubbles: true, composed: true }));
@@ -1825,6 +1832,23 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
     labelSelect.dispatchEvent(new Event('change', { bubbles: true }));
     await flush();
 
+    expect(updateBox).not.toHaveBeenCalled();
+    expect(localStorage.getItem('imageview-last-draw-label')).toBeNull();
+    expect((shadow.querySelector('svg text') as SVGTextElement).textContent).toBe('person');
+
+    // Undo via Ctrl+Z -> reverts locally to 'car' (labelId: 1)
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', ctrlKey: true, bubbles: true, composed: true }));
+    await flush();
+    expect(updateBox).not.toHaveBeenCalled();
+    expect((shadow.querySelector('svg text') as SVGTextElement).textContent).toBe('car');
+
+    // Redo via Ctrl+Y -> reapplies 'person' (labelId: 2) locally, then Ctrl+S syncs
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'y', ctrlKey: true, bubbles: true, composed: true }));
+    await flush();
+    expect(updateBox).not.toHaveBeenCalled();
+    expect((shadow.querySelector('svg text') as SVGTextElement).textContent).toBe('person');
+
+    await pressCtrlS();
     expect(updateBox).toHaveBeenCalledTimes(1);
     expect(updateBox.mock.calls[0][0]).toMatchObject({
       label: 'person',
@@ -1834,28 +1858,6 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
       xbr: 50,
       ybr: 50,
     });
-    expect(localStorage.getItem('imageview-last-draw-label')).toBeNull();
-    expect((shadow.querySelector('svg text') as SVGTextElement).textContent).toBe('person');
-
-    // Undo via Ctrl+Z -> reverts to 'car' (labelId: 1)
-    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', ctrlKey: true, bubbles: true, composed: true }));
-    await flush();
-    expect(updateBox).toHaveBeenCalledTimes(2);
-    expect(updateBox.mock.calls[1][0]).toMatchObject({
-      label: 'car',
-      labelId: 1,
-    });
-    expect((shadow.querySelector('svg text') as SVGTextElement).textContent).toBe('car');
-
-    // Redo via Ctrl+Y -> reapplies 'person' (labelId: 2)
-    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'y', ctrlKey: true, bubbles: true, composed: true }));
-    await flush();
-    expect(updateBox).toHaveBeenCalledTimes(3);
-    expect(updateBox.mock.calls[2][0]).toMatchObject({
-      label: 'person',
-      labelId: 2,
-    });
-    expect((shadow.querySelector('svg text') as SVGTextElement).textContent).toBe('person');
   });
 
   it('changes hovered or selected box label with number keys 1-9 and updates draw label when no box is targeted', async () => {
@@ -1888,14 +1890,10 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
     stage.dispatchEvent(new MouseEvent('mousemove', { clientX: 30, clientY: 30, bubbles: true, composed: true }));
     await flush();
 
-    // Press '2' while hovered -> updates hovered box #50 to 'person' (id: 2) without changing draw label
+    // Press '2' while hovered -> updates hovered box #50 locally to 'person' (id: 2) without changing draw label
     window.dispatchEvent(new KeyboardEvent('keydown', { key: '2', bubbles: true, composed: true }));
     await flush();
-    expect(updateBox).toHaveBeenCalledTimes(1);
-    expect(updateBox.mock.calls[0][0]).toMatchObject({
-      label: 'person',
-      labelId: 2,
-    });
+    expect(updateBox).not.toHaveBeenCalled();
     expect((shadow.querySelector('svg text') as SVGTextElement).textContent).toBe('person');
     expect(localStorage.getItem('imageview-last-draw-label')).toBe('car');
 
@@ -1906,20 +1904,26 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
     await flush();
     expect(localStorage.getItem('imageview-last-draw-label')).toBe('person');
 
-    // Select box and press '1' -> updates selected box to 'car' (id: 1) without changing draw label
+    // Select box and press '1' -> updates selected box locally to 'car' (id: 1) without changing draw label
     const boxRect = shadow.querySelector('svg rect') as SVGRectElement;
     boxRect.dispatchEvent(new MouseEvent('click', { bubbles: true, composed: true }));
     await flush();
 
     window.dispatchEvent(new KeyboardEvent('keydown', { key: '1', bubbles: true, composed: true }));
     await flush();
-    expect(updateBox).toHaveBeenCalledTimes(2);
-    expect(updateBox.mock.calls[1][0]).toMatchObject({
-      label: 'car',
-      labelId: 1,
-    });
+    expect(updateBox).not.toHaveBeenCalled();
     expect((shadow.querySelector('svg text') as SVGTextElement).textContent).toBe('car');
     expect(localStorage.getItem('imageview-last-draw-label')).toBe('person');
+
+    // Change back to 'person' and sync via Ctrl+S
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: '2', bubbles: true, composed: true }));
+    await flush();
+    await pressCtrlS();
+    expect(updateBox).toHaveBeenCalledTimes(1);
+    expect(updateBox.mock.calls[0][0]).toMatchObject({
+      label: 'person',
+      labelId: 2,
+    });
   });
 
   it('closes .color-settings-popover when clicking outside and keeps it open when clicking inside', async () => {
@@ -2343,8 +2347,12 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
     await flush();
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'v', ctrlKey: true, bubbles: true, composed: true }));
     await flush();
-    expect(restoreBoxes).toHaveBeenCalledTimes(1);
-    expect(restoreBoxes.mock.calls[0][0].items[0].image.key).toBe('1');
+    expect(restoreBoxes).not.toHaveBeenCalled();
+    expect(shadow.querySelectorAll('svg rect').length).toBe(1);
+
+    await pressCtrlS();
+    expect(source.createBox).toHaveBeenCalledTimes(1);
+    expect((source.createBox as ReturnType<typeof vi.fn>).mock.calls[0][0].targetImage.key).toBe('1');
 
     // Go back to frame 0, hover box 0 without selection -> Ctrl+B selects it and opens Copy liên tiếp dialog
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true, composed: true }));
@@ -2433,6 +2441,10 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
 
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'x', bubbles: true, composed: true }));
     await flush();
+    expect(deleteBoxes).not.toHaveBeenCalled();
+    expect(shadow.querySelectorAll('svg rect:not(.resize-handle)').length).toBe(0);
+
+    await pressCtrlS();
     expect(deleteBoxes).toHaveBeenCalledTimes(1);
     expect(deleteBoxes.mock.calls[0][0].items[0].box.serverShapeId).toBe(50);
 
@@ -2508,17 +2520,14 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
     pasteBtn.click();
     await flush();
 
-    expect(restoreBoxes).toHaveBeenCalledTimes(1);
-    expect(restoreBoxes.mock.calls[0][0].items).toHaveLength(1);
-    expect(restoreBoxes.mock.calls[0][0].items[0].box.label).toBe('person');
-    expect(restoreBoxes.mock.calls[0][0].items[0].image.key).toBe('1');
+    expect(restoreBoxes).not.toHaveBeenCalled();
+    expect(shadow.querySelector('.viewer-save-btn')?.textContent).toContain('Lưu (1)');
 
-    // Ctrl+Z undoes the pasted box
+    // Ctrl+Z undoes the pasted box locally
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', ctrlKey: true, bubbles: true, composed: true }));
     await flush();
-    expect(deleteBoxes).toHaveBeenCalledTimes(1);
-    expect(deleteBoxes.mock.calls[0][0].items).toHaveLength(1);
-    expect(deleteBoxes.mock.calls[0][0].items[0].box.serverShapeId).toBe(200);
+    expect(deleteBoxes).not.toHaveBeenCalled();
+    expect(shadow.querySelector('.viewer-save-btn')?.textContent).toBe('Lưu');
 
     // Go back to frame 0, use Ctrl+A to select all 2 boxes, and Copy liên tiếp to next 2 frames
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true, composed: true }));
@@ -2538,17 +2547,25 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
     copyForm.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true, composed: true }));
     await flush();
 
-    // Frame 1 had 'car' (skipped), so 1 box on frame 1 + 2 boxes on frame 2 = 3 items in one batch
-    expect(restoreBoxes).toHaveBeenCalledTimes(2);
-    expect(restoreBoxes.mock.calls[1][0].items).toHaveLength(3);
-    expect(restoreBoxes.mock.calls[1][0].items.map((i: { image: { key: string } }) => i.image.key)).toEqual(['1', '2', '2']);
+    // Frame 1 had 'car' (skipped), so 1 box on frame 1 + 2 boxes on frame 2 = 3 local pending items
+    expect(restoreBoxes).not.toHaveBeenCalled();
+    expect(shadow.querySelector('.viewer-save-btn')?.textContent).toContain('Lưu (3)');
 
-    // Ctrl+Z undoes the entire multi-box copy batch
+    // Ctrl+S syncs all 3 copied boxes in one batch
+    await pressCtrlS();
+    expect(restoreBoxes).toHaveBeenCalledTimes(1);
+    expect(restoreBoxes.mock.calls[0][0].items).toHaveLength(3);
+    expect(restoreBoxes.mock.calls[0][0].items.map((i: { image: { key: string } }) => i.image.key)).toEqual(['1', '2', '2']);
+
+    // Ctrl+Z undoes the entire multi-box copy batch locally, then Ctrl+S deletes them on server
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', ctrlKey: true, bubbles: true, composed: true }));
     await flush();
-    expect(deleteBoxes).toHaveBeenCalledTimes(2);
-    expect(deleteBoxes.mock.calls[1][0].items).toHaveLength(3);
-    expect(deleteBoxes.mock.calls[1][0].items.map((i: { box: { serverShapeId?: number } }) => i.box.serverShapeId)).toEqual([201, 202, 203]);
+    expect(deleteBoxes).not.toHaveBeenCalled();
+
+    await pressCtrlS();
+    expect(deleteBoxes).toHaveBeenCalledTimes(1);
+    expect(deleteBoxes.mock.calls[0][0].items).toHaveLength(3);
+    expect(deleteBoxes.mock.calls[0][0].items.map((i: { box: { serverShapeId?: number } }) => i.box.serverShapeId)).toEqual([200, 201, 202]);
   });
 
   it('allows starting a 2-click box draw on Frame 0 and finishing it on Frame 1', async () => {
@@ -2599,6 +2616,17 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
       stage.dispatchEvent(new MouseEvent('mouseup', { button: 0, clientX: 130, clientY: 145, bubbles: true, composed: true }));
       await flush();
 
+      expect(createBox).not.toHaveBeenCalled();
+
+      // Box appears on Frame 1 immediately
+      const frame1Rects = shadow.querySelectorAll('svg rect');
+      expect(frame1Rects.length).toBe(1);
+      expect(frame1Rects[0].getAttribute('x')).toBe('25');
+      expect(frame1Rects[0].getAttribute('y')).toBe('35');
+      expect(frame1Rects[0].getAttribute('width')).toBe('105');
+      expect(frame1Rects[0].getAttribute('height')).toBe('110');
+
+      await pressCtrlS();
       expect(createBox).toHaveBeenCalledTimes(1);
       expect(createBox).toHaveBeenCalledWith(expect.objectContaining({
         targetImage: expect.objectContaining({ key: '1', frameId: 1 }),
@@ -2607,14 +2635,6 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
         xbr: 130,
         ybr: 145,
       }));
-
-      // Box appears on Frame 1
-      const frame1Rects = shadow.querySelectorAll('svg rect');
-      expect(frame1Rects.length).toBe(1);
-      expect(frame1Rects[0].getAttribute('x')).toBe('25');
-      expect(frame1Rects[0].getAttribute('y')).toBe('35');
-      expect(frame1Rects[0].getAttribute('width')).toBe('105');
-      expect(frame1Rects[0].getAttribute('height')).toBe('110');
     } finally {
       Object.defineProperty(HTMLImageElement.prototype, 'decode', {
         value: origDecode,
@@ -2623,7 +2643,7 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
     }
   });
 
-  it('removes deleted box optimistically from UI and rolls back if source.deleteBoxes rejects', async () => {
+  it('removes deleted box locally and preserves unsaved state for retry if Ctrl+S sync rejects', async () => {
     let rejectDelete!: (err: Error) => void;
     const { source, deleteBoxes } = createMockSource();
     deleteBoxes.mockImplementationOnce(
@@ -2639,7 +2659,7 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
     await flush();
     expect(shadow.querySelectorAll('svg rect').length).toBe(1);
 
-    // Select the box and click Delete
+    // Select the box and click Delete -> removed immediately in UI with 0 server calls
     const firstBoxRect = shadow.querySelector('svg rect') as SVGRectElement;
     firstBoxRect.dispatchEvent(new MouseEvent('click', { bubbles: true, composed: true }));
     await flush();
@@ -2649,19 +2669,29 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
     deleteBtn.click();
     await flush();
 
-    // Box is removed immediately in UI BEFORE source.deleteBoxes settles
-    expect(deleteBoxes).toHaveBeenCalledTimes(1);
+    expect(deleteBoxes).not.toHaveBeenCalled();
     expect(shadow.querySelectorAll('svg rect').length).toBe(0);
+    expect(shadow.querySelector('.viewer-save-btn')?.textContent).toContain('Lưu (1)');
 
-    // Reject the server delete -> box is rolled back and error notice is shown
+    // Press Ctrl+S -> triggers deleteBoxes; reject shows error notice and keeps dirty state for retry
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 's', ctrlKey: true, bubbles: true, composed: true }));
+    await flush();
+    expect(deleteBoxes).toHaveBeenCalledTimes(1);
+
     rejectDelete(new Error('Network timeout'));
     await flush();
 
-    expect(shadow.querySelectorAll('svg rect').length).toBe(1);
+    expect(shadow.querySelectorAll('svg rect').length).toBe(0);
     expect(shadow.textContent).toContain('Network timeout');
+    expect(shadow.querySelector('.viewer-save-btn')?.textContent).toContain('Lưu (1)');
+
+    // Retry Ctrl+S -> succeeds and clears dirty state
+    await pressCtrlS();
+    expect(deleteBoxes).toHaveBeenCalledTimes(2);
+    expect(shadow.querySelector('.viewer-save-btn')?.textContent).toBe('Lưu');
   });
 
-  it('commits resized box optimistically in UI and rolls back if source.updateBox rejects', async () => {
+  it('commits resized box locally and keeps unsaved state for retry if Ctrl+S sync rejects', async () => {
     let resolveUpdate!: (val: { box: unknown }) => void;
     let rejectUpdate!: (err: Error) => void;
     const { source, updateBox } = createMockSource();
@@ -2685,20 +2715,23 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
     boxRect.dispatchEvent(new MouseEvent('click', { bubbles: true, composed: true }));
     await flush();
 
-    // 1. Resize SE handle from (50, 50) to (80, 90)
+    // 1. Resize SE handle from (50, 50) to (80, 90) -> immediate UI update, 0 server calls
     const seHandle = shadow.querySelector('.resize-handle[data-handle="se"]') as SVGRectElement;
     seHandle.dispatchEvent(new MouseEvent('mousedown', { button: 0, clientX: 50, clientY: 50, bubbles: true, composed: true }));
     window.dispatchEvent(new MouseEvent('mousemove', { clientX: 80, clientY: 90, bubbles: true, composed: true }));
     window.dispatchEvent(new MouseEvent('mouseup', { button: 0, clientX: 80, clientY: 90, bubbles: true, composed: true }));
     await flush();
 
-    // UI updates immediately BEFORE source.updateBox settles
-    expect(updateBox).toHaveBeenCalledTimes(1);
+    expect(updateBox).not.toHaveBeenCalled();
     const updatedRect = shadow.querySelector('svg rect:not(.resize-handle)') as SVGRectElement;
     expect(Number(updatedRect.getAttribute('width'))).toBeCloseTo(70, 1);
     expect(Number(updatedRect.getAttribute('height'))).toBeCloseTo(80, 1);
 
-    // Resolve first updateBox with canonical server box
+    // Sync via Ctrl+S
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 's', ctrlKey: true, bubbles: true, composed: true }));
+    await flush();
+    expect(updateBox).toHaveBeenCalledTimes(1);
+
     resolveUpdate({
       box: {
         serverShapeId: 50,
@@ -2712,27 +2745,32 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
       },
     });
     await flush();
+    expect(shadow.querySelector('.viewer-save-btn')?.textContent).toBe('Lưu');
 
-    // 2. Resize SE handle again from (80, 90) to (110, 120), then reject
+    // 2. Resize SE handle again from (80, 90) to (110, 120), then Ctrl+S and reject
     const seHandle2 = shadow.querySelector('.resize-handle[data-handle="se"]') as SVGRectElement;
     seHandle2.dispatchEvent(new MouseEvent('mousedown', { button: 0, clientX: 80, clientY: 90, bubbles: true, composed: true }));
     window.dispatchEvent(new MouseEvent('mousemove', { clientX: 110, clientY: 120, bubbles: true, composed: true }));
     window.dispatchEvent(new MouseEvent('mouseup', { button: 0, clientX: 110, clientY: 120, bubbles: true, composed: true }));
     await flush();
 
-    expect(updateBox).toHaveBeenCalledTimes(2);
     const optimisticRect2 = shadow.querySelector('svg rect:not(.resize-handle)') as SVGRectElement;
     expect(Number(optimisticRect2.getAttribute('width'))).toBeCloseTo(100, 1);
     expect(Number(optimisticRect2.getAttribute('height'))).toBeCloseTo(110, 1);
 
-    // Reject second updateBox -> rolls back to (80, 90) and shows error notice
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 's', ctrlKey: true, bubbles: true, composed: true }));
+    await flush();
+    expect(updateBox).toHaveBeenCalledTimes(2);
+
     rejectUpdate(new Error('Patch failed'));
     await flush();
 
-    const rolledBackRect = shadow.querySelector('svg rect:not(.resize-handle)') as SVGRectElement;
-    expect(Number(rolledBackRect.getAttribute('width'))).toBeCloseTo(70, 1);
-    expect(Number(rolledBackRect.getAttribute('height'))).toBeCloseTo(80, 1);
+    // Local edit is preserved and still marked unsaved so user can retry
+    const preservedRect = shadow.querySelector('svg rect:not(.resize-handle)') as SVGRectElement;
+    expect(Number(preservedRect.getAttribute('width'))).toBeCloseTo(100, 1);
+    expect(Number(preservedRect.getAttribute('height'))).toBeCloseTo(110, 1);
     expect(shadow.textContent).toContain('Patch failed');
+    expect(shadow.querySelector('.viewer-save-btn')?.textContent).toContain('Lưu (1)');
   });
 
   it('renders compact CVAT-style icon buttons in .viewer-annotation-bar with accessible labels and tooltips', async () => {
@@ -2904,7 +2942,8 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
     stage.dispatchEvent(new MouseEvent('mouseup', { button: 0, clientX: 130, clientY: 130, bubbles: true, composed: true }));
     await flush();
 
-    expect(createBox).toHaveBeenCalledTimes(1);
+    expect(createBox).not.toHaveBeenCalled();
+    expect(shadow.querySelectorAll('svg rect').length).toBe(2);
     expect(shadow.querySelector('.box-paste-btn')).toBeNull();
 
     // Pressing Ctrl+V does not paste the old remembered box
@@ -3031,7 +3070,8 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
     stage.dispatchEvent(new MouseEvent('mousedown', { button: 0, clientX: 130, clientY: 130, bubbles: true, composed: true }));
     stage.dispatchEvent(new MouseEvent('mouseup', { button: 0, clientX: 130, clientY: 130, bubbles: true, composed: true }));
     await flush();
-    expect(createBox).toHaveBeenCalledTimes(1);
+    expect(createBox).not.toHaveBeenCalled();
+    expect(shadow.querySelectorAll('svg rect:not(.resize-handle)').length).toBe(2);
 
     // Remember box on Frame 0 so we have a clipboard box for Ctrl+V test on Frame 2
     stage.dispatchEvent(new MouseEvent('mousemove', { clientX: 25, clientY: 25, bubbles: true, composed: true }));
@@ -3052,20 +3092,21 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
     expect(copyInput.max).toBe('1');
     (shadow.querySelector('.copy-box-confirm') as HTMLButtonElement).click();
     await flush();
-    expect(copyBoxToFrames).toHaveBeenCalledTimes(1);
-    const copiedTargets = copyBoxToFrames.mock.calls[0][0].targetImages;
-    expect(copiedTargets.map((img: { frameId?: number }) => img.frameId)).toEqual([1]);
+    expect(copyBoxToFrames).not.toHaveBeenCalled();
+    expect(shadow.querySelector('.viewer-save-btn')?.textContent).toContain('Lưu (2)');
 
     // 3. Navigate to Frame 1 (last frame inside Job #101): Copy liên tiếp must NOT spill onto Frame 2
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, composed: true }));
     await flush();
     expect(shadow.querySelector('.viewer-job-locked-badge')).toBeNull();
+    // Frame 1 now has 2 boxes (original #60 + copied from Frame 0)
+    expect(shadow.querySelectorAll('svg rect:not(.resize-handle)').length).toBe(2);
     const copyBtnOnFrame1 = shadow.querySelector('.box-copy-btn') as HTMLButtonElement;
     expect(copyBtnOnFrame1.disabled).toBe(true);
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'c', shiftKey: true, bubbles: true, composed: true }));
     await flush();
     expect(shadow.querySelector('.copy-box-popover')).toBeNull();
-    expect(copyBoxToFrames).toHaveBeenCalledTimes(1);
+    expect(copyBoxToFrames).not.toHaveBeenCalled();
 
     // 4. Navigate to Frame 2 (outside Job #101): badge shown and ALL edits blocked
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, composed: true }));
@@ -3086,7 +3127,7 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
     stage.dispatchEvent(new MouseEvent('mousedown', { button: 0, clientX: 80, clientY: 80, bubbles: true, composed: true }));
     stage.dispatchEvent(new MouseEvent('mousedown', { button: 0, clientX: 130, clientY: 130, bubbles: true, composed: true }));
     await flush();
-    expect(createBox).toHaveBeenCalledTimes(1);
+    expect(shadow.querySelector('.viewer-save-btn')?.textContent).toContain('Lưu (2)');
 
     // Block delete (Delete)
     stage.dispatchEvent(new MouseEvent('mousemove', { clientX: 30, clientY: 30, bubbles: true, composed: true }));
@@ -3205,6 +3246,12 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
       stage.dispatchEvent(new MouseEvent('mouseup', { button: 0, clientX: 130, clientY: 145, bubbles: true, composed: true }));
       await flush();
 
+      expect(createBox).not.toHaveBeenCalled();
+      expect(findDraftRect()).toBeUndefined();
+      expect(drawBtn.getAttribute('aria-pressed')).toBe('false');
+      expect(shadow.querySelectorAll('svg rect:not(.resize-handle)').length).toBe(1);
+
+      await pressCtrlS();
       expect(createBox).toHaveBeenCalledTimes(1);
       expect(createBox).toHaveBeenCalledWith(expect.objectContaining({
         targetImage: expect.objectContaining({ key: '1', frameId: 1 }),
@@ -3213,8 +3260,6 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
         xbr: 130,
         ybr: 145,
       }));
-      expect(findDraftRect()).toBeUndefined();
-      expect(drawBtn.getAttribute('aria-pressed')).toBe('false');
     } finally {
       Object.defineProperty(HTMLImageElement.prototype, 'decode', {
         value: origDecode,
@@ -3273,11 +3318,18 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
       await vi.advanceTimersByTimeAsync(1);
       expect(shadow.querySelector('.copy-box-notice')).toBeNull();
 
-      // 3. Error notice (failed delete) auto-dismisses after 5000ms
-      const createdRect = shadow.querySelector('svg rect') as SVGRectElement;
-      createdRect.dispatchEvent(new MouseEvent('click', { bubbles: true, composed: true }));
+      // 3. Error notice (failed Ctrl+S sync) auto-dismisses after 5000ms
+      (shadow.querySelector('.box-unhide-btn') as HTMLButtonElement).click();
+      await vi.advanceTimersByTimeAsync(0);
+      const box50Rect = shadow.querySelector('svg rect') as SVGRectElement;
+      box50Rect.dispatchEvent(new MouseEvent('click', { bubbles: true, composed: true }));
       await vi.advanceTimersByTimeAsync(0);
       (shadow.querySelector('.box-delete-btn') as HTMLButtonElement).click();
+      await vi.advanceTimersByTimeAsync(0);
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 's', ctrlKey: true, bubbles: true, composed: true }));
+      for (let i = 0; i < 8; i += 1) {
+        await Promise.resolve();
+      }
       await vi.advanceTimersByTimeAsync(0);
 
       expect(shadow.querySelector('.copy-box-notice-error')?.textContent).toContain('Không thể xóa box');
@@ -3287,6 +3339,227 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
 
       await vi.advanceTimersByTimeAsync(1);
       expect(shadow.querySelector('.copy-box-notice')).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('allows drawing a box and immediately resizing, moving, changing label, and deleting it with 0 server calls', async () => {
+    const { source, createBox, updateBox, deleteBoxes, restoreBoxes } = createMockSource();
+    handle = mountViewer(host, source);
+    await flush();
+
+    const shadow = host.shadowRoot!;
+    const stage = mockStageBounds(shadow);
+
+    // Draw a new box from (20, 20) to (80, 80)
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'n', bubbles: true, composed: true }));
+    await flush();
+    stage.dispatchEvent(new MouseEvent('mousedown', { button: 0, clientX: 20, clientY: 20, bubbles: true, composed: true }));
+    stage.dispatchEvent(new MouseEvent('mouseup', { button: 0, clientX: 20, clientY: 20, bubbles: true, composed: true }));
+    window.dispatchEvent(new MouseEvent('mousemove', { clientX: 80, clientY: 80, bubbles: true, composed: true }));
+    await flush();
+    stage.dispatchEvent(new MouseEvent('mousedown', { button: 0, clientX: 80, clientY: 80, bubbles: true, composed: true }));
+    stage.dispatchEvent(new MouseEvent('mouseup', { button: 0, clientX: 80, clientY: 80, bubbles: true, composed: true }));
+    await flush();
+
+    // Immediately hover inside the new box (65, 65) — outside box #50 — and resize SE from (80, 80) to (100, 100)
+    stage.dispatchEvent(new MouseEvent('mousemove', { clientX: 65, clientY: 65, bubbles: true, composed: true }));
+    await flush();
+    const seHandle = shadow.querySelector('svg rect.resize-handle[data-handle="se"]') as SVGRectElement;
+    expect(seHandle).not.toBeNull();
+    seHandle.dispatchEvent(new MouseEvent('mousedown', { button: 0, clientX: 80, clientY: 80, bubbles: true, composed: true }));
+    window.dispatchEvent(new MouseEvent('mousemove', { clientX: 100, clientY: 100, bubbles: true, composed: true }));
+    window.dispatchEvent(new MouseEvent('mouseup', { button: 0, clientX: 100, clientY: 100, bubbles: true, composed: true }));
+    await flush();
+
+    // New box is already selected from resize; immediately change label to 'person' using '2'
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: '2', bubbles: true, composed: true }));
+    await flush();
+    expect(shadow.querySelectorAll('svg text')[1]?.textContent).toBe('person');
+
+    // Immediately delete the newly drawn local box without ever syncing
+    const deleteBtn = shadow.querySelector('.box-delete-btn') as HTMLButtonElement;
+    expect(deleteBtn.disabled).toBe(false);
+    deleteBtn.click();
+    await flush();
+
+    expect(shadow.querySelectorAll('svg rect:not(.resize-handle)').length).toBe(1);
+    expect(createBox).not.toHaveBeenCalled();
+    expect(updateBox).not.toHaveBeenCalled();
+    expect(deleteBoxes).not.toHaveBeenCalled();
+    expect(restoreBoxes).not.toHaveBeenCalled();
+    // Net diff is 0 since the box was created and deleted locally before saving
+    expect(shadow.querySelector('.viewer-save-btn')?.textContent).toBe('Lưu');
+  });
+
+  it('batches creates, updates, and deletes on Ctrl+S and clears the unsaved counter', async () => {
+    const origDecode = HTMLImageElement.prototype.decode;
+    Object.defineProperty(HTMLImageElement.prototype, 'decode', {
+      value: vi.fn(async () => {}),
+      configurable: true,
+    });
+    try {
+      const { source, createBox, updateBox, deleteBoxes, restoreBoxes } = createMockSource(2);
+      source.getImage = vi.fn(async () => new Blob(['img'], { type: 'image/png' }));
+      source.annotations.images['1'] = {
+        id: 1,
+        width: 200,
+        height: 200,
+        boxes: [
+          {
+            serverShapeId: 60,
+            label: 'car',
+            labelId: 1,
+            xtl: 15,
+            ytl: 15,
+            xbr: 55,
+            ybr: 55,
+            serverPayload: { id: 60, label_id: 1, frame: 1, type: 'rectangle', points: [15, 15, 55, 55] },
+          },
+        ],
+      };
+      const updateBoxes = vi.fn(async ({ items }: { items: { image: { key: string }; box: Record<string, unknown>; label?: string; labelId?: number; xtl: number; ytl: number; xbr: number; ybr: number }[] }) => ({
+        updated: items.map((item) => ({
+          key: item.image.key,
+          box: {
+            ...item.box,
+            label: item.label ?? item.box.label,
+            labelId: item.labelId ?? item.box.labelId,
+            xtl: item.xtl,
+            ytl: item.ytl,
+            xbr: item.xbr,
+            ybr: item.ybr,
+          },
+        })),
+      }));
+      source.updateBoxes = updateBoxes as unknown as ViewerSource['updateBoxes'];
+
+      handle = mountViewer(host, source);
+      await flush();
+
+      const shadow = host.shadowRoot!;
+      const stage = mockStageBounds(shadow);
+      (shadow.querySelector('.box-toggle-btn') as HTMLButtonElement).click();
+      await flush();
+
+      // 1. Update existing box #50 on Frame 0 (change label to 'person')
+      const box50Rect = shadow.querySelector('svg rect:not(.resize-handle)') as SVGRectElement;
+      box50Rect.dispatchEvent(new MouseEvent('click', { bubbles: true, composed: true }));
+      await flush();
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: '2', bubbles: true, composed: true }));
+      await flush();
+
+      // 2. Draw 2 new boxes on Frame 0
+      for (const [x1, y1, x2, y2] of [[80, 80, 110, 110], [120, 120, 160, 160]]) {
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'n', bubbles: true, composed: true }));
+        await flush();
+        stage.dispatchEvent(new MouseEvent('mousedown', { button: 0, clientX: x1, clientY: y1, bubbles: true, composed: true }));
+        stage.dispatchEvent(new MouseEvent('mouseup', { button: 0, clientX: x1, clientY: y1, bubbles: true, composed: true }));
+        window.dispatchEvent(new MouseEvent('mousemove', { clientX: x2, clientY: y2, bubbles: true, composed: true }));
+        await flush();
+        stage.dispatchEvent(new MouseEvent('mousedown', { button: 0, clientX: x2, clientY: y2, bubbles: true, composed: true }));
+        stage.dispatchEvent(new MouseEvent('mouseup', { button: 0, clientX: x2, clientY: y2, bubbles: true, composed: true }));
+        await flush();
+      }
+
+      // 3. Navigate to Frame 1 and delete box #60
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, composed: true }));
+      await flush();
+      const box60Rect = shadow.querySelector('svg rect:not(.resize-handle)') as SVGRectElement;
+      box60Rect.dispatchEvent(new MouseEvent('click', { bubbles: true, composed: true }));
+      await flush();
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Delete', bubbles: true, composed: true }));
+      await flush();
+
+      // Before Ctrl+S: 0 server calls, dirty counter shows 4 (2 creates + 1 update + 1 delete)
+      expect(createBox).not.toHaveBeenCalled();
+      expect(restoreBoxes).not.toHaveBeenCalled();
+      expect(updateBox).not.toHaveBeenCalled();
+      expect(updateBoxes).not.toHaveBeenCalled();
+      expect(deleteBoxes).not.toHaveBeenCalled();
+      expect(shadow.querySelector('.viewer-save-btn')?.textContent).toContain('Lưu (4)');
+
+      // Press Ctrl+S -> batches creates, updates, and deletes
+      await pressCtrlS();
+      expect(restoreBoxes).toHaveBeenCalledTimes(1);
+      expect(restoreBoxes.mock.calls[0][0].items).toHaveLength(2);
+      expect(updateBoxes).toHaveBeenCalledTimes(1);
+      expect(updateBoxes.mock.calls[0][0].items[0]).toMatchObject({ label: 'person', labelId: 2 });
+      expect(deleteBoxes).toHaveBeenCalledTimes(1);
+      expect(deleteBoxes.mock.calls[0][0].items[0].box.serverShapeId).toBe(60);
+      expect(shadow.querySelector('.viewer-save-btn')?.textContent).toBe('Lưu');
+    } finally {
+      Object.defineProperty(HTMLImageElement.prototype, 'decode', {
+        value: origDecode,
+        configurable: true,
+      });
+    }
+  });
+
+  it('auto-saves pending edits after the configured interval and respects 0 to disable auto-save', async () => {
+    vi.useFakeTimers();
+    try {
+      const { source, createBox } = createMockSource();
+      handle = mountViewer(host, source);
+      await vi.advanceTimersByTimeAsync(0);
+
+      const shadow = host.shadowRoot!;
+      const stage = mockStageBounds(shadow);
+
+      // Default auto-save interval is 15 minutes
+      (shadow.querySelector('.viewer-shortcuts-btn') as HTMLButtonElement).click();
+      await vi.advanceTimersByTimeAsync(0);
+      const autoSaveInput = shadow.querySelector('#viewer-autosave-minutes') as HTMLInputElement;
+      expect(autoSaveInput).not.toBeNull();
+      expect(autoSaveInput.value).toBe('15');
+
+      // Change auto-save interval to 2 minutes via popover
+      autoSaveInput.value = '2';
+      autoSaveInput.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(localStorage.getItem('imageview:autosave-minutes:v1')).toBe('2');
+
+      // Draw a box locally
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'n', bubbles: true, composed: true }));
+      await vi.advanceTimersByTimeAsync(0);
+      stage.dispatchEvent(new MouseEvent('mousedown', { button: 0, clientX: 20, clientY: 20, bubbles: true, composed: true }));
+      stage.dispatchEvent(new MouseEvent('mouseup', { button: 0, clientX: 20, clientY: 20, bubbles: true, composed: true }));
+      window.dispatchEvent(new MouseEvent('mousemove', { clientX: 80, clientY: 80, bubbles: true, composed: true }));
+      await vi.advanceTimersByTimeAsync(0);
+      stage.dispatchEvent(new MouseEvent('mousedown', { button: 0, clientX: 80, clientY: 80, bubbles: true, composed: true }));
+      stage.dispatchEvent(new MouseEvent('mouseup', { button: 0, clientX: 80, clientY: 80, bubbles: true, composed: true }));
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(createBox).not.toHaveBeenCalled();
+
+      // Advance 1m 59s -> still not synced
+      await vi.advanceTimersByTimeAsync(119_000);
+      expect(createBox).not.toHaveBeenCalled();
+
+      // Advance remaining 1s -> auto-save triggers sync!
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(createBox).toHaveBeenCalledTimes(1);
+      expect(shadow.querySelector('.viewer-save-btn')?.textContent).toBe('Lưu');
+
+      // Set auto-save to 0 (disabled) and draw another box -> does not auto-save even after 20 minutes
+      autoSaveInput.value = '0';
+      autoSaveInput.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
+      await vi.advanceTimersByTimeAsync(0);
+
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'n', bubbles: true, composed: true }));
+      await vi.advanceTimersByTimeAsync(0);
+      stage.dispatchEvent(new MouseEvent('mousedown', { button: 0, clientX: 100, clientY: 100, bubbles: true, composed: true }));
+      stage.dispatchEvent(new MouseEvent('mouseup', { button: 0, clientX: 100, clientY: 100, bubbles: true, composed: true }));
+      window.dispatchEvent(new MouseEvent('mousemove', { clientX: 150, clientY: 150, bubbles: true, composed: true }));
+      await vi.advanceTimersByTimeAsync(0);
+      stage.dispatchEvent(new MouseEvent('mousedown', { button: 0, clientX: 150, clientY: 150, bubbles: true, composed: true }));
+      stage.dispatchEvent(new MouseEvent('mouseup', { button: 0, clientX: 150, clientY: 150, bubbles: true, composed: true }));
+      await vi.advanceTimersByTimeAsync(0);
+
+      await vi.advanceTimersByTimeAsync(20 * 60 * 1000);
+      expect(createBox).toHaveBeenCalledTimes(1);
+      expect(shadow.querySelector('.viewer-save-btn')?.textContent).toContain('Lưu (1)');
     } finally {
       vi.useRealTimers();
     }

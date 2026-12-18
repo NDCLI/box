@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { LocaleProvider } from '../i18n/LocaleProvider';
 import { ThemeProvider } from '../theme/ThemeProvider';
 import { IMAGEVIEW_SHORTCUTS_STORAGE_KEY, loadImageViewShortcuts } from '../imageview/shortcuts';
+import { loadImageViewAutoSaveMinutes } from '../imageview/autosave';
 import SettingsPanel from './SettingsPanel';
 
 type ProgressCallback = (progress: { percent: number; phase: 'download' | 'prepare' | 'restart' }) => void;
@@ -548,5 +549,40 @@ describe('SettingsPanel updates', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('defaults ImageView auto-save interval to 15 minutes and persists updates', async () => {
+    localStorage.setItem('cvat-tools-locale', 'vi');
+    const { container, root } = renderSettingsPanel();
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    const input = container.querySelector('#imageview-autosave-minutes') as HTMLInputElement;
+    expect(input).not.toBeNull();
+    expect(input.value).toBe('15');
+    expect(loadImageViewAutoSaveMinutes()).toBe(15);
+
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
+    act(() => {
+      setter.call(input, '30');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+
+    expect(input.value).toBe('30');
+    expect(loadImageViewAutoSaveMinutes()).toBe(30);
+
+    act(() => {
+      setter.call(input, '0');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    expect(input.value).toBe('0');
+    expect(loadImageViewAutoSaveMinutes()).toBe(0);
+
+    act(() => {
+      root.unmount();
+    });
   });
 });

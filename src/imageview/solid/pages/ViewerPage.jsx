@@ -23,6 +23,14 @@ import {
   resetImageViewShortcuts,
   saveImageViewShortcuts,
 } from '../../shortcuts'
+import {
+  IMAGEVIEW_AUTOSAVE_CHANGED_EVENT,
+  IMAGEVIEW_AUTOSAVE_STORAGE_KEY,
+  MAX_IMAGEVIEW_AUTOSAVE_MINUTES,
+  MIN_IMAGEVIEW_AUTOSAVE_MINUTES,
+  loadImageViewAutoSaveMinutes,
+  saveImageViewAutoSaveMinutes,
+} from '../../autosave'
 
 // Keep a compact sliding window so large archives do not allocate dozens of
 // decoded previews before the user needs them.
@@ -136,9 +144,48 @@ export default function ViewerPage(props) {
   const [cursorImagePos, setCursorImagePos] = createSignal(null)
   const [spacePanning, setSpacePanning] = createSignal(false)
   const [shortcuts, setShortcuts] = createSignal(loadImageViewShortcuts())
+  const [autoSaveMinutes, setAutoSaveMinutes] = createSignal(loadImageViewAutoSaveMinutes())
+  const [syncedRevision, setSyncedRevision] = createSignal(0)
+  const [syncBusy, setSyncBusy] = createSignal(false)
   const [pendingBoxesByKey, setPendingBoxesByKey] = createSignal({})
   const [undoStack, setUndoStack] = createSignal([])
   const [redoStack, setRedoStack] = createSignal([])
+  let localBoxSeq = 0
+  function createLocalBox(fields) {
+    localBoxSeq += 1
+    const { serverShapeId: _sid, serverPayload: _sp, localId: _lid, ...rest } = fields
+    return {
+      ...rest,
+      localId: `local-${Date.now()}-${localBoxSeq}`,
+    }
+  }
+  const imageByAnnotationKey = new Map()
+  for (const img of props.source.images || []) {
+    const k = img.key
+    if (!imageByAnnotationKey.has(k)) {
+      imageByAnnotationKey.set(k, img)
+    }
+  }
+  const syncedBoxesById = new Map()
+  for (const [key, ann] of Object.entries(props.source.annotations?.images || {})) {
+    const matchedImg =
+      imageByAnnotationKey.get(key) ??
+      (props.source.images || []).find(
+        (candidate) => findAnnotationKey(candidate, props.source.annotations.images, props.source.annotations.lookupById, props.source.annotations.lookupByName) === key,
+      )
+    if (matchedImg && !imageByAnnotationKey.has(key)) {
+      imageByAnnotationKey.set(key, matchedImg)
+    }
+    for (const box of ann?.boxes || []) {
+      if (Number.isInteger(box?.serverShapeId)) {
+        syncedBoxesById.set(box.serverShapeId, {
+          imageKey: key,
+          image: matchedImg ?? { id: key, key, name: key, width: ann.width || 0, height: ann.height || 0 },
+          box: { ...box },
+        })
+      }
+    }
+  }
   const [extractedUrls, setExtractedUrls] = createSignal({})
   const [displayedViewerIndex, setDisplayedViewerIndex] = createSignal(
     props.initialRouteState.index,
@@ -419,10 +466,29 @@ export default function ViewerPage(props) {
   })
 
   let prevSourceImages = props.source.images
+  let cachedOrderSource = null
+  let cachedSortedImages = null
+  let cachedSourceIndexByKey = null
+  let cachedServerIndexByKey = null
+
+  function ensureOrderCache(sourceImages) {
+    if (cachedOrderSource === sourceImages && cachedSortedImages && cachedSourceIndexByKey && cachedServerIndexByKey) {
+      return
+    }
+    cachedOrderSource = sourceImages
+    cachedSortedImages = sortImagesByServerOrder(sourceImages)
+    cachedSourceIndexByKey = new Map(sourceImages.map((img, idx) => [img.key, idx]))
+    cachedServerIndexByKey = new Map(cachedSortedImages.map((img, idx) => [img.key, idx]))
+  }
+
   createEffect(() => {
     const nextSourceImages = props.source.images
     if (nextSourceImages !== prevSourceImages) {
       prevSourceImages = nextSourceImages
+      cachedOrderSource = null
+      cachedSortedImages = null
+      cachedSourceIndexByKey = null
+      cachedServerIndexByKey = null
       setServerSortOrder(false)
       setViewerImages(nextSourceImages)
     }
@@ -441,11 +507,12 @@ export default function ViewerPage(props) {
     const currentKey = activeImage()?.key
     const prevImages = viewerImages()
     const next = !serverSortOrder()
-    const nextImages = next ? sortImagesByServerOrder(props.source.images) : props.source.images
-    const foundIndex = currentKey != null ? nextImages.findIndex((img) => img.key === currentKey) : -1
-    const newIndex = foundIndex >= 0 ? foundIndex : 0
+    ensureOrderCache(props.source.images)
+    const nextImages = next ? cachedSortedImages : props.source.images
+    const indexByKey = next ? cachedServerIndexByKey : cachedSourceIndexByKey
+    const foundIndex = currentKey != null ? indexByKey.get(currentKey) : undefined
+    const newIndex = foundIndex !== undefined ? foundIndex : 0
 
-    const indexByKey = new Map(nextImages.map((img, idx) => [img.key, idx]))
     const currentUrls = extractedUrls()
     const remappedUrls = {}
     for (const [idxStr, url] of Object.entries(currentUrls)) {
@@ -871,6 +938,15 @@ export default function ViewerPage(props) {
         }
       }
 
+      if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 's') {
+        if (canEditAnnotations()) {
+          event.preventDefault()
+          event.stopPropagation()
+          void syncPendingChanges({ reason: 'manual' })
+          return
+        }
+      }
+
       if ((event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === 'z') {
         event.preventDefault()
         event.stopPropagation()
@@ -1147,9 +1223,26 @@ export default function ViewerPage(props) {
       }
     }
 
+    function onAutoSaveChanged(event) {
+      if (event instanceof CustomEvent && typeof event.detail === 'number') {
+        setAutoSaveMinutes(event.detail)
+      } else {
+        setAutoSaveMinutes(loadImageViewAutoSaveMinutes())
+      }
+    }
+
     function onStorageChanged(event) {
       if (event.key === IMAGEVIEW_SHORTCUTS_STORAGE_KEY) {
         setShortcuts(loadImageViewShortcuts())
+      } else if (event.key === IMAGEVIEW_AUTOSAVE_STORAGE_KEY) {
+        setAutoSaveMinutes(loadImageViewAutoSaveMinutes())
+      }
+    }
+
+    function onBeforeUnload(event) {
+      if (dirtySummary().total > 0) {
+        event.preventDefault()
+        event.returnValue = ''
       }
     }
 
@@ -1185,14 +1278,18 @@ export default function ViewerPage(props) {
     window.addEventListener('keyup', onKeyUp)
     window.addEventListener('blur', onWindowBlur)
     window.addEventListener(IMAGEVIEW_SHORTCUTS_CHANGED_EVENT, onShortcutsChanged)
+    window.addEventListener(IMAGEVIEW_AUTOSAVE_CHANGED_EVENT, onAutoSaveChanged)
     window.addEventListener('storage', onStorageChanged)
+    window.addEventListener('beforeunload', onBeforeUnload)
     document.addEventListener('mousedown', onDocumentMouseDown)
     onCleanup(() => {
       window.removeEventListener('keydown', onKeyDown)
       window.removeEventListener('keyup', onKeyUp)
       window.removeEventListener('blur', onWindowBlur)
       window.removeEventListener(IMAGEVIEW_SHORTCUTS_CHANGED_EVENT, onShortcutsChanged)
+      window.removeEventListener(IMAGEVIEW_AUTOSAVE_CHANGED_EVENT, onAutoSaveChanged)
       window.removeEventListener('storage', onStorageChanged)
+      window.removeEventListener('beforeunload', onBeforeUnload)
       document.removeEventListener('mousedown', onDocumentMouseDown)
     })
   })
@@ -1843,17 +1940,99 @@ export default function ViewerPage(props) {
   const canDeleteBox = () => typeof props.source.deleteBoxes === 'function'
   const canRestoreBoxes = () => typeof props.source.restoreBoxes === 'function'
   const canEditAnnotations = () => canCopyBox() || canDrawBox() || canDeleteBox() || canResizeBox()
-  const editBusy = () => mutationCount() > 0
+  const editBusy = () => syncBusy() || mutationCount() > 0
   const canUndoAction = () => {
     const action = undoStack()[undoStack().length - 1]
     if (!action) return false
-    return action.kind === 'update' ? canResizeBox() : (canDeleteBox() && canRestoreBoxes())
+    return action.kind === 'update' ? canResizeBox() : canEditAnnotations()
   }
   const canRedoAction = () => {
     const action = redoStack()[redoStack().length - 1]
     if (!action) return false
-    return action.kind === 'update' ? canResizeBox() : (canDeleteBox() && canRestoreBoxes())
+    return action.kind === 'update' ? canResizeBox() : canEditAnnotations()
   }
+
+  function findImageForAnnotationKey(key) {
+    const direct = imageByAnnotationKey.get(key)
+    if (direct) return direct
+    const list = viewerImages()
+    const found = list.find((img) => (resolveAnnotationKey(img, viewerAnnotations()) ?? img.key) === key)
+    if (found) {
+      imageByAnnotationKey.set(key, found)
+      return found
+    }
+    return null
+  }
+
+  function isBoxModifiedFromSynced(box, syncedBox) {
+    if (!box || !syncedBox) return false
+    if (box.label !== syncedBox.label) return true
+    if ((box.labelId ?? null) !== (syncedBox.labelId ?? null)) return true
+    if (Math.abs(box.xtl - syncedBox.xtl) > 0.001) return true
+    if (Math.abs(box.ytl - syncedBox.ytl) > 0.001) return true
+    if (Math.abs(box.xbr - syncedBox.xbr) > 0.001) return true
+    if (Math.abs(box.ybr - syncedBox.ybr) > 0.001) return true
+    return false
+  }
+
+  const dirtySummary = createMemo(() => {
+    syncedRevision()
+    const anns = viewerAnnotations()
+    const creates = []
+    const updates = []
+    const deletes = []
+    const presentServerIds = new Set()
+
+    for (const [key, ann] of Object.entries(anns?.images || {})) {
+      const img = findImageForAnnotationKey(key)
+      for (const box of ann?.boxes || []) {
+        if (Number.isInteger(box?.serverShapeId) && syncedBoxesById.has(box.serverShapeId)) {
+          presentServerIds.add(box.serverShapeId)
+          const syncedEntry = syncedBoxesById.get(box.serverShapeId)
+          if (syncedEntry && isBoxModifiedFromSynced(box, syncedEntry.box)) {
+            updates.push({
+              imageKey: key,
+              image: img ?? syncedEntry.image,
+              box,
+              syncedBox: syncedEntry.box,
+            })
+          }
+        } else if (img) {
+          creates.push({ imageKey: key, image: img, box })
+        }
+      }
+    }
+
+    for (const [shapeId, syncedEntry] of syncedBoxesById.entries()) {
+      if (!presentServerIds.has(shapeId)) {
+        deletes.push({
+          shapeId,
+          imageKey: syncedEntry.imageKey,
+          image: syncedEntry.image,
+          box: syncedEntry.box,
+        })
+      }
+    }
+
+    return {
+      creates,
+      updates,
+      deletes,
+      total: creates.length + updates.length + deletes.length,
+    }
+  })
+
+  createEffect(() => {
+    const minutes = autoSaveMinutes()
+    if (!canEditAnnotations() || !Number.isFinite(minutes) || minutes <= 0) return
+    const intervalMs = minutes * 60 * 1000
+    const timer = setInterval(() => {
+      if (dirtySummary().total > 0 && !syncBusy()) {
+        void syncPendingChanges({ reason: 'autosave' })
+      }
+    }, intervalMs)
+    onCleanup(() => clearInterval(timer))
+  })
 
   createEffect(() => {
     const options = labelOptions()
@@ -1884,11 +2063,21 @@ export default function ViewerPage(props) {
     return options.find((opt) => opt.name === name) ?? options[0] ?? null
   })
 
-  const eligibleCopyTargets = createMemo(() =>
-    viewerImages().slice(viewerIndex() + 1).filter((img) => isImageInWorkingJob(img)),
-  )
-
-  const remainingFramesCount = createMemo(() => eligibleCopyTargets().length)
+  const remainingFramesCount = createMemo(() => {
+    const list = viewerImages()
+    const start = viewerIndex() + 1
+    if (start >= list.length) return 0
+    const job = workingJob()
+    if (!job) return list.length - start
+    let count = 0
+    for (let i = start; i < list.length; i += 1) {
+      const img = list[i]
+      if (!Number.isInteger(img?.frameId) || (img.frameId >= job.startFrame && img.frameId <= job.stopFrame)) {
+        count += 1
+      }
+    }
+    return count
+  })
 
   const selectedBoxes = createMemo(() => {
     const boxes = currentBoxes()
@@ -2079,11 +2268,13 @@ export default function ViewerPage(props) {
       const existing = prev.images[key]
       if (!existing) return prev
       const targetId = targetBox.serverShapeId
+      const targetLocalId = targetBox.localId
       let replaced = false
       const nextBoxes = existing.boxes.map((candidate) => {
         if (replaced) return candidate
         const match =
           candidate === targetBox ||
+          (typeof targetLocalId === 'string' && candidate.localId === targetLocalId) ||
           (Number.isInteger(targetId) && candidate.serverShapeId === targetId)
         if (!match) return candidate
         replaced = true
@@ -2172,50 +2363,31 @@ export default function ViewerPage(props) {
     }
   }
 
-  async function commitResizedBox(draft) {
+  function commitResizedBox(draft) {
     if (!canResizeBox() || !draft?.image || !isImageInWorkingJob(draft.image)) return
     setCopyNotice(null)
     const isMove = draft.handle === 'move'
-    const optimisticBox = {
+    const nextBox = {
       ...draft.originalBox,
       xtl: draft.xtl,
       ytl: draft.ytl,
       xbr: draft.xbr,
       ybr: draft.ybr,
     }
-    replaceBoxInAnnotations(draft.imageKey, draft.originalBox, optimisticBox)
-    try {
-      await enqueueMutation(async () => {
-        const result = await props.source.updateBox({
-          image: draft.image,
-          box: draft.originalBox,
-          xtl: draft.xtl,
-          ytl: draft.ytl,
-          xbr: draft.xbr,
-          ybr: draft.ybr,
-        })
-        replaceBoxInAnnotations(draft.imageKey, optimisticBox, result.box)
-        pushHistory({
-          kind: 'update',
-          label: `${isMove ? 'Di chuyển' : 'Đổi kích thước'} box "${draft.originalBox.label}"`,
-          image: draft.image,
-          imageKey: draft.imageKey,
-          beforeBox: draft.originalBox,
-          afterBox: result.box,
-          navigateIndex: draft.navigateIndex,
-        })
-        setCopyNotice({
-          type: 'info',
-          text: `${isMove ? 'Đã di chuyển' : 'Đã cập nhật kích thước'} box "${draft.originalBox.label}".`,
-        })
-      })
-    } catch (err) {
-      replaceBoxInAnnotations(draft.imageKey, optimisticBox, draft.originalBox)
-      setCopyNotice({
-        type: 'error',
-        text: err instanceof Error ? err.message : String(err),
-      })
-    }
+    replaceBoxInAnnotations(draft.imageKey, draft.originalBox, nextBox)
+    pushHistory({
+      kind: 'update',
+      label: `${isMove ? 'Di chuyển' : 'Đổi kích thước'} box "${draft.originalBox.label}"`,
+      image: draft.image,
+      imageKey: draft.imageKey,
+      beforeBox: draft.originalBox,
+      afterBox: nextBox,
+      navigateIndex: draft.navigateIndex,
+    })
+    setCopyNotice({
+      type: 'info',
+      text: `${isMove ? 'Đã di chuyển' : 'Đã cập nhật kích thước'} box "${draft.originalBox.label}".`,
+    })
   }
 
   function startBoxResize(event, handleId, targetBoxIndex = hoveredBoxIndex() ?? primarySelectedBoxIndex()) {
@@ -2382,11 +2554,13 @@ export default function ViewerPage(props) {
         const existing = nextImages[key]
         if (!existing) continue
         const removeIds = new Set(boxesToRemove.map((b) => b.serverShapeId).filter((id) => Number.isInteger(id)))
+        const removeLocalIds = new Set(boxesToRemove.map((b) => b.localId).filter((id) => typeof id === 'string' && id.length > 0))
         const removeRefs = new Set(boxesToRemove)
         nextImages[key] = {
           ...existing,
           boxes: existing.boxes.filter((candidate) => {
             if (Number.isInteger(candidate.serverShapeId) && removeIds.has(candidate.serverShapeId)) return false
+            if (typeof candidate.localId === 'string' && removeLocalIds.has(candidate.localId)) return false
             return !removeRefs.has(candidate)
           }),
         }
@@ -2411,9 +2585,21 @@ export default function ViewerPage(props) {
   })
 
   const copyPreviewTargets = createMemo(() => {
+    if (!copyDialogOpen()) return []
     const count = clampedCopyCount()
     if (count <= 0) return []
-    return eligibleCopyTargets().slice(0, count)
+    const list = viewerImages()
+    const start = viewerIndex() + 1
+    const job = workingJob()
+    if (!job) return list.slice(start, start + count)
+    const targets = []
+    for (let i = start; i < list.length && targets.length < count; i += 1) {
+      const img = list[i]
+      if (!Number.isInteger(img?.frameId) || (img.frameId >= job.startFrame && img.frameId <= job.stopFrame)) {
+        targets.push(img)
+      }
+    }
+    return targets
   })
 
   const isColorAdjusted = createMemo(() => {
@@ -2530,85 +2716,42 @@ export default function ViewerPage(props) {
     setCopiedBoxes([])
 
     const targetKey = resolveAnnotationKey(target, viewerAnnotations()) ?? target.key
-    const tempId = `pending-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`
-    const pendingItem = {
-      tempId,
+    const newBox = createLocalBox({
       label: labelOpt.name,
-      color: labelOpt.color || viewerAnnotations().labels[labelOpt.name] || '#3b82f6',
+      labelId: labelOpt.id,
       xtl,
       ytl,
       xbr,
       ybr,
-    }
-    setPendingBoxesByKey((prev) => ({
-      ...prev,
-      [targetKey]: [...(prev[targetKey] ?? []), pendingItem],
-    }))
+      occluded: false,
+      zOrder: 0,
+      group: 0,
+      source: 'manual',
+    })
     setDrawMode(false)
     setMarqueeMode(false)
     cancelActiveDraw()
     setCursorImagePos(null)
     setCopyNotice(null)
-
-    void enqueueMutation(async () => {
-      try {
-        const result = await props.source.createBox({
-          targetImage: target,
-          label: labelOpt.name,
-          labelId: labelOpt.id,
-          xtl,
-          ytl,
-          xbr,
-          ybr,
-        })
-        appendBoxesToAnnotations([{ key: targetKey, box: result.box }])
-        pushHistory({
-          kind: 'create',
-          label: `vẽ "${labelOpt.name}" (Frame ${target.frameId ?? targetIndex + 1})`,
-          items: [{ imageKey: targetKey, image: target, box: result.box }],
-          navigateIndex: targetIndex,
-        })
-        setCopyNotice({
-          type: 'success',
-          text: `Đã tạo box "${labelOpt.name}" trên Frame ${target.frameId ?? targetIndex + 1}.`,
-        })
-      } finally {
-        setPendingBoxesByKey((prev) => {
-          const remaining = (prev[targetKey] ?? []).filter((item) => item.tempId !== tempId)
-          if (remaining.length === 0) {
-            const next = { ...prev }
-            delete next[targetKey]
-            return next
-          }
-          return { ...prev, [targetKey]: remaining }
-        })
-      }
-    }).catch((err) => {
-      setCopyNotice({
-        type: 'error',
-        text: err instanceof Error ? err.message : String(err),
-      })
+    appendBoxesToAnnotations([{ key: targetKey, box: newBox }])
+    pushHistory({
+      kind: 'create',
+      label: `vẽ "${labelOpt.name}" (Frame ${target.frameId ?? targetIndex + 1})`,
+      items: [{ imageKey: targetKey, image: target, box: newBox }],
+      navigateIndex: targetIndex,
+    })
+    setCopyNotice({
+      type: 'success',
+      text: `Đã vẽ box "${labelOpt.name}" trên Frame ${target.frameId ?? targetIndex + 1} (nhấn Ctrl+S để lưu).`,
     })
   }
 
-  async function deleteBoxesAt(entries) {
+  function deleteBoxesAt(entries) {
     const target = displayedImage()
     const targetIndex = displayedViewerIndex()
     const list = (entries || []).filter((entry) => entry?.box)
     if (list.length === 0 || !target || !canDeleteBox() || !isImageInWorkingJob(target)) return
-    if (list.some(({ box }) => !Number.isInteger(box.serverShapeId) || !box.serverPayload)) {
-      setCopyNotice({
-        type: 'error',
-        text: 'Box này chưa có ID server từ CVAT, hãy tải lại trước khi xóa.',
-      })
-      return
-    }
     const targetKey = resolveAnnotationKey(target, viewerAnnotations()) ?? target.key
-    const ann = findAnnotationForImage(target, viewerAnnotations())
-    const deletedIds = new Set(list.map(({ box }) => box.serverShapeId))
-    const keepBoxes = (ann?.boxes || []).filter(
-      (candidate) => !deletedIds.has(candidate.serverShapeId) && Number.isInteger(candidate.serverShapeId) && candidate.serverPayload,
-    )
     const removedEntries = list.map(({ box }) => ({ key: targetKey, box }))
 
     setSelectedBoxIndices([])
@@ -2619,35 +2762,21 @@ export default function ViewerPage(props) {
     setCopyNotice(null)
     removeBoxesFromAnnotations(removedEntries)
 
-    try {
-      await enqueueMutation(async () => {
-        await props.source.deleteBoxes({
-          items: list.map(({ box }) => ({ image: target, box })),
-          keepBoxes,
-        })
-        const frameLabel = target.frameId ?? targetIndex + 1
-        pushHistory({
-          kind: 'delete',
-          label: list.length === 1
-            ? `xóa "${list[0].box.label}" (Frame ${frameLabel})`
-            : `xóa ${list.length} box (Frame ${frameLabel})`,
-          items: list.map(({ box }) => ({ imageKey: targetKey, image: target, box })),
-          navigateIndex: targetIndex,
-        })
-        setCopyNotice({
-          type: 'success',
-          text: list.length === 1
-            ? `Đã xóa "${list[0].box.label}" trên Frame ${frameLabel}.`
-            : `Đã xóa ${list.length} box trên Frame ${frameLabel}.`,
-        })
-      })
-    } catch (err) {
-      appendBoxesToAnnotations(removedEntries)
-      setCopyNotice({
-        type: 'error',
-        text: err instanceof Error ? err.message : String(err),
-      })
-    }
+    const frameLabel = target.frameId ?? targetIndex + 1
+    pushHistory({
+      kind: 'delete',
+      label: list.length === 1
+        ? `xóa "${list[0].box.label}" (Frame ${frameLabel})`
+        : `xóa ${list.length} box (Frame ${frameLabel})`,
+      items: list.map(({ box }) => ({ imageKey: targetKey, image: target, box })),
+      navigateIndex: targetIndex,
+    })
+    setCopyNotice({
+      type: 'success',
+      text: list.length === 1
+        ? `Đã xóa "${list[0].box.label}" trên Frame ${frameLabel}.`
+        : `Đã xóa ${list.length} box trên Frame ${frameLabel}.`,
+    })
   }
 
   async function handleDeleteSelectedBoxes() {
@@ -2688,7 +2817,7 @@ export default function ViewerPage(props) {
     return keepBoxes
   }
 
-  async function handleChangeBoxLabel(targetBox, nextLabelOpt) {
+  function handleChangeBoxLabel(targetBox, nextLabelOpt) {
     const image = activeImage()
     const imageKey = image ? (resolveAnnotationKey(image, viewerAnnotations()) ?? image.key) : ''
     const navigateIndex = viewerIndex()
@@ -2697,132 +2826,73 @@ export default function ViewerPage(props) {
       return
     }
     setCopyNotice(null)
-    const optimisticBox = {
+    const nextBox = {
       ...targetBox,
       label: nextLabelOpt.name,
       labelId: nextLabelOpt.id ?? targetBox.labelId,
     }
-    replaceBoxInAnnotations(imageKey, targetBox, optimisticBox)
-    try {
-      await enqueueMutation(async () => {
-        const result = await props.source.updateBox({
-          image,
-          box: targetBox,
-          label: nextLabelOpt.name,
-          labelId: nextLabelOpt.id,
-          xtl: targetBox.xtl,
-          ytl: targetBox.ytl,
-          xbr: targetBox.xbr,
-          ybr: targetBox.ybr,
-        })
-        replaceBoxInAnnotations(imageKey, optimisticBox, result.box)
-        pushHistory({
-          kind: 'update',
-          label: `Đổi nhãn "${targetBox.label}" → "${nextLabelOpt.name}"`,
-          image,
-          imageKey,
-          beforeBox: targetBox,
-          afterBox: result.box,
-          navigateIndex,
-        })
-        setCopyNotice({
-          type: 'info',
-          text: `Đã đổi nhãn box thành "${nextLabelOpt.name}".`,
-        })
-      })
-    } catch (err) {
-      replaceBoxInAnnotations(imageKey, optimisticBox, targetBox)
-      setCopyNotice({
-        type: 'error',
-        text: err instanceof Error ? err.message : String(err),
-      })
-    }
+    replaceBoxInAnnotations(imageKey, targetBox, nextBox)
+    pushHistory({
+      kind: 'update',
+      label: `Đổi nhãn "${targetBox.label}" → "${nextLabelOpt.name}"`,
+      image,
+      imageKey,
+      beforeBox: targetBox,
+      afterBox: nextBox,
+      navigateIndex,
+    })
+    setCopyNotice({
+      type: 'info',
+      text: `Đã đổi nhãn box thành "${nextLabelOpt.name}".`,
+    })
   }
 
-  async function runHistoryStep(direction) {
+  function runHistoryStep(direction) {
     const isUndo = direction === 'undo'
     const stack = isUndo ? undoStack() : redoStack()
     if (stack.length === 0 || editBusy()) return
     const action = stack[stack.length - 1]
-    if (action.kind === 'update' ? !canResizeBox() : (!canDeleteBox() || !canRestoreBoxes())) return
+    if (action.kind === 'update' ? !canResizeBox() : !canEditAnnotations()) return
     setCopyNotice(null)
 
     const shouldDelete = isUndo ? action.kind === 'create' : action.kind === 'delete'
 
-    try {
-      await enqueueMutation(async () => {
-        const currentAnns = viewerAnnotations()
-        let nextAction = action
-        if (action.kind === 'update') {
-          const currentBox = isUndo ? action.afterBox : action.beforeBox
-          const targetBox = isUndo ? action.beforeBox : action.afterBox
-          const result = await props.source.updateBox({
-            image: action.image,
-            box: currentBox,
-            label: targetBox.label,
-            labelId: targetBox.labelId,
-            xtl: targetBox.xtl,
-            ytl: targetBox.ytl,
-            xbr: targetBox.xbr,
-            ybr: targetBox.ybr,
-          })
-          replaceBoxInAnnotations(action.imageKey, currentBox, result.box)
-          nextAction = isUndo
-            ? { ...action, beforeBox: result.box, afterBox: currentBox }
-            : { ...action, beforeBox: currentBox, afterBox: result.box }
-        } else if (shouldDelete) {
-          const keepBoxes = collectKeepBoxes(action.items, currentAnns)
-          await props.source.deleteBoxes({
-            items: action.items.map((item) => ({ image: item.image, box: item.box })),
-            keepBoxes,
-          })
-          removeBoxesFromAnnotations(action.items.map((item) => ({ key: item.imageKey, box: item.box })))
-        } else {
-          const result = await props.source.restoreBoxes({
-            items: action.items.map((item) => ({ image: item.image, box: item.box })),
-          })
-          appendBoxesToAnnotations(result.restored)
-          nextAction = {
-            ...action,
-            items: action.items.map((item, idx) => ({
-              ...item,
-              box: result.restored[idx]?.box ?? item.box,
-            })),
-          }
-        }
-
-        if (isUndo) {
-          setUndoStack((prev) => prev.slice(0, -1))
-          setRedoStack((prev) => [...prev, nextAction])
-        } else {
-          setRedoStack((prev) => prev.slice(0, -1))
-          setUndoStack((prev) => [...prev.slice(-(MAX_HISTORY_SIZE - 1)), nextAction])
-        }
-
-        focusActionFrame(nextAction)
-        setCopyNotice({
-          type: 'info',
-          text: `${isUndo ? 'Đã hoàn tác' : 'Đã làm lại'}: ${nextAction.label}.`,
-        })
-      })
-    } catch (err) {
-      setCopyNotice({
-        type: 'error',
-        text: err instanceof Error ? err.message : String(err),
-      })
+    if (action.kind === 'update') {
+      const currentBox = isUndo ? action.afterBox : action.beforeBox
+      const targetBox = isUndo ? action.beforeBox : action.afterBox
+      replaceBoxInAnnotations(action.imageKey, currentBox, targetBox)
+    } else if (shouldDelete) {
+      removeBoxesFromAnnotations(action.items.map((item) => ({ key: item.imageKey, box: item.box })))
+    } else {
+      appendBoxesToAnnotations(action.items.map((item) => ({ key: item.imageKey, box: item.box })))
     }
+
+    if (isUndo) {
+      setUndoStack((prev) => prev.slice(0, -1))
+      setRedoStack((prev) => [...prev, action])
+    } else {
+      setRedoStack((prev) => prev.slice(0, -1))
+      setUndoStack((prev) => [...prev.slice(-(MAX_HISTORY_SIZE - 1)), action])
+    }
+
+    focusActionFrame(action)
+    setCopyNotice({
+      type: 'info',
+      text: `${isUndo ? 'Đã hoàn tác' : 'Đã làm lại'}: ${action.label}.`,
+    })
   }
 
   const handleUndo = () => runHistoryStep('undo')
   const handleRedo = () => runHistoryStep('redo')
 
-  async function handlePasteBox() {
+  function handlePasteBox() {
     const boxes = copiedBoxes()
     const target = activeImage()
     const targetIndex = viewerIndex()
     if (boxes.length === 0 || !target || !canCopyBox() || editBusy() || !isImageInWorkingJob(target)) return
 
     const currentAnns = viewerAnnotations()
+    const targetKey = resolveAnnotationKey(target, currentAnns) ?? target.key
     const ann = findAnnotationForImage(target, currentAnns)
     const existingBoxes = ann?.boxes || []
     const boxesToPaste = boxes.filter(
@@ -2841,58 +2911,37 @@ export default function ViewerPage(props) {
     }
 
     setCopyNotice(null)
-    try {
-      await enqueueMutation(async () => {
-        let createdEntries = []
-        if (canRestoreBoxes()) {
-          const result = await props.source.restoreBoxes({
-            items: boxesToPaste.map((box) => ({ image: target, box })),
-          })
-          createdEntries = (result.restored || [])
-            .map((entry) => ({ key: entry.key, box: entry.box }))
-            .filter((entry) => entry.box)
-        } else {
-          for (const box of boxesToPaste) {
-            const result = await props.source.copyBoxToFrames({ box, targetImages: [target] })
-            for (const [key, createdBox] of Object.entries(result.createdBoxesByKey || {})) {
-              if (createdBox) createdEntries.push({ key, box: createdBox })
-            }
-          }
-        }
-        appendBoxesToAnnotations(createdEntries)
-        if (createdEntries.length > 0) {
-          pushHistory({
-            kind: 'create',
-            label: createdEntries.length === 1
-              ? `dán "${createdEntries[0].box.label}" (Frame ${frameLabel})`
-              : `dán ${createdEntries.length} box (Frame ${frameLabel})`,
-            items: createdEntries.map(({ key, box: createdBox }) => ({
-              imageKey: key,
-              image: target,
-              box: createdBox,
-            })),
-            navigateIndex: targetIndex,
-          })
-        }
-        const skipped = boxes.length - boxesToPaste.length
-        setCopyNotice({
-          type: 'success',
-          text: createdEntries.length === 1
-            ? `Đã dán "${createdEntries[0].box.label}" vào Frame ${frameLabel}.`
-            : skipped > 0
-              ? `Đã dán ${createdEntries.length} box vào Frame ${frameLabel} (bỏ qua ${skipped} box trùng).`
-              : `Đã dán ${createdEntries.length} box vào Frame ${frameLabel}.`,
-        })
-      })
-    } catch (err) {
-      setCopyNotice({
-        type: 'error',
-        text: err instanceof Error ? err.message : String(err),
+    const createdEntries = boxesToPaste.map((box) => ({
+      key: targetKey,
+      box: createLocalBox(box),
+    }))
+    appendBoxesToAnnotations(createdEntries)
+    if (createdEntries.length > 0) {
+      pushHistory({
+        kind: 'create',
+        label: createdEntries.length === 1
+          ? `dán "${createdEntries[0].box.label}" (Frame ${frameLabel})`
+          : `dán ${createdEntries.length} box (Frame ${frameLabel})`,
+        items: createdEntries.map(({ key, box: createdBox }) => ({
+          imageKey: key,
+          image: target,
+          box: createdBox,
+        })),
+        navigateIndex: targetIndex,
       })
     }
+    const skipped = boxes.length - boxesToPaste.length
+    setCopyNotice({
+      type: 'success',
+      text: createdEntries.length === 1
+        ? `Đã dán "${createdEntries[0].box.label}" vào Frame ${frameLabel}.`
+        : skipped > 0
+          ? `Đã dán ${createdEntries.length} box vào Frame ${frameLabel} (bỏ qua ${skipped} box trùng).`
+          : `Đã dán ${createdEntries.length} box vào Frame ${frameLabel}.`,
+    })
   }
 
-  async function handleCopyBoxSubmit(event) {
+  function handleCopyBoxSubmit(event) {
     event.preventDefault()
     const boxes = selectedBoxes()
     const targetIndex = viewerIndex()
@@ -2922,45 +2971,33 @@ export default function ViewerPage(props) {
       }
 
       setCopyNotice(null)
-      try {
-        await enqueueMutation(async () => {
-          const result = await props.source.copyBoxToFrames({ box, targetImages })
-          const createdEntries = targetImages
-            .map((img) => ({
-              key: img.key,
-              image: img,
-              box: result.createdBoxesByKey?.[img.key],
-            }))
-            .filter((entry) => entry.box)
-          appendBoxesToAnnotations(createdEntries.map(({ key, box: createdBox }) => ({ key, box: createdBox })))
-          if (createdEntries.length > 0) {
-            pushHistory({
-              kind: 'create',
-              label: `copy "${box.label}" (${createdEntries.length} frame)`,
-              items: createdEntries.map(({ key, image, box: createdBox }) => ({
-                imageKey: key,
-                image,
-                box: createdBox,
-              })),
-              navigateIndex: targetIndex,
-            })
-          }
-          const skipped = candidates.length - targetImages.length
-          setCopyDialogOpen(false)
-          setCopyNotice({
-            type: 'success',
-            text:
-              skipped > 0
-                ? `Đã copy "${box.label}" sang ${result.createdCount} frame (bỏ qua ${skipped} frame đã có).`
-                : `Đã copy "${box.label}" sang ${result.createdCount} frame kế tiếp.`,
-          })
-        })
-      } catch (err) {
-        setCopyNotice({
-          type: 'error',
-          text: err instanceof Error ? err.message : String(err),
+      const createdEntries = targetImages.map((img) => ({
+        key: resolveAnnotationKey(img, currentAnns) ?? img.key,
+        image: img,
+        box: createLocalBox(box),
+      }))
+      appendBoxesToAnnotations(createdEntries.map(({ key, box: createdBox }) => ({ key, box: createdBox })))
+      if (createdEntries.length > 0) {
+        pushHistory({
+          kind: 'create',
+          label: `copy "${box.label}" (${createdEntries.length} frame)`,
+          items: createdEntries.map(({ key, image, box: createdBox }) => ({
+            imageKey: key,
+            image,
+            box: createdBox,
+          })),
+          navigateIndex: targetIndex,
         })
       }
+      const skipped = candidates.length - targetImages.length
+      setCopyDialogOpen(false)
+      setCopyNotice({
+        type: 'success',
+        text:
+          skipped > 0
+            ? `Đã copy "${box.label}" sang ${createdEntries.length} frame (bỏ qua ${skipped} frame đã có).`
+            : `Đã copy "${box.label}" sang ${createdEntries.length} frame kế tiếp.`,
+      })
       return
     }
 
@@ -2988,50 +3025,290 @@ export default function ViewerPage(props) {
     }
 
     setCopyNotice(null)
+    const createdEntries = items.map(({ image: img, box }) => ({
+      key: resolveAnnotationKey(img, currentAnns) ?? img.key,
+      image: img,
+      box: createLocalBox(box),
+    }))
+    appendBoxesToAnnotations(createdEntries.map(({ key, box: createdBox }) => ({ key, box: createdBox })))
+    if (createdEntries.length > 0) {
+      pushHistory({
+        kind: 'create',
+        label: `copy ${boxes.length} box (${candidates.length} frame)`,
+        items: createdEntries.map(({ key, image, box: createdBox }) => ({
+          imageKey: key,
+          image,
+          box: createdBox,
+        })),
+        navigateIndex: targetIndex,
+      })
+    }
+    setCopyDialogOpen(false)
+    setCopyNotice({
+      type: 'success',
+      text: skippedCount > 0
+        ? `Đã copy ${createdEntries.length} box sang ${candidates.length} frame (bỏ qua ${skippedCount} box trùng).`
+        : `Đã copy ${boxes.length} box sang ${candidates.length} frame kế tiếp (${createdEntries.length} box).`,
+    })
+  }
+
+  function reconcileSyncedBoxInAnnotations(key, targetBox, serverBox) {
+    if (!key || !serverBox) return
+    setViewerAnnotations((prev) => {
+      const existing = prev.images[key]
+      if (!existing) return prev
+      let changed = false
+      const nextBoxes = existing.boxes.map((candidate) => {
+        if (changed) return candidate
+        const match =
+          candidate === targetBox ||
+          (typeof targetBox.localId === 'string' && candidate.localId === targetBox.localId) ||
+          (Number.isInteger(targetBox.serverShapeId) && candidate.serverShapeId === targetBox.serverShapeId)
+        if (!match) return candidate
+        changed = true
+        if (!isBoxModifiedFromSynced(candidate, targetBox)) {
+          return {
+            ...serverBox,
+            ...(candidate.localId ? { localId: candidate.localId } : {}),
+          }
+        }
+        return {
+          ...candidate,
+          serverShapeId: serverBox.serverShapeId,
+          serverPayload: serverBox.serverPayload,
+        }
+      })
+      if (!changed) return prev
+      return {
+        ...prev,
+        images: {
+          ...prev.images,
+          [key]: { ...existing, boxes: nextBoxes },
+        },
+      }
+    })
+  }
+
+  function reconcileHistoryWithSyncedBoxes(createdPairs, updatedPairs, deletedIds) {
+    const createdByLocalId = new Map()
+    for (const { item, serverBox } of createdPairs) {
+      if (item.box.localId && serverBox) {
+        createdByLocalId.set(item.box.localId, serverBox)
+      }
+    }
+    const updatedByShapeId = new Map()
+    for (const { item, serverBox } of updatedPairs) {
+      const sid = serverBox?.serverShapeId ?? item.box.serverShapeId
+      if (Number.isInteger(sid) && serverBox) {
+        updatedByShapeId.set(sid, serverBox)
+      }
+    }
+    const deletedSet = new Set(deletedIds)
+
+    const patchBox = (b) => {
+      if (!b) return b
+      if (b.localId && createdByLocalId.has(b.localId)) {
+        const srv = createdByLocalId.get(b.localId)
+        return {
+          ...b,
+          serverShapeId: srv.serverShapeId,
+          serverPayload: srv.serverPayload,
+        }
+      }
+      if (Number.isInteger(b.serverShapeId) && deletedSet.has(b.serverShapeId)) {
+        const { serverShapeId: _sid, serverPayload: _sp, ...rest } = b
+        return rest.localId ? rest : createLocalBox(rest)
+      }
+      if (Number.isInteger(b.serverShapeId) && updatedByShapeId.has(b.serverShapeId)) {
+        const srv = updatedByShapeId.get(b.serverShapeId)
+        return {
+          ...b,
+          serverPayload: srv.serverPayload ?? b.serverPayload,
+        }
+      }
+      return b
+    }
+
+    const patchStack = (stack) =>
+      stack.map((action) => {
+        if (action.kind === 'update') {
+          return {
+            ...action,
+            beforeBox: patchBox(action.beforeBox),
+            afterBox: patchBox(action.afterBox),
+          }
+        }
+        return {
+          ...action,
+          items: action.items.map((it) => ({ ...it, box: patchBox(it.box) })),
+        }
+      })
+
+    if (createdByLocalId.size > 0 || updatedByShapeId.size > 0 || deletedSet.size > 0) {
+      setUndoStack(patchStack)
+      setRedoStack(patchStack)
+    }
+  }
+
+  async function syncPendingChanges({ reason = 'manual' } = {}) {
+    if (syncBusy() || !canEditAnnotations()) return
+    const diff = dirtySummary()
+    if (diff.total === 0) {
+      if (reason === 'manual') {
+        setCopyNotice({
+          type: 'info',
+          text: 'Không có thay đổi chưa lưu.',
+        })
+      }
+      return
+    }
+
+    setSyncBusy(true)
     try {
       await enqueueMutation(async () => {
-        let createdEntries = []
-        if (canRestoreBoxes()) {
-          const result = await props.source.restoreBoxes({ items })
-          createdEntries = (result.restored || [])
-            .map((entry, idx) => ({
-              key: entry.key,
-              image: items[idx]?.image ?? candidates[0],
-              box: entry.box,
-            }))
-            .filter((entry) => entry.box)
-        } else {
-          for (const box of boxes) {
-            const boxTargets = items.filter((item) => item.box === box).map((item) => item.image)
-            if (boxTargets.length === 0) continue
-            const result = await props.source.copyBoxToFrames({ box, targetImages: boxTargets })
-            for (const img of boxTargets) {
-              const createdBox = result.createdBoxesByKey?.[img.key]
-              if (createdBox) {
-                createdEntries.push({ key: img.key, image: img, box: createdBox })
+        const createdPairs = []
+        const updatedPairs = []
+        const deletedIds = []
+
+        // 1. Creates
+        if (diff.creates.length > 0) {
+          if (diff.creates.length === 1 && canDrawBox()) {
+            const item = diff.creates[0]
+            const resolvedLabelId =
+              item.box.labelId ??
+              labelOptions().find((opt) => opt.name === item.box.label)?.id ??
+              0
+            const res = await props.source.createBox({
+              targetImage: item.image,
+              label: item.box.label,
+              labelId: resolvedLabelId,
+              xtl: item.box.xtl,
+              ytl: item.box.ytl,
+              xbr: item.box.xbr,
+              ybr: item.box.ybr,
+            })
+            createdPairs.push({ item, serverBox: res.box })
+          } else if (canRestoreBoxes()) {
+            const res = await props.source.restoreBoxes({
+              items: diff.creates.map((c) => ({ image: c.image, box: c.box })),
+            })
+            diff.creates.forEach((item, idx) => {
+              const serverBox = res.restored?.[idx]?.box
+              if (serverBox) createdPairs.push({ item, serverBox })
+            })
+          } else if (canDrawBox()) {
+            for (const item of diff.creates) {
+              const resolvedLabelId =
+                item.box.labelId ??
+                labelOptions().find((opt) => opt.name === item.box.label)?.id ??
+                0
+              const res = await props.source.createBox({
+                targetImage: item.image,
+                label: item.box.label,
+                labelId: resolvedLabelId,
+                xtl: item.box.xtl,
+                ytl: item.box.ytl,
+                xbr: item.box.xbr,
+                ybr: item.box.ybr,
+              })
+              createdPairs.push({ item, serverBox: res.box })
+            }
+          }
+
+          for (const { item, serverBox } of createdPairs) {
+            if (Number.isInteger(serverBox?.serverShapeId)) {
+              syncedBoxesById.set(serverBox.serverShapeId, {
+                imageKey: item.imageKey,
+                image: item.image,
+                box: { ...serverBox },
+              })
+            }
+            reconcileSyncedBoxInAnnotations(item.imageKey, item.box, serverBox)
+          }
+        }
+
+        // 2. Updates
+        if (diff.updates.length > 0) {
+          if (typeof props.source.updateBoxes === 'function') {
+            const res = await props.source.updateBoxes({
+              items: diff.updates.map((u) => ({
+                image: u.image,
+                box: u.box,
+                label: u.box.label,
+                labelId: u.box.labelId,
+                xtl: u.box.xtl,
+                ytl: u.box.ytl,
+                xbr: u.box.xbr,
+                ybr: u.box.ybr,
+              })),
+            })
+            diff.updates.forEach((item, idx) => {
+              const serverBox = res.updated?.[idx]?.box
+              if (serverBox) updatedPairs.push({ item, serverBox })
+            })
+          } else if (canResizeBox()) {
+            for (const item of diff.updates) {
+              const res = await props.source.updateBox({
+                image: item.image,
+                box: item.box,
+                label: item.box.label,
+                labelId: item.box.labelId,
+                xtl: item.box.xtl,
+                ytl: item.box.ytl,
+                xbr: item.box.xbr,
+                ybr: item.box.ybr,
+              })
+              if (res?.box) updatedPairs.push({ item, serverBox: res.box })
+            }
+          }
+
+          for (const { item, serverBox } of updatedPairs) {
+            const sid = serverBox?.serverShapeId ?? item.box.serverShapeId
+            if (Number.isInteger(sid)) {
+              syncedBoxesById.set(sid, {
+                imageKey: item.imageKey,
+                image: item.image,
+                box: { ...serverBox },
+              })
+            }
+            reconcileSyncedBoxInAnnotations(item.imageKey, item.box, serverBox)
+          }
+        }
+
+        // 3. Deletes
+        if (diff.deletes.length > 0 && canDeleteBox()) {
+          const currentAnns = viewerAnnotations()
+          const deleteIdSet = new Set(diff.deletes.map((d) => d.shapeId))
+          const keepBoxes = []
+          for (const ann of Object.values(currentAnns?.images || {})) {
+            for (const candidate of ann?.boxes || []) {
+              if (
+                Number.isInteger(candidate.serverShapeId) &&
+                candidate.serverPayload &&
+                !deleteIdSet.has(candidate.serverShapeId)
+              ) {
+                keepBoxes.push(candidate)
               }
             }
           }
-        }
-        appendBoxesToAnnotations(createdEntries.map(({ key, box: createdBox }) => ({ key, box: createdBox })))
-        if (createdEntries.length > 0) {
-          pushHistory({
-            kind: 'create',
-            label: `copy ${boxes.length} box (${candidates.length} frame)`,
-            items: createdEntries.map(({ key, image, box: createdBox }) => ({
-              imageKey: key,
-              image,
-              box: createdBox,
-            })),
-            navigateIndex: targetIndex,
+          await props.source.deleteBoxes({
+            items: diff.deletes.map((d) => ({ image: d.image, box: d.box })),
+            keepBoxes,
           })
+          for (const d of diff.deletes) {
+            syncedBoxesById.delete(d.shapeId)
+            deletedIds.push(d.shapeId)
+          }
         }
-        setCopyDialogOpen(false)
+
+        reconcileHistoryWithSyncedBoxes(createdPairs, updatedPairs, deletedIds)
+        setSyncedRevision((r) => r + 1)
         setCopyNotice({
           type: 'success',
-          text: skippedCount > 0
-            ? `Đã copy ${createdEntries.length} box sang ${candidates.length} frame (bỏ qua ${skippedCount} box trùng).`
-            : `Đã copy ${boxes.length} box sang ${candidates.length} frame kế tiếp (${createdEntries.length} box).`,
+          text:
+            reason === 'autosave'
+              ? `Tự động lưu: đã đồng bộ ${diff.total} thay đổi lên CVAT.`
+              : `Đã đồng bộ ${diff.total} thay đổi lên CVAT.`,
         })
       })
     } catch (err) {
@@ -3039,6 +3316,8 @@ export default function ViewerPage(props) {
         type: 'error',
         text: err instanceof Error ? err.message : String(err),
       })
+    } finally {
+      setSyncBusy(false)
     }
   }
 
@@ -3265,6 +3544,36 @@ export default function ViewerPage(props) {
                     {showBoxes() ? 'Đang chỉnh sửa' : 'Chỉnh sửa'}
                   </button>
                   <Show when={canEditAnnotations()}>
+                    <button
+                      type="button"
+                      class={`viewer-save-btn ${dirtySummary().total > 0 ? 'viewer-save-btn--dirty' : ''}`}
+                      disabled={syncBusy()}
+                      onClick={() => void syncPendingChanges({ reason: 'manual' })}
+                      aria-label={
+                        syncBusy()
+                          ? 'Đang lưu lên CVAT'
+                          : dirtySummary().total > 0
+                            ? `Lưu ${dirtySummary().total} thay đổi lên CVAT (Ctrl+S)`
+                            : 'Lưu thay đổi lên CVAT (Ctrl+S)'
+                      }
+                      title={
+                        syncBusy()
+                          ? 'Đang đồng bộ lên CVAT…'
+                          : dirtySummary().total > 0
+                            ? `Có ${dirtySummary().total} thay đổi chưa lưu lên CVAT · Nhấn Ctrl+S để lưu${autoSaveMinutes() > 0 ? ` (tự động lưu mỗi ${autoSaveMinutes()} phút)` : ''}`
+                            : `Đã đồng bộ · Nhấn Ctrl+S để lưu thủ công${autoSaveMinutes() > 0 ? ` (tự động lưu mỗi ${autoSaveMinutes()} phút)` : ''}`
+                      }
+                    >
+                      <Show
+                        when={!syncBusy()}
+                        fallback={<span>Đang lưu…</span>}
+                      >
+                        <Show when={dirtySummary().total > 0}>
+                          <span class="viewer-save-dot" aria-hidden="true" />
+                        </Show>
+                        <span>{dirtySummary().total > 0 ? `Lưu (${dirtySummary().total})` : 'Lưu'}</span>
+                      </Show>
+                    </button>
                     <div class="box-history-group" role="group" aria-label="Hoàn tác và làm lại">
                       <button
                         type="button"
@@ -3487,7 +3796,6 @@ export default function ViewerPage(props) {
                         disabled={
                           isFrameLockedByJob() ||
                           selectedBoxes().length === 0 ||
-                          selectedBoxes().some((box) => !Number.isInteger(box.serverShapeId)) ||
                           editBusy()
                         }
                         onClick={() => void handleDeleteSelectedBoxes()}
@@ -3804,8 +4112,28 @@ export default function ViewerPage(props) {
                         }}
                       </For>
                     </div>
+                    <div class="shortcuts-autosave-row">
+                      <label for="viewer-autosave-minutes" class="shortcuts-settings-label">
+                        Tự động lưu (phút)
+                      </label>
+                      <input
+                        id="viewer-autosave-minutes"
+                        type="number"
+                        class="shortcuts-autosave-input"
+                        min={MIN_IMAGEVIEW_AUTOSAVE_MINUTES}
+                        max={MAX_IMAGEVIEW_AUTOSAVE_MINUTES}
+                        step="1"
+                        value={autoSaveMinutes()}
+                        onChange={(e) => {
+                          const next = saveImageViewAutoSaveMinutes(Number(e.currentTarget.value))
+                          setAutoSaveMinutes(next)
+                          e.currentTarget.value = String(next)
+                        }}
+                        title="Khoảng thời gian tự động đồng bộ lên CVAT (0 = chỉ lưu khi nhấn Ctrl+S)"
+                      />
+                    </div>
                     <div class="shortcuts-fixed-hints">
-                      Ctrl+Z Hoàn tác · Ctrl+Y Làm lại · Ctrl+V Dán · Ctrl+A Chọn tất cả · Esc Hủy
+                      Ctrl+S Lưu CVAT · Ctrl+Z Hoàn tác · Ctrl+Y Làm lại · Ctrl+V Dán · Ctrl+A Chọn tất cả · Esc Hủy
                     </div>
                   </div>
                 </Show>
@@ -3959,8 +4287,28 @@ export default function ViewerPage(props) {
                         }}
                       </For>
                     </div>
+                    <div class="shortcuts-autosave-row">
+                      <label for="viewer-autosave-minutes" class="shortcuts-settings-label">
+                        Tự động lưu (phút)
+                      </label>
+                      <input
+                        id="viewer-autosave-minutes"
+                        type="number"
+                        class="shortcuts-autosave-input"
+                        min={MIN_IMAGEVIEW_AUTOSAVE_MINUTES}
+                        max={MAX_IMAGEVIEW_AUTOSAVE_MINUTES}
+                        step="1"
+                        value={autoSaveMinutes()}
+                        onChange={(e) => {
+                          const next = saveImageViewAutoSaveMinutes(Number(e.currentTarget.value))
+                          setAutoSaveMinutes(next)
+                          e.currentTarget.value = String(next)
+                        }}
+                        title="Khoảng thời gian tự động đồng bộ lên CVAT (0 = chỉ lưu khi nhấn Ctrl+S)"
+                      />
+                    </div>
                     <div class="shortcuts-fixed-hints">
-                      Ctrl+Z Hoàn tác · Ctrl+Y Làm lại · Ctrl+V Dán · Ctrl+A Chọn tất cả · Esc Hủy
+                      Ctrl+S Lưu CVAT · Ctrl+Z Hoàn tác · Ctrl+Y Làm lại · Ctrl+V Dán · Ctrl+A Chọn tất cả · Esc Hủy
                     </div>
                   </div>
                 </Show>
@@ -4443,8 +4791,28 @@ export default function ViewerPage(props) {
                         }}
                       </For>
                     </div>
+                    <div class="shortcuts-autosave-row">
+                      <label for="viewer-autosave-minutes" class="shortcuts-settings-label">
+                        Tự động lưu (phút)
+                      </label>
+                      <input
+                        id="viewer-autosave-minutes"
+                        type="number"
+                        class="shortcuts-autosave-input"
+                        min={MIN_IMAGEVIEW_AUTOSAVE_MINUTES}
+                        max={MAX_IMAGEVIEW_AUTOSAVE_MINUTES}
+                        step="1"
+                        value={autoSaveMinutes()}
+                        onChange={(e) => {
+                          const next = saveImageViewAutoSaveMinutes(Number(e.currentTarget.value))
+                          setAutoSaveMinutes(next)
+                          e.currentTarget.value = String(next)
+                        }}
+                        title="Khoảng thời gian tự động đồng bộ lên CVAT (0 = chỉ lưu khi nhấn Ctrl+S)"
+                      />
+                    </div>
                     <div class="shortcuts-fixed-hints">
-                      Ctrl+Z Hoàn tác · Ctrl+Y Làm lại · Ctrl+V Dán · Ctrl+A Chọn tất cả · Esc Hủy
+                      Ctrl+S Lưu CVAT · Ctrl+Z Hoàn tác · Ctrl+Y Làm lại · Ctrl+V Dán · Ctrl+A Chọn tất cả · Esc Hủy
                     </div>
                   </div>
                 </Show>

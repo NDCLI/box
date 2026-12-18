@@ -22,6 +22,8 @@ import type {
   CreateBoxResult,
   UpdateBoxRequest,
   UpdateBoxResult,
+  UpdateBoxesRequest,
+  UpdateBoxesResult,
   RestoreBoxesRequest,
   RestoreBoxesResult,
   DeleteBoxesRequest,
@@ -278,6 +280,67 @@ export async function createCvatSource(
     return { box: shapeToViewerBox(updatedShape, nextLabel) };
   };
 
+  const updateBoxes = async ({ items }: UpdateBoxesRequest): Promise<UpdateBoxesResult> => {
+    if (items.length === 0) return { updated: [] };
+    const resolvedLabels: string[] = [];
+    const shapeInputs: CvatUpdateShapeInput[] = items.map(({ image, box, label, labelId, xtl, ytl, xbr, ybr }) => {
+      if (!Number.isInteger(image.frameId) || image.frameId! < 0) {
+        throw new Error(`Frame "${image.name}" không có Frame ID CVAT hợp lệ.`);
+      }
+      const shapeId = box.serverShapeId ?? box.serverPayload?.id;
+      if (!Number.isInteger(shapeId) || shapeId! < 1) {
+        throw new Error('Box chưa có Shape ID CVAT hợp lệ để cập nhật.');
+      }
+      const nextLabel = label ?? box.label;
+      const nextLabelId =
+        labelId ??
+        (label && label !== box.label ? labelIdByName.get(nextLabel) : undefined) ??
+        box.labelId ??
+        box.serverPayload?.label_id ??
+        labelIdByName.get(nextLabel);
+      if (!Number.isInteger(nextLabelId)) {
+        throw new Error(`Không tìm thấy Label ID cho nhãn "${nextLabel}".`);
+      }
+      if (![xtl, ytl, xbr, ybr].every(Number.isFinite) || xbr <= xtl || ybr <= ytl) {
+        throw new Error('Tọa độ box cập nhật không hợp lệ.');
+      }
+      resolvedLabels.push(nextLabel);
+      return {
+        id: shapeId!,
+        label_id: nextLabelId!,
+        frame: image.frameId!,
+        type: 'rectangle',
+        points: [xtl, ytl, xbr, ybr],
+        occluded: box.occluded ?? box.serverPayload?.occluded ?? false,
+        z_order: box.zOrder ?? box.serverPayload?.z_order ?? 0,
+        group: box.group ?? box.serverPayload?.group ?? 0,
+        source: box.source ?? box.serverPayload?.source ?? 'manual',
+        attributes: box.serverAttributes ?? box.serverPayload?.attributes ?? [],
+      };
+    });
+    const updatedShapes = await updateCvatJobShapes(connection, taskId, jobId, shapeInputs);
+    const updatedById = new Map<number, CvatShape>();
+    for (const shape of updatedShapes) {
+      if (Number.isInteger(shape.id)) {
+        updatedById.set(shape.id!, shape);
+      }
+    }
+    payload.annotations.shapes = (payload.annotations.shapes ?? []).map(shape =>
+      Number.isInteger(shape.id) && updatedById.has(shape.id!) ? updatedById.get(shape.id!)! : shape,
+    );
+    onAnnotationsChanged?.(payload);
+    return {
+      updated: items.map((item, idx) => {
+        const shape = updatedShapes[idx];
+        const nextLabel = resolvedLabels[idx];
+        return {
+          key: item.image.key,
+          box: shape ? shapeToViewerBox(shape, nextLabel) : { ...item.box, label: nextLabel, xtl: item.xtl, ytl: item.ytl, xbr: item.xbr, ybr: item.ybr },
+        };
+      }),
+    };
+  };
+
   const restoreBoxes = async ({ items }: RestoreBoxesRequest): Promise<RestoreBoxesResult> => {
     if (items.length === 0) return { restored: [] };
     const shapes: CvatCreateShapeInput[] = items.map(({ image, box }) => {
@@ -338,6 +401,7 @@ export async function createCvatSource(
     copyBoxToFrames,
     createBox,
     updateBox,
+    updateBoxes,
     restoreBoxes,
     deleteBoxes,
     getImage: (key, options) => {

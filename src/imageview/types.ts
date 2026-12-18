@@ -23,6 +23,7 @@ export interface ViewerJobRange {
 }
 
 export interface ViewerBox {
+  localId?: string;
   serverShapeId?: number;
   label: string;
   labelId?: number;
@@ -84,6 +85,14 @@ export interface UpdateBoxResult {
   box: ViewerBox;
 }
 
+export interface UpdateBoxesRequest {
+  items: UpdateBoxRequest[];
+}
+
+export interface UpdateBoxesResult {
+  updated: { key: string; box: ViewerBox }[];
+}
+
 export interface RestoreBoxesRequest {
   items: { image: ViewerImage; box: ViewerBox }[];
 }
@@ -114,6 +123,7 @@ export interface ViewerSource {
   copyBoxToFrames?: (request: CopyBoxToFramesRequest) => Promise<CopyBoxToFramesResult>;
   createBox?: (request: CreateBoxRequest) => Promise<CreateBoxResult>;
   updateBox?: (request: UpdateBoxRequest) => Promise<UpdateBoxResult>;
+  updateBoxes?: (request: UpdateBoxesRequest) => Promise<UpdateBoxesResult>;
   restoreBoxes?: (request: RestoreBoxesRequest) => Promise<RestoreBoxesResult>;
   deleteBoxes?: (request: DeleteBoxesRequest) => Promise<DeleteBoxesResult>;
   getImage(key: string, options: { signal: AbortSignal; priority: boolean }): Promise<Blob>;

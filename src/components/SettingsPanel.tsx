@@ -12,6 +12,14 @@ import {
   type ImageViewShortcutAction,
   type ImageViewShortcuts,
 } from '../imageview/shortcuts';
+import {
+  DEFAULT_IMAGEVIEW_AUTOSAVE_MINUTES,
+  IMAGEVIEW_AUTOSAVE_CHANGED_EVENT,
+  MAX_IMAGEVIEW_AUTOSAVE_MINUTES,
+  MIN_IMAGEVIEW_AUTOSAVE_MINUTES,
+  loadImageViewAutoSaveMinutes,
+  saveImageViewAutoSaveMinutes,
+} from '../imageview/autosave';
 import ImageViewCacheSettings from './ImageViewCacheSettings';
 import StatusPill from './ui/StatusPill';
 
@@ -36,6 +44,7 @@ export default function SettingsPanel() {
     }
   });
   const [shortcuts, setShortcuts] = useState<ImageViewShortcuts>(() => loadImageViewShortcuts());
+  const [autoSaveMinutes, setAutoSaveMinutes] = useState<number>(() => loadImageViewAutoSaveMinutes());
   const [listeningAction, setListeningAction] = useState<ImageViewShortcutAction | null>(null);
   const [gdriveStatus, setGdriveStatus] = useState<GDriveStatus | null>(null);
   const [gdriveClientId, setGdriveClientId] = useState('');
@@ -45,6 +54,18 @@ export default function SettingsPanel() {
   const [gdriveMessage, setGdriveMessage] = useState('');
   const [gdriveError, setGdriveError] = useState('');
   const hasGDriveDesktop = Boolean(window.cvatDesktop?.gdriveStatus);
+
+  useEffect(() => {
+    const onAutoSaveChanged = (event: Event) => {
+      if (event instanceof CustomEvent && typeof event.detail === 'number') {
+        setAutoSaveMinutes(event.detail);
+      } else {
+        setAutoSaveMinutes(loadImageViewAutoSaveMinutes());
+      }
+    };
+    window.addEventListener(IMAGEVIEW_AUTOSAVE_CHANGED_EVENT, onAutoSaveChanged);
+    return () => window.removeEventListener(IMAGEVIEW_AUTOSAVE_CHANGED_EVENT, onAutoSaveChanged);
+  }, []);
 
   useEffect(() => {
     if (!listeningAction) return;
@@ -542,6 +563,38 @@ export default function SettingsPanel() {
         </div>
 
         <div className="space-y-4 p-4 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] px-3 py-2.5">
+            <div className="space-y-0.5">
+              <label htmlFor="imageview-autosave-minutes" className="block font-semibold text-[var(--text-primary)]">
+                {vi ? 'Tự động lưu CVAT (phút)' : 'CVAT auto-save interval (minutes)'}
+              </label>
+              <p className="text-[11px] text-[var(--text-secondary)]">
+                {vi
+                  ? `Tự động đồng bộ thay đổi box lên server định kỳ (mặc định ${DEFAULT_IMAGEVIEW_AUTOSAVE_MINUTES} phút, nhập 0 = chỉ lưu khi nhấn Ctrl+S).`
+                  : `Periodically sync box edits to server (default ${DEFAULT_IMAGEVIEW_AUTOSAVE_MINUTES} min, 0 = manual Ctrl+S only).`}
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              <input
+                id="imageview-autosave-minutes"
+                type="number"
+                min={MIN_IMAGEVIEW_AUTOSAVE_MINUTES}
+                max={MAX_IMAGEVIEW_AUTOSAVE_MINUTES}
+                step={1}
+                value={autoSaveMinutes}
+                onChange={(event) => {
+                  const next = saveImageViewAutoSaveMinutes(Number(event.target.value));
+                  setAutoSaveMinutes(next);
+                }}
+                aria-label={vi ? 'Tự động lưu CVAT (phút)' : 'CVAT auto-save interval (minutes)'}
+                className="dt-mono w-20 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-right text-xs font-semibold text-[var(--text-primary)]"
+              />
+              <span className="text-[11px] text-[var(--text-secondary)]">
+                {vi ? 'phút' : 'min'}
+              </span>
+            </div>
+          </div>
+
           <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] px-3 py-2.5">
             <div className="space-y-0.5">
               <p className="font-semibold text-[var(--text-primary)]">
