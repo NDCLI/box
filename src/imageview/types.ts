@@ -133,7 +133,15 @@ export interface ViewerSource {
   dispose(): void;
 }
 
+export interface ViewerEditState {
+  count: number;
+  saving: boolean;
+  revision: object;
+}
+
 export interface ViewerHandle {
+  getEditState?: () => ViewerEditState | undefined;
+  savePendingChanges?: () => Promise<boolean>;
   dispose(): void;
   updateAnnotations?: (annotations: ViewerSource['annotations']) => void;
 }

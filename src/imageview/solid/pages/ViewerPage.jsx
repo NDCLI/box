@@ -209,7 +209,15 @@ export default function ViewerPage(props) {
       })
     })
   }
-  props.onRegisterApi?.({ updateAnnotations: updateAnnotationsInPlace })
+  props.onRegisterApi?.({
+    updateAnnotations: updateAnnotationsInPlace,
+    getEditState: () => ({
+      count: dirtySummary().total,
+      saving: syncBusy(),
+      revision: viewerAnnotations(),
+    }),
+    savePendingChanges: () => syncPendingChanges(),
+  })
   const [extractedUrls, setExtractedUrls] = createSignal({})
   const [displayedViewerIndex, setDisplayedViewerIndex] = createSignal(
     props.initialRouteState.index,
@@ -1264,7 +1272,7 @@ export default function ViewerPage(props) {
     }
 
     function onBeforeUnload(event) {
-      if (dirtySummary().total > 0) {
+      if (dirtySummary().total > 0 || syncBusy()) {
         event.preventDefault()
         event.returnValue = ''
       }
@@ -3185,7 +3193,7 @@ export default function ViewerPage(props) {
   }
 
   async function syncPendingChanges({ reason = 'manual' } = {}) {
-    if (syncBusy() || !canEditAnnotations()) return
+    if (syncBusy() || !canEditAnnotations()) return false
     const diff = dirtySummary()
     if (diff.total === 0) {
       if (reason === 'manual') {
@@ -3194,7 +3202,7 @@ export default function ViewerPage(props) {
           text: 'Không có thay đổi chưa lưu.',
         })
       }
-      return
+      return true
     }
 
     setSyncBusy(true)
@@ -3345,11 +3353,13 @@ export default function ViewerPage(props) {
               : `Đã đồng bộ ${diff.total} thay đổi lên CVAT.`,
         })
       })
+      return dirtySummary().total === 0
     } catch (err) {
       setCopyNotice({
         type: 'error',
         text: err instanceof Error ? err.message : String(err),
       })
+      return false
     } finally {
       setSyncBusy(false)
     }
