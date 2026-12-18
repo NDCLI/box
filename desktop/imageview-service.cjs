@@ -94,7 +94,8 @@ function createImageViewService({ cacheDirectory, tokenForServer, fetchImpl = fe
       if (!token) throw new Error('Thiếu PAT CVAT.');
       const base = url.toString().replace(/\/+$/, '').replace(/\/api$/, '') + '/api';
       const scope = crypto.createHash('sha256').update(`${base}\0${token}`).digest('hex');
-      const session = { owner, base, taskId, jobId, token, scope, revision: crypto.createHash('sha256').update(request.revision).digest('hex'),
+      const taskName = typeof request.taskName === 'string' ? request.taskName.slice(0, 200) : '';
+      const session = { owner, base, taskId, taskName, jobId, token, scope, revision: crypto.createHash('sha256').update(request.revision).digest('hex'),
         frames: new Set(request.frames), requests: new Map(), validatedAt: 0, validation: null };
       await authorized(session, true);
       const sessionId = crypto.randomUUID();
@@ -150,7 +151,11 @@ function createImageViewService({ cacheDirectory, tokenForServer, fetchImpl = fe
         const data = Buffer.from(await response.arrayBuffer());
         if (!data.length) throw new Error('CVAT trả ảnh rỗng.');
         controller.signal.throwIfAborted();
-        const write = cache.write(key, { data, contentType }, () => generation === cacheGeneration && !controller.signal.aborted && sessions.has(request.sessionId));
+        const write = cache.write(
+          key,
+          { data, contentType, taskId: session.taskId, taskName: session.taskName },
+          () => generation === cacheGeneration && !controller.signal.aborted && sessions.has(request.sessionId),
+        );
         if (request.requireCache) await write; else await write.catch(() => {});
         controller.signal.throwIfAborted();
         return { data, contentType };
@@ -287,9 +292,15 @@ function createImageViewService({ cacheDirectory, tokenForServer, fetchImpl = fe
     close,
     closeOwner(owner) { for (const [id, session] of sessions) if (session.owner === owner) close(owner, id); },
     async manage(request) {
-      if (request.action === 'clear' || request.action === 'configure') {
+      if (request.action === 'clear' || request.action === 'configure' || request.action === 'clear-task') {
         cacheGeneration++;
+        const targetTaskId = request.action === 'clear-task'
+          ? (Number.isInteger(request.taskId) && request.taskId > 0 ? request.taskId : null)
+          : undefined;
         for (const [id, session] of sessions) {
+          if (request.action === 'clear-task' && targetTaskId !== null && session.taskId !== targetTaskId) {
+            continue;
+          }
           if (session.preload?.state === 'running') {
             session.preload.stopped = true; session.preload.state = 'stopped';
             for (const [key, controller] of session.requests) if (key.startsWith('preload-')) controller.abort();

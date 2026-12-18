@@ -5,7 +5,7 @@ const crypto = require('node:crypto');
 class ImageViewCache {
   constructor(directory) {
     this.directory = directory;
-    this.limitGB = 10;
+    this.limitGB = 100;
     this.entries = new Map();
     this.pins = new Map();
     this.bytes = 0;
@@ -46,7 +46,7 @@ class ImageViewCache {
     await fs.mkdir(this.directory, { recursive: true });
     try {
       const settings = JSON.parse(await fs.readFile(path.join(this.directory, 'settings.json'), 'utf8'));
-      if (Number.isFinite(settings.limitGB) && settings.limitGB >= 0.1 && settings.limitGB <= 100) this.limitGB = settings.limitGB;
+      if (Number.isFinite(settings.limitGB) && settings.limitGB >= 0.1 && settings.limitGB <= 150) this.limitGB = settings.limitGB;
     } catch { /* Default quota on first run. */ }
 
     const indexed = new Map();
@@ -55,7 +55,9 @@ class ImageViewCache {
       if (parsed && parsed.version === 1 && parsed.entries && typeof parsed.entries === 'object' && !Array.isArray(parsed.entries)) {
         for (const [file, meta] of Object.entries(parsed.entries)) {
           if (/^[a-f0-9]{64}\.cache$/.test(file) && meta && Number.isFinite(meta.size) && Number.isFinite(meta.touched)) {
-            indexed.set(file, { size: meta.size, touched: meta.touched });
+            const taskId = Number.isInteger(meta.taskId) && meta.taskId > 0 ? meta.taskId : null;
+            const taskName = typeof meta.taskName === 'string' ? meta.taskName : '';
+            indexed.set(file, { size: meta.size, touched: meta.touched, taskId, taskName });
           }
         }
       }
@@ -87,13 +89,32 @@ class ImageViewCache {
         const chunk = missingFromIndex.slice(i, i + BATCH);
         const stats = await Promise.all(
           chunk.map(async (file) => {
-            try { return { file, stat: await fs.stat(path.join(this.directory, file)) }; }
+            const fullPath = path.join(this.directory, file);
+            try {
+              const stat = await fs.stat(fullPath);
+              let taskId = null;
+              let taskName = '';
+              let handle;
+              try {
+                handle = await fs.open(fullPath, 'r');
+                const probe = Buffer.alloc(Math.min(2048, stat.size));
+                const { bytesRead } = await handle.read(probe, 0, probe.length, 0);
+                const sep = probe.subarray(0, bytesRead).indexOf(10);
+                if (sep > 0) {
+                  const header = JSON.parse(probe.subarray(0, sep).toString('utf8'));
+                  if (Number.isInteger(header.taskId) && header.taskId > 0) taskId = header.taskId;
+                  if (typeof header.taskName === 'string') taskName = header.taskName;
+                }
+              } catch { /* Header metadata is optional on legacy entries. */ }
+              finally { await handle?.close().catch(() => {}); }
+              return { file, stat, taskId, taskName };
+            }
             catch { return null; }
           }),
         );
         for (const item of stats) {
           if (!item) continue;
-          this.entries.set(item.file, { size: item.stat.size, touched: item.stat.mtimeMs });
+          this.entries.set(item.file, { size: item.stat.size, touched: item.stat.mtimeMs, taskId: item.taskId, taskName: item.taskName });
           this.bytes += item.stat.size;
         }
       }
@@ -163,8 +184,15 @@ class ImageViewCache {
   write(key, value, canWrite = () => true) {
     return this.exclusive(async () => {
       if (!canWrite()) return;
-      const header = JSON.stringify({ savedAt: Date.now(), contentType: value.contentType,
-        digest: crypto.createHash('sha256').update(value.data).digest('hex') });
+      const taskId = Number.isInteger(value.taskId) && value.taskId > 0 ? value.taskId : null;
+      const taskName = typeof value.taskName === 'string' ? value.taskName.slice(0, 200) : '';
+      const header = JSON.stringify({
+        savedAt: Date.now(),
+        contentType: value.contentType,
+        digest: crypto.createHash('sha256').update(value.data).digest('hex'),
+        ...(taskId !== null ? { taskId } : {}),
+        ...(taskName ? { taskName } : {}),
+      });
       const buffer = Buffer.concat([Buffer.from(`${header}\n`), value.data]);
       if (buffer.length > this.limitGB * 1024 ** 3) throw new Error('Cache đầy. Tăng giới hạn cache trong Cài đặt để lưu đủ Job.');
       const file = this.filename(key);
@@ -182,7 +210,7 @@ class ImageViewCache {
         if (!canWrite()) return;
         await this.remove(file);
         await fs.rename(temporary, path.join(this.directory, file));
-        this.entries.set(file, { size: buffer.length, touched: Date.now() });
+        this.entries.set(file, { size: buffer.length, touched: Date.now(), taskId, taskName });
         this.bytes += buffer.length;
         this.scheduleIndexSave();
         await this.trim();
@@ -190,13 +218,46 @@ class ImageViewCache {
     });
   }
 
+  summarize() {
+    const byTask = new Map();
+    for (const entry of this.entries.values()) {
+      const taskId = Number.isInteger(entry.taskId) && entry.taskId > 0 ? entry.taskId : null;
+      const existing = byTask.get(taskId);
+      if (existing) {
+        existing.bytes += entry.size;
+        existing.entries += 1;
+        if (!existing.taskName && entry.taskName) existing.taskName = entry.taskName;
+      } else {
+        byTask.set(taskId, {
+          taskId,
+          taskName: entry.taskName || '',
+          bytes: entry.size,
+          entries: 1,
+        });
+      }
+    }
+    const tasks = [...byTask.values()].sort(
+      (a, b) => b.bytes - a.bytes || (a.taskId ?? Number.MAX_SAFE_INTEGER) - (b.taskId ?? Number.MAX_SAFE_INTEGER),
+    );
+    return { bytes: this.bytes, entries: this.entries.size, limitGB: this.limitGB, tasks };
+  }
+
   manage(request) {
     return this.exclusive(async () => {
       if (request.action === 'clear') {
         for (const file of [...this.entries.keys()]) await this.remove(file);
         await this.flushIndex();
+      } else if (request.action === 'clear-task') {
+        const targetTaskId = Number.isInteger(request.taskId) && request.taskId > 0 ? request.taskId : null;
+        for (const [file, entry] of [...this.entries.entries()]) {
+          const entryTaskId = Number.isInteger(entry.taskId) && entry.taskId > 0 ? entry.taskId : null;
+          if (entryTaskId === targetTaskId) {
+            await this.remove(file);
+          }
+        }
+        await this.flushIndex();
       } else if (request.action === 'configure') {
-        if (!Number.isFinite(request.limitGB) || request.limitGB < 0.1 || request.limitGB > 100) throw new Error('Cache phải từ 0.1 đến 100 GB.');
+        if (!Number.isFinite(request.limitGB) || request.limitGB < 0.1 || request.limitGB > 150) throw new Error('Cache phải từ 0.1 đến 150 GB.');
         this.limitGB = request.limitGB;
         const temporary = path.join(this.directory, 'settings.json.tmp');
         await fs.writeFile(temporary, JSON.stringify({ limitGB: this.limitGB }));
@@ -204,7 +265,7 @@ class ImageViewCache {
         await this.trim();
         await this.flushIndex();
       } else if (request.action !== 'info') throw new Error('Thao tác cache không hợp lệ.');
-      return { bytes: this.bytes, entries: this.entries.size, limitGB: this.limitGB };
+      return this.summarize();
     });
   }
 }

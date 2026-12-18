@@ -12,9 +12,44 @@ async function directory() { const value = await mkdtemp(path.join(tmpdir(), 'cv
 afterEach(async () => { vi.useRealTimers(); await Promise.all(directories.splice(0).map(value => rm(value, { recursive: true, force: true }))); });
 
 describe('ImageView disk cache', () => {
-  it('defaults cache limitGB to 10', async () => {
+  it('defaults cache limitGB to 100 and allows configuring up to 150 GB', async () => {
     const cache = new ImageViewCache(await directory());
-    expect((await cache.manage({ action: 'info' })).limitGB).toBe(10);
+    expect((await cache.manage({ action: 'info' })).limitGB).toBe(100);
+    expect((await cache.manage({ action: 'configure', limitGB: 150 })).limitGB).toBe(150);
+    await expect(cache.manage({ action: 'configure', limitGB: 151 })).rejects.toThrow('150');
+  });
+  it('tracks cached images per Task, recovers task metadata from headers, and clears a single Task', async () => {
+    const dir = await directory();
+    const cache = new ImageViewCache(dir);
+    await cache.write('t10-0', { data: Buffer.from('a1'), contentType: 'image/png', taskId: 10, taskName: 'Highway' });
+    await cache.write('t10-1', { data: Buffer.from('a22'), contentType: 'image/png', taskId: 10, taskName: 'Highway' });
+    await cache.write('t20-0', { data: Buffer.from('b111'), contentType: 'image/png', taskId: 20, taskName: 'City' });
+    await cache.write('legacy-0', { data: Buffer.from('old'), contentType: 'image/png' });
+
+    const info = await cache.manage({ action: 'info' });
+    expect(info.entries).toBe(4);
+    expect(info.tasks).toEqual([
+      expect.objectContaining({ taskId: 10, taskName: 'Highway', entries: 2 }),
+      expect.objectContaining({ taskId: 20, taskName: 'City', entries: 1 }),
+      expect.objectContaining({ taskId: null, taskName: '', entries: 1 }),
+    ]);
+
+    // Clear only Task #10 -> Task #20 and legacy remain
+    const afterClear = await cache.manage({ action: 'clear-task', taskId: 10 });
+    expect(afterClear.entries).toBe(2);
+    expect(afterClear.tasks.map((t: { taskId: number | null }) => t.taskId)).toEqual([20, null]);
+    expect(await cache.read('t10-0')).toBeNull();
+    expect((await cache.read('t20-0')).data.toString()).toBe('b111');
+
+    // Rebuilding from disk without index.json preserves taskId/taskName from file headers
+    await rm(path.join(dir, 'index.json'), { force: true });
+    const rebuilt = new ImageViewCache(dir);
+    const rebuiltInfo = await rebuilt.manage({ action: 'info' });
+    expect(rebuiltInfo.entries).toBe(2);
+    expect(rebuiltInfo.tasks).toEqual([
+      expect.objectContaining({ taskId: 20, taskName: 'City', entries: 1 }),
+      expect.objectContaining({ taskId: null, taskName: '', entries: 1 }),
+    ]);
   });
   it('persists and verifies images across restart without writing PATs', async () => {
     const dir = await directory(); const cache = new ImageViewCache(dir);

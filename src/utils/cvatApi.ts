@@ -80,11 +80,11 @@ declare global {
       hasDefaultToken: () => Promise<boolean>;
       saveBackup?: (payload: unknown) => Promise<{ path: string }>;
       openBackupFolder?: () => Promise<void>;
-      viewerOpen?: (request: { serverUrl: string; token: string; taskId: number; jobId?: number; revision: string; frames: number[] }) => Promise<{ sessionId: string }>;
+      viewerOpen?: (request: { serverUrl: string; token: string; taskId: number; taskName?: string; jobId?: number; revision: string; frames: number[] }) => Promise<{ sessionId: string }>;
       viewerFrame?: (request: { sessionId: string; requestId: string; frameId: number; priority: boolean }) => Promise<{ data: Uint8Array; contentType: string }>;
       viewerCancel?: (request: { sessionId: string; requestId: string }) => Promise<void>;
       viewerClose?: (sessionId: string) => Promise<void>;
-      viewerCache?: (request: { action: 'info' | 'clear' | 'configure'; limitGB?: number }) => Promise<{ bytes: number; entries: number; limitGB: number }>;
+      viewerCache?: (request: { action: 'info' | 'clear' | 'clear-task' | 'configure'; limitGB?: number; taskId?: number | null }) => Promise<{ bytes: number; entries: number; limitGB: number; tasks?: { taskId: number | null; taskName: string; bytes: number; entries: number }[] }>;
       viewerPreload?: (sessionId: string, options?: { frames?: number[] }) => Promise<JobCacheProgress>;
       viewerPreloadStatus?: (sessionId: string) => Promise<JobCacheProgress>;
       viewerPrefetchWindow?: (request: { serverUrl: string; token: string; taskId: number; jobId?: number; frameIds: number[] }) => Promise<void>;

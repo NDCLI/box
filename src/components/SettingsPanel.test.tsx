@@ -585,4 +585,59 @@ describe('SettingsPanel updates', () => {
       root.unmount();
     });
   });
+
+  it('shows ImageView cache limit up to 150 GB, per-Task breakdown, and clears individual Task cache', async () => {
+    localStorage.setItem('cvat-tools-locale', 'vi');
+    const viewerCache = vi.fn()
+      .mockResolvedValueOnce({
+        bytes: 2 * 1024 ** 3,
+        entries: 120,
+        limitGB: 100,
+        tasks: [
+          { taskId: 10, taskName: 'Highway', bytes: 1.5 * 1024 ** 3, entries: 90 },
+          { taskId: 20, taskName: 'City', bytes: 0.5 * 1024 ** 3, entries: 30 },
+        ],
+      })
+      .mockResolvedValueOnce({
+        bytes: 0.5 * 1024 ** 3,
+        entries: 30,
+        limitGB: 100,
+        tasks: [{ taskId: 20, taskName: 'City', bytes: 0.5 * 1024 ** 3, entries: 30 }],
+      });
+
+    (window as unknown as { cvatDesktop?: Record<string, unknown> }).cvatDesktop = {
+      viewerCache,
+    };
+
+    const { container, root } = renderSettingsPanel();
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    const limitInput = container.querySelector('input[aria-label="ImageView cache GB"]') as HTMLInputElement;
+    expect(limitInput).not.toBeNull();
+    expect(limitInput.max).toBe('150');
+    expect(limitInput.value).toBe('100');
+
+    const taskList = container.querySelector('[data-testid="imageview-cache-tasks"]')!;
+    expect(taskList).not.toBeNull();
+    expect(taskList.textContent).toContain('Task #10 — Highway');
+    expect(taskList.textContent).toContain('Task #20 — City');
+
+    const clearTask10Btn = container.querySelector('button[aria-label="Xóa cache Task #10 — Highway"]') as HTMLButtonElement;
+    expect(clearTask10Btn).not.toBeNull();
+
+    await act(async () => {
+      clearTask10Btn.click();
+      await Promise.resolve();
+    });
+
+    expect(viewerCache).toHaveBeenLastCalledWith({ action: 'clear-task', limitGB: 100, taskId: 10 });
+    expect(container.textContent).not.toContain('Task #10 — Highway');
+    expect(container.textContent).toContain('Task #20 — City');
+
+    act(() => {
+      root.unmount();
+    });
+  });
 });

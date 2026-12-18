@@ -96,7 +96,15 @@ export function cvatSessionRequest(connection: Extract<CvatConnection, { mode: '
     first ? [first.name, first.width, first.height] : null,
     last ? [last.name, last.width, last.height] : null,
   ]);
-  return { serverUrl: connection.serverUrl, token: connection.token, taskId, jobId, revision, frames: mapped.images.map(image => image.frameId!) };
+  return {
+    serverUrl: connection.serverUrl,
+    token: connection.token,
+    taskId,
+    taskName: payload.task?.name || '',
+    jobId,
+    revision,
+    frames: mapped.images.map(image => image.frameId!),
+  };
 }
 
 function shapeToViewerBox(shape: CvatShape, labelName: string): ViewerBox {
