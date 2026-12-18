@@ -9,4 +9,6 @@ coverage/
 .env*
 token.txt
 desktop/generated/
+src-tauri/target
+src-tauri/gen/schemas
 !.env.example

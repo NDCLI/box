@@ -1,0 +1,29 @@
+[package]
+name = "cvat-tools"
+version = "1.2.66"
+description = "Read CVAT annotations, count bounding boxes, and inspect duplicate boxes."
+edition = "2021"
+
+[lib]
+name = "cvat_tools_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = "2"
+
+[dependencies]
+tauri = { version = "2", features = [] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "gzip", "stream"] }
+sha2 = "0.10"
+hex = "0.4"
+bytes = "1"
+lru = "0.12"
+uuid = { version = "1", features = ["v4"] }
+url = "2"
+open = "5"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = ["Win32_Security_Cryptography", "Win32_Foundation"] }
