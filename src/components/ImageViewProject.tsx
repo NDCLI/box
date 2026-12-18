@@ -1,22 +1,53 @@
 import { useEffect, useRef, useState } from 'react';
 import { Loader2 } from 'lucide-react';
 import type { ViewerHandle, ViewerSource } from '../imageview/types';
+import type { ViewerPayload } from '../imageview/metadata';
 import { translate, useLocale } from '../i18n/LocaleProvider';
 
-function Viewer({ source }: { source: ViewerSource }) {
+function Viewer({ source, viewerPayload }: { source: ViewerSource; viewerPayload?: ViewerPayload }) {
   const { locale } = useLocale();
   const host = useRef<HTMLDivElement>(null);
+  const viewerRef = useRef<ViewerHandle | undefined>(undefined);
+  const latestPayloadRef = useRef<ViewerPayload | undefined>(viewerPayload);
+  latestPayloadRef.current = viewerPayload;
+  const appliedPayloadRef = useRef<ViewerPayload | undefined>(viewerPayload);
   const [error, setError] = useState('');
+
   useEffect(() => {
     let disposed = false;
     let viewer: ViewerHandle | undefined;
+    appliedPayloadRef.current = latestPayloadRef.current;
     void import('../imageview/solid/entry.jsx')
       .then(({ mountViewer }) => {
-        if (!disposed && host.current) viewer = mountViewer(host.current, source, (text: string) => translate(text, locale));
+        if (disposed || !host.current) return;
+        viewer = mountViewer(host.current, source, (text: string) => translate(text, locale));
+        viewerRef.current = viewer;
+        const latest = latestPayloadRef.current;
+        if (latest && latest !== appliedPayloadRef.current && source.updatePayload && viewer.updateAnnotations) {
+          appliedPayloadRef.current = latest;
+          const nextAnnotations = source.updatePayload(latest);
+          if (nextAnnotations) viewer.updateAnnotations(nextAnnotations);
+        }
       })
       .catch((err) => setError(err.message));
-    return () => { disposed = true; viewer?.dispose(); };
+    return () => {
+      disposed = true;
+      viewerRef.current = undefined;
+      viewer?.dispose();
+    };
   }, [source, locale]);
+
+  useEffect(() => {
+    if (!viewerPayload || viewerPayload === appliedPayloadRef.current) return;
+    appliedPayloadRef.current = viewerPayload;
+    if (source.updatePayload && viewerRef.current?.updateAnnotations) {
+      const nextAnnotations = source.updatePayload(viewerPayload);
+      if (nextAnnotations) {
+        viewerRef.current.updateAnnotations(nextAnnotations);
+      }
+    }
+  }, [source, viewerPayload]);
+
   return (
     <>
       {error && (
@@ -32,7 +63,13 @@ function Viewer({ source }: { source: ViewerSource }) {
   );
 }
 
-export default function ImageViewProject({ createSource }: { createSource: () => Promise<ViewerSource> }) {
+export default function ImageViewProject({
+  createSource,
+  viewerPayload,
+}: {
+  createSource: () => Promise<ViewerSource>;
+  viewerPayload?: ViewerPayload;
+}) {
   const { locale } = useLocale();
   const [source, setSource] = useState<ViewerSource | null>(null);
   const [error, setError] = useState('');
@@ -74,7 +111,7 @@ export default function ImageViewProject({ createSource }: { createSource: () =>
         </p>
       )}
       {source ? (
-        <Viewer source={source} />
+        <Viewer source={source} viewerPayload={viewerPayload} />
       ) : (
         !error && (
           <div

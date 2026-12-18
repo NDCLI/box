@@ -443,6 +443,53 @@ function mergeAnnotationsList(list: CvatAnnotations[]): CvatAnnotations {
   return { shapes, tracks };
 }
 
+async function loadCvatTaskAnnotationsPerJob(
+  connection: CvatConnection,
+  taskId: number,
+  onProgress?: (progress: CvatTaskLoadProgress) => void,
+): Promise<CvatAnnotations | null> {
+  if (connection.mode !== 'electron') return null;
+  const scope = cacheScopePrefix(connection);
+  let taskJobs: CvatJobSummary[] = [];
+  try {
+    taskJobs = await listCvatJobs(connection, taskId);
+  } catch {
+    taskJobs = [];
+  }
+  if (taskJobs.length === 0) return null;
+
+  const desktop = window.cvatDesktop;
+  const jobAnnotationsList: CvatAnnotations[] = [];
+  for (let i = 0; i < taskJobs.length; i++) {
+    const job = taskJobs[i];
+    const jobUpdated = job.updated_date ?? '';
+    const cacheKey = scope && jobUpdated ? `${scope}|job:${job.id}|annotations|${jobUpdated}` : null;
+    let hit: CvatAnnotations | null = null;
+    if (cacheKey && desktop?.getDatasetCache) {
+      try {
+        hit = await desktop.getDatasetCache<CvatAnnotations>(cacheKey);
+      } catch {
+        hit = null;
+      }
+    }
+    if (hit) {
+      jobAnnotationsList.push(hit);
+      onProgress?.({ phase: 'jobs', current: i + 1, total: taskJobs.length, jobId: job.id, fromCache: true });
+    } else {
+      onProgress?.({ phase: 'jobs', current: i + 1, total: taskJobs.length, jobId: job.id, fromCache: false });
+      const fresh = await cvatFetch<CvatAnnotations>(connection, `/jobs/${job.id}/annotations`);
+      jobAnnotationsList.push(fresh);
+      if (cacheKey && desktop?.setDatasetCache) {
+        void desktop.setDatasetCache(cacheKey, fresh).catch(() => {});
+      }
+      if (i + 1 < taskJobs.length) {
+        await new Promise((resolve) => setTimeout(resolve, 120));
+      }
+    }
+  }
+  return mergeAnnotationsList(jobAnnotationsList);
+}
+
 export async function loadCvatTaskDataset(
   connection: CvatConnection,
   taskId: number,
@@ -467,48 +514,7 @@ export async function loadCvatTaskDataset(
     () => cvatFetch<CvatImageMeta>(connection, `/tasks/${taskId}/data/meta`),
   );
 
-  let annotations: CvatAnnotations | null = null;
-  if (connection.mode === 'electron') {
-    let taskJobs: CvatJobSummary[] = [];
-    try {
-      taskJobs = await listCvatJobs(connection, taskId);
-    } catch {
-      taskJobs = [];
-    }
-    if (taskJobs.length > 0) {
-      const desktop = window.cvatDesktop;
-      const jobAnnotationsList: CvatAnnotations[] = [];
-      for (let i = 0; i < taskJobs.length; i++) {
-        const job = taskJobs[i];
-        const jobUpdated = job.updated_date ?? '';
-        const cacheKey = scope && jobUpdated ? `${scope}|job:${job.id}|annotations|${jobUpdated}` : null;
-        let hit: CvatAnnotations | null = null;
-        if (cacheKey && desktop?.getDatasetCache) {
-          try {
-            hit = await desktop.getDatasetCache<CvatAnnotations>(cacheKey);
-          } catch {
-            hit = null;
-          }
-        }
-        if (hit) {
-          jobAnnotationsList.push(hit);
-          onProgress?.({ phase: 'jobs', current: i + 1, total: taskJobs.length, jobId: job.id, fromCache: true });
-        } else {
-          onProgress?.({ phase: 'jobs', current: i + 1, total: taskJobs.length, jobId: job.id, fromCache: false });
-          const fresh = await cvatFetch<CvatAnnotations>(connection, `/jobs/${job.id}/annotations`);
-          jobAnnotationsList.push(fresh);
-          if (cacheKey && desktop?.setDatasetCache) {
-            void desktop.setDatasetCache(cacheKey, fresh).catch(() => {});
-          }
-          if (i + 1 < taskJobs.length) {
-            await new Promise((resolve) => setTimeout(resolve, 120));
-          }
-        }
-      }
-      annotations = mergeAnnotationsList(jobAnnotationsList);
-    }
-  }
-
+  let annotations = await loadCvatTaskAnnotationsPerJob(connection, taskId, onProgress);
   if (!annotations) {
     annotations = await cachedDesktopFetch(
       connection,
@@ -545,13 +551,16 @@ export async function refreshCvatAnnotations(
   previous: CVATDataset,
   taskId: number,
   jobId?: number,
+  onProgress?: (progress: CvatTaskLoadProgress) => void,
 ): Promise<CVATDataset> {
   if (!previous.viewerPayload) {
     return jobId
       ? loadCvatJobDataset(connection, taskId, jobId)
-      : loadCvatTaskDataset(connection, taskId);
+      : loadCvatTaskDataset(connection, taskId, onProgress);
   }
-  const annotations = await getAnnotations(connection, taskId, jobId);
+  const annotations = jobId != null
+    ? await getAnnotations(connection, taskId, jobId)
+    : (await loadCvatTaskAnnotationsPerJob(connection, taskId, onProgress)) ?? await getAnnotations(connection, taskId);
   return rebuildCvatDatasetFromPayload(previous, {
     ...previous.viewerPayload,
     annotations,

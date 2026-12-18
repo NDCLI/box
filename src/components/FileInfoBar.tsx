@@ -25,6 +25,7 @@ interface FileInfoBarProps {
   onClose: () => void;
   onRefreshJob?: () => void;
   isRefreshingJob?: boolean;
+  refreshProgressText?: string;
   cvatScope?: 'Job' | 'Task';
   onOpenBackupFolder?: () => void;
   onSaveToDrive?: () => void;
@@ -40,6 +41,7 @@ export default function FileInfoBar({
   onClose,
   onRefreshJob,
   isRefreshingJob = false,
+  refreshProgressText = '',
   cvatScope = 'Job',
   onOpenBackupFolder,
   onSaveToDrive,
@@ -166,7 +168,7 @@ export default function FileInfoBar({
             className="dt-btn dt-btn-primary dt-btn-sm"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${isRefreshingJob ? 'animate-spin' : ''}`} />
-            {isRefreshingJob ? 'Đang tải lại…' : `Tải lại ${cvatScope}`}
+            {isRefreshingJob ? (refreshProgressText || 'Đang tải lại…') : `Tải lại ${cvatScope}`}
           </button>
         )}
 

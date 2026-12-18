@@ -1,4 +1,5 @@
 import type { CvatShapePayload } from '../types';
+import type { ViewerPayload } from './metadata';
 
 export interface ViewerImage {
   id: string;
@@ -127,8 +128,12 @@ export interface ViewerSource {
   restoreBoxes?: (request: RestoreBoxesRequest) => Promise<RestoreBoxesResult>;
   deleteBoxes?: (request: DeleteBoxesRequest) => Promise<DeleteBoxesResult>;
   preloadFrames?: (frames?: number[]) => Promise<void>;
+  updatePayload?: (payload: ViewerPayload) => ViewerSource['annotations'] | null;
   getImage(key: string, options: { signal: AbortSignal; priority: boolean }): Promise<Blob>;
   dispose(): void;
 }
 
-export interface ViewerHandle { dispose(): void }
+export interface ViewerHandle {
+  dispose(): void;
+  updateAnnotations?: (annotations: ViewerSource['annotations']) => void;
+}

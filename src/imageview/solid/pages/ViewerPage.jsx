@@ -167,25 +167,49 @@ export default function ViewerPage(props) {
     }
   }
   const syncedBoxesById = new Map()
-  for (const [key, ann] of Object.entries(props.source.annotations?.images || {})) {
-    const matchedImg =
-      imageByAnnotationKey.get(key) ??
-      (props.source.images || []).find(
-        (candidate) => findAnnotationKey(candidate, props.source.annotations.images, props.source.annotations.lookupById, props.source.annotations.lookupByName) === key,
-      )
-    if (matchedImg && !imageByAnnotationKey.has(key)) {
-      imageByAnnotationKey.set(key, matchedImg)
-    }
-    for (const box of ann?.boxes || []) {
-      if (Number.isInteger(box?.serverShapeId)) {
-        syncedBoxesById.set(box.serverShapeId, {
-          imageKey: key,
-          image: matchedImg ?? { id: key, key, name: key, width: ann.width || 0, height: ann.height || 0 },
-          box: { ...box },
-        })
+  function rebuildSyncedBoxesFromAnnotations(anns) {
+    syncedBoxesById.clear()
+    for (const [key, ann] of Object.entries(anns?.images || {})) {
+      const matchedImg =
+        imageByAnnotationKey.get(key) ??
+        (props.source.images || []).find(
+          (candidate) => findAnnotationKey(candidate, anns.images, anns.lookupById, anns.lookupByName) === key,
+        )
+      if (matchedImg && !imageByAnnotationKey.has(key)) {
+        imageByAnnotationKey.set(key, matchedImg)
+      }
+      for (const box of ann?.boxes || []) {
+        if (Number.isInteger(box?.serverShapeId)) {
+          syncedBoxesById.set(box.serverShapeId, {
+            imageKey: key,
+            image: matchedImg ?? { id: key, key, name: key, width: ann.width || 0, height: ann.height || 0 },
+            box: { ...box },
+          })
+        }
       }
     }
   }
+  rebuildSyncedBoxesFromAnnotations(props.source.annotations)
+
+  function updateAnnotationsInPlace(nextAnnotations) {
+    if (!nextAnnotations) return
+    cancelActiveResize()
+    cancelActiveMarquee()
+    batch(() => {
+      setSelectedBoxIndices([])
+      setHoveredBoxIndex(null)
+      setUndoStack([])
+      setRedoStack([])
+      setViewerAnnotations(nextAnnotations)
+      rebuildSyncedBoxesFromAnnotations(nextAnnotations)
+      setSyncedRevision((r) => r + 1)
+      setCopyNotice({
+        type: 'info',
+        text: 'Đã cập nhật annotation mới từ CVAT.',
+      })
+    })
+  }
+  props.onRegisterApi?.({ updateAnnotations: updateAnnotationsInPlace })
   const [extractedUrls, setExtractedUrls] = createSignal({})
   const [displayedViewerIndex, setDisplayedViewerIndex] = createSignal(
     props.initialRouteState.index,

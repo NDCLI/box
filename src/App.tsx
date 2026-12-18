@@ -73,6 +73,7 @@ export default function App() {
   const [isPreviewOpen, setIsPreviewOpen] = useState(false);
   const [isDriveUploadOpen, setIsDriveUploadOpen] = useState(false);
   const [isRefreshingJob, setIsRefreshingJob] = useState(false);
+  const [refreshProgressLabel, setRefreshProgressLabel] = useState('');
   const [pendingDelete, setPendingDelete] = useState<PendingDeletePayload | null>(null);
   const [isDeletingShapes, setIsDeletingShapes] = useState(false);
   const [sourceRevision, setSourceRevision] = useState(0);
@@ -352,6 +353,7 @@ export default function App() {
     setProject('count');
     setImageViewVisited(false);
     setIsRefreshingJob(false);
+    setRefreshProgressLabel('');
     setPendingDelete(null);
     fp.resetState();
     setCvatFrameSource(null);
@@ -371,22 +373,39 @@ export default function App() {
     const requestId = ++refreshRequest.current;
     const { connection, taskId, jobId } = cvatFrameSource;
     setIsRefreshingJob(true);
+    setRefreshProgressLabel('');
     fp.setError(null);
     fp.setSuccessMsg(null);
     try {
-      const dataset = fp.dataset?.viewerPayload
-        ? await refreshCvatAnnotations(connection, fp.dataset, taskId, jobId)
+      const hasPayload = Boolean(fp.dataset?.viewerPayload);
+      const onProgress = (progress: { phase: string; current: number; total: number }) => {
+        if (refreshRequest.current !== requestId) return;
+        if (progress.phase === 'jobs' && progress.total > 0) {
+          setRefreshProgressLabel(locale === 'vi'
+            ? `Đang tải lại (${progress.current}/${progress.total})…`
+            : `Refreshing (${progress.current}/${progress.total})…`);
+        }
+      };
+      const dataset = hasPayload
+        ? await refreshCvatAnnotations(connection, fp.dataset!, taskId, jobId, onProgress)
         : jobId
           ? await loadCvatJobDataset(connection, taskId, jobId)
-          : await loadCvatTaskDataset(connection, taskId);
+          : await loadCvatTaskDataset(connection, taskId, onProgress);
       if (refreshRequest.current !== requestId) return;
-      fp.loadDataset(dataset);
+      if (hasPayload) {
+        fp.syncDataset(dataset);
+      } else {
+        fp.loadDataset(dataset);
+      }
     } catch (err) {
       if (refreshRequest.current === requestId) {
         fp.setError(err instanceof Error ? err.message : 'Không thể tải lại annotation từ CVAT.');
       }
     } finally {
-      if (refreshRequest.current === requestId) setIsRefreshingJob(false);
+      if (refreshRequest.current === requestId) {
+        setIsRefreshingJob(false);
+        setRefreshProgressLabel('');
+      }
     }
   };
 
@@ -690,6 +709,7 @@ export default function App() {
               onRefreshJob={cvatFrameSource ? handleRefreshJob : undefined}
               cvatScope={cvatFrameSource?.jobId ? 'Job' : 'Task'}
               isRefreshingJob={isRefreshingJob}
+              refreshProgressText={refreshProgressLabel}
               onSaveToDrive={canSaveToDrive ? () => { flushPendingDatasetSync(); setIsDriveUploadOpen(true); } : undefined}
               onOpenBackupFolder={project === 'count' && isDesktopJob ? () => void window.cvatDesktop?.openBackupFolder?.() : undefined}
             />
@@ -698,7 +718,7 @@ export default function App() {
           {fp.dataset && imageViewVisited && (
             <div className="imageview-pane" hidden={project !== 'imageview'}>
               <Suspense fallback={<p className="text-xs text-[var(--text-secondary)]">Đang mở ImageView…</p>}>
-                <ImageViewProject createSource={createSharedViewerSource} />
+                <ImageViewProject createSource={createSharedViewerSource} viewerPayload={fp.dataset?.viewerPayload} />
               </Suspense>
             </div>
           )}

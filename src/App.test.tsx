@@ -134,7 +134,7 @@ describe('CVAT Job session', () => {
     expect(container.querySelector('.app-file-bar')?.textContent).toContain('task-10.json');
     await click('Tải lại Task');
     expect(loadCvatTaskDataset).toHaveBeenCalledTimes(2);
-    expect(loadCvatTaskDataset).toHaveBeenLastCalledWith(expect.objectContaining({ token: 'test-token' }), 10);
+    expect(loadCvatTaskDataset).toHaveBeenLastCalledWith(expect.objectContaining({ token: 'test-token' }), 10, expect.any(Function));
     expect(loadCvatJobDataset).not.toHaveBeenCalled();
     await click('Đóng Task');
     expect([...container.querySelectorAll('select')].some(select => select.value === '10')).toBe(true);

@@ -3587,4 +3587,55 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
     expect(preloadFrames).toHaveBeenCalledTimes(1);
     expect(preloadFrames).toHaveBeenCalledWith([2, 3]);
   });
+
+  it('updates annotations in-place via handle.updateAnnotations without reloading images or resetting zoom/index', async () => {
+    const { source } = createMockSource(2);
+    handle = mountViewer(host, source);
+    await flush();
+
+    const shadow = host.shadowRoot!;
+    (shadow.querySelector('.box-toggle-btn') as HTMLButtonElement).click();
+    (shadow.querySelector('[aria-label="Phóng to"]') as HTMLButtonElement).click();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    await flush();
+
+    const zoomBefore = (shadow.querySelector('.viewer-zoom-value') as HTMLButtonElement).textContent;
+    const getImageCallsBefore = (source.getImage as ReturnType<typeof vi.fn>).mock.calls.length;
+    expect(shadow.querySelectorAll('svg rect:not(.resize-handle)').length).toBe(1);
+    expect((shadow.querySelector('svg text') as SVGTextElement).textContent).toBe('car');
+
+    handle.updateAnnotations?.({
+      labels: source.annotations.labels,
+      images: {
+        '0': {
+          id: 0,
+          width: 200,
+          height: 200,
+          boxes: [
+            {
+              serverShapeId: 99,
+              label: 'person',
+              labelId: 2,
+              xtl: 30,
+              ytl: 30,
+              xbr: 90,
+              ybr: 90,
+              serverPayload: { id: 99, label_id: 2, frame: 0, type: 'rectangle', points: [30, 30, 90, 90] },
+            },
+          ],
+        },
+        '1': { id: 1, width: 200, height: 200, boxes: [] },
+      },
+    });
+    await flush();
+
+    expect((source.getImage as ReturnType<typeof vi.fn>).mock.calls.length).toBe(getImageCallsBefore);
+    expect((shadow.querySelector('.viewer-zoom-value') as HTMLButtonElement).textContent).toBe(zoomBefore);
+    expect(shadow.textContent).toContain('1 / 2');
+    expect((shadow.querySelector('svg text') as SVGTextElement).textContent).toBe('person');
+    const updatedRect = shadow.querySelector('svg rect:not(.resize-handle)') as SVGRectElement;
+    expect(updatedRect.getAttribute('width')).toBe('60');
+    expect(updatedRect.getAttribute('height')).toBe('60');
+    expect(shadow.querySelector('.viewer-save-btn')?.textContent).toBe('Lưu');
+  });
 });

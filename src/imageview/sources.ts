@@ -416,6 +416,13 @@ export async function createCvatSource(
       if (disposed) return;
       await desktop.viewerPreload?.(sessionId, frames ? { frames } : undefined);
     },
+    updatePayload: (nextPayload: ViewerPayload) => {
+      if (nextPayload.annotations === payload.annotations) {
+        return null;
+      }
+      payload.annotations = nextPayload.annotations;
+      return mapViewerPayload(payload).annotations;
+    },
     getImage: (key, options) => {
       if (disposed) return Promise.reject(new DOMException('Session closed', 'AbortError'));
       const requestId = crypto.randomUUID();

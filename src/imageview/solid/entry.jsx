@@ -171,7 +171,8 @@ export function mountViewer(host, source, translate = text => text) {
   const element = document.createElement('div')
   element.style.height = '100%'
   shadow.append(style, element)
-  const dispose = render(() => <ViewerPage source={source} initialRouteState={{ index: source.initialIndex || 0 }} />, element)
+  let viewerApi = null
+  const dispose = render(() => <ViewerPage source={source} initialRouteState={{ index: source.initialIndex || 0 }} onRegisterApi={(api) => { viewerApi = api }} />, element)
   const originals = new WeakMap()
   const attrOriginals = new WeakMap()
   const localize = () => {
@@ -201,5 +202,8 @@ export function mountViewer(host, source, translate = text => text) {
   const observer = new MutationObserver(localize)
   observer.observe(element, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['title', 'placeholder', 'aria-label'] })
   localize()
-  return { dispose: () => { observer.disconnect(); dispose(); shadow.replaceChildren() } }
+  return {
+    dispose: () => { observer.disconnect(); dispose(); shadow.replaceChildren() },
+    updateAnnotations: (nextAnnotations) => viewerApi?.updateAnnotations?.(nextAnnotations),
+  }
 }
