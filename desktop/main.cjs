@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Menu, shell, ipcMain } = require('electron');
+const { app, BrowserWindow, Menu, shell, ipcMain, dialog } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs/promises');
 const physicalFs = require('original-fs').promises;
@@ -466,6 +466,20 @@ function createWindow() {
   mainWindow.setMenuBarVisibility(false);
   mainWindow.on('page-title-updated', (event) => event.preventDefault());
   mainWindow.once('ready-to-show', () => mainWindow.show());
+
+  mainWindow.webContents.on('will-prevent-unload', (event) => {
+    const stay = dialog.showMessageBoxSync(mainWindow, {
+      type: 'warning',
+      title: APP_TITLE,
+      message: 'ImageView có thay đổi chưa lưu / Unsaved ImageView changes',
+      detail: 'Chọn Ở lại để lưu bằng Ctrl+S. / Stay to save with Ctrl+S.',
+      buttons: ['Ở lại / Stay', 'Rời đi không lưu / Leave without saving'],
+      defaultId: 0,
+      cancelId: 0,
+    });
+    // Electron uses preventDefault here to override the renderer's unload veto.
+    if (stay === 1) event.preventDefault();
+  });
 
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
     if (isExternalUrl(url)) void shell.openExternal(url);

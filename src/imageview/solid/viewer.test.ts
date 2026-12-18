@@ -223,11 +223,20 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
     expect(shadow.querySelectorAll('svg rect').length).toBe(2); // 2 boxes (no auto-select)
     expect(shadow.querySelector('.viewer-save-btn')?.textContent).toContain('Lưu (1)');
 
+    expect(handle?.getEditState?.()).toMatchObject({ count: 1, saving: false });
+    const dirtyUnload = new Event('beforeunload', { cancelable: true });
+    window.dispatchEvent(dirtyUnload);
+    expect(dirtyUnload.defaultPrevented).toBe(true);
+
     // Undo draw via Ctrl+Z -> removes local drawn box without calling server
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', ctrlKey: true, bubbles: true, composed: true }));
     await flush();
     expect(deleteBoxes).not.toHaveBeenCalled();
     expect(shadow.querySelectorAll('svg rect').length).toBe(1);
+    expect(handle?.getEditState?.()?.count).toBe(0);
+    const cleanUnload = new Event('beforeunload', { cancelable: true });
+    window.dispatchEvent(cleanUnload);
+    expect(cleanUnload.defaultPrevented).toBe(false);
 
     // Redo draw via Ctrl+Y -> restores local drawn box without calling server
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'y', ctrlKey: true, bubbles: true, composed: true }));

@@ -31,6 +31,10 @@ import { LayoutDashboard, CarFront, Settings, Images, House, ChevronsLeft, Chevr
 import SettingsPanel from './components/SettingsPanel';
 import DriveUploadModal from './components/DriveUploadModal';
 import { createCvatSource, createZipSource } from './imageview/sources';
+import type { ViewerHandle } from './imageview/types';
+import UnsavedChangesDialog from './components/ui/UnsavedChangesDialog';
+
+type ViewerAction = 'close' | 'refresh';
 
 interface PendingDeletePayload {
   confirmation: DeleteConfirmationState;
@@ -79,6 +83,13 @@ export default function App() {
   const [sourceRevision, setSourceRevision] = useState(0);
   const refreshRequest = useRef(0);
   const restorePreviewFrameRef = useRef<string | null>(null);
+  const imageViewerRef = useRef<ViewerHandle | undefined>(undefined);
+  const [pendingViewerAction, setPendingViewerAction] = useState<{
+    action: ViewerAction; count: number;
+  } | null>(null);
+  const [savingBeforeAction, setSavingBeforeAction] = useState(false);
+  const [viewerActionError, setViewerActionError] = useState('');
+  const actionSavingRef = useRef(false);
 
   useEffect(() => window.cvatDesktop?.onUpdateAvailable?.(({ version }) => {
     setAvailableUpdate(version);
@@ -368,7 +379,7 @@ export default function App() {
     restorePreviewFrameRef.current = null;
   }, [fp]);
 
-  const handleRefreshJob = async () => {
+  const handleRefreshJob = async (discardedRevision?: object) => {
     if (!cvatFrameSource || isRefreshingJob) return;
     const requestId = ++refreshRequest.current;
     const { connection, taskId, jobId } = cvatFrameSource;
@@ -392,6 +403,13 @@ export default function App() {
           ? await loadCvatJobDataset(connection, taskId, jobId)
           : await loadCvatTaskDataset(connection, taskId, onProgress);
       if (refreshRequest.current !== requestId) return;
+      const now = imageViewerRef.current?.getEditState?.();
+      if (now && (now.saving || (now.count > 0 && now.revision !== discardedRevision))) {
+        fp.setError(locale === 'vi'
+          ? 'Đã dừng tải lại để giữ các thay đổi mới trong ImageView.'
+          : 'Reload stopped to preserve new ImageView edits.');
+        return;
+      }
       if (hasPayload) {
         fp.syncDataset(dataset);
       } else {
@@ -427,6 +445,62 @@ export default function App() {
     if (!fp.dataset) return;
     detection.setSelectedLabels(fp.dataset.labels);
   }, [fp.dataset, detection]);
+
+  const applyViewerAction = (action: ViewerAction, discardedRevision?: object) => {
+    if (action === 'close') handleReset();
+    else void handleRefreshJob(discardedRevision);
+  };
+
+  const requestViewerAction = (action: ViewerAction) => {
+    const state = imageViewerRef.current?.getEditState?.();
+    if (pendingViewerAction || actionSavingRef.current) return;
+    if (state?.saving) {
+      fp.setError(locale === 'vi' ? 'ImageView đang lưu. Hãy đợi lưu xong rồi thử lại.' : 'ImageView is saving. Wait for it to finish and try again.');
+      return;
+    }
+    if (!state?.count) {
+      applyViewerAction(action);
+      return;
+    }
+    setViewerActionError('');
+    setPendingViewerAction({ action, count: state.count });
+  };
+
+  const resolveViewerAction = async (choice: 'cancel' | 'discard' | 'save') => {
+    if (!pendingViewerAction || actionSavingRef.current) return;
+    const { action } = pendingViewerAction;
+    if (choice === 'cancel') {
+      setPendingViewerAction(null);
+      return;
+    }
+    const viewer = imageViewerRef.current;
+    const state = viewer?.getEditState?.();
+    if (state?.saving) {
+      setViewerActionError(locale === 'vi' ? 'ImageView đang lưu. Hãy đợi lưu xong rồi thử lại.' : 'ImageView is saving. Wait for it to finish and try again.');
+      return;
+    }
+    if (choice === 'save' && state?.count) {
+      actionSavingRef.current = true;
+      setSavingBeforeAction(true);
+      setViewerActionError('');
+      try {
+        const saved = await viewer?.savePendingChanges?.();
+        if (!saved || imageViewerRef.current !== viewer || viewer?.getEditState?.()?.count) {
+          throw new Error('Unsaved ImageView edits');
+        }
+      } catch {
+        setViewerActionError(locale === 'vi'
+          ? 'Chưa lưu hết thay đổi. Hãy thử lưu lại hoặc chọn Hủy.'
+          : 'Not all changes were saved. Try saving again or cancel.');
+        return;
+      } finally {
+        actionSavingRef.current = false;
+        setSavingBeforeAction(false);
+      }
+    }
+    setPendingViewerAction(null);
+    applyViewerAction(action, choice === 'discard' ? state?.revision : undefined);
+  };
 
   // ── Download cleaned XML (preserved) ──
   const handleDownloadCleanedXML = useCallback(() => {
@@ -705,8 +779,8 @@ export default function App() {
               xmlFilesInZip={fp.xmlFilesInZip}
               selectedXmlPath={fp.selectedXmlPath}
               onXmlPathChange={fp.handleXmlPathChange}
-              onClose={handleReset}
-              onRefreshJob={cvatFrameSource ? handleRefreshJob : undefined}
+              onClose={() => requestViewerAction('close')}
+              onRefreshJob={cvatFrameSource ? () => requestViewerAction('refresh') : undefined}
               cvatScope={cvatFrameSource?.jobId ? 'Job' : 'Task'}
               isRefreshingJob={isRefreshingJob}
               refreshProgressText={refreshProgressLabel}
@@ -718,7 +792,7 @@ export default function App() {
           {fp.dataset && imageViewVisited && (
             <div className="imageview-pane" hidden={project !== 'imageview'}>
               <Suspense fallback={<p className="text-xs text-[var(--text-secondary)]">Đang mở ImageView…</p>}>
-                <ImageViewProject createSource={createSharedViewerSource} viewerPayload={fp.dataset?.viewerPayload} />
+                <ImageViewProject createSource={createSharedViewerSource} viewerPayload={fp.dataset?.viewerPayload} viewerRef={imageViewerRef} />
               </Suspense>
             </div>
           )}
@@ -834,6 +908,17 @@ export default function App() {
       )}
 
       {/* Desktop Destructive Confirmation Dialog */}
+      {pendingViewerAction && (
+        <UnsavedChangesDialog
+          locale={locale}
+          action={pendingViewerAction.action}
+          count={pendingViewerAction.count}
+          saving={savingBeforeAction}
+          error={viewerActionError}
+          onChoose={(choice) => void resolveViewerAction(choice)}
+        />
+      )}
+
       <ConfirmDialog
         confirmation={pendingDelete?.confirmation ?? null}
         locale={locale}

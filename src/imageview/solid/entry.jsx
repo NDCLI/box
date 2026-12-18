@@ -205,5 +205,7 @@ export function mountViewer(host, source, translate = text => text) {
   return {
     dispose: () => { observer.disconnect(); dispose(); shadow.replaceChildren() },
     updateAnnotations: (nextAnnotations) => viewerApi?.updateAnnotations?.(nextAnnotations),
+    getEditState: () => viewerApi?.getEditState(),
+    savePendingChanges: async () => (await viewerApi?.savePendingChanges()) === true,
   }
 }

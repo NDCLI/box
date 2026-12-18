@@ -5,8 +5,26 @@ import App from './App';
 import { LocaleProvider } from './i18n/LocaleProvider';
 import { listCvatJobs, listCvatTasks, loadCvatJobDataset, loadCvatTaskDataset } from './utils/cvatApi';
 import type { CVATDataset } from './types';
+import type { ViewerHandle } from './imageview/types';
+import { useEffect, type RefObject } from 'react';
 
-vi.mock('./components/ImageViewProject', () => ({ default: () => <section aria-label="ImageView">Shared viewer</section> }));
+// jsdom does not implement native modal dialog methods.
+Object.defineProperties(HTMLDialogElement.prototype, {
+  showModal: { configurable: true, value(this: HTMLDialogElement) { this.setAttribute('open', ''); } },
+  close: { configurable: true, value(this: HTMLDialogElement) { this.removeAttribute('open'); } },
+});
+
+const viewer = vi.hoisted(() => ({ getEditState: vi.fn(), savePendingChanges: vi.fn(), dispose: vi.fn() }));
+
+vi.mock('./components/ImageViewProject', () => ({
+  default: ({ viewerRef }: { viewerRef: RefObject<ViewerHandle | undefined> }) => {
+    useEffect(() => {
+      viewerRef.current = viewer;
+      return () => { viewerRef.current = undefined; };
+    }, [viewerRef]);
+    return <section aria-label="ImageView">Shared viewer</section>;
+  },
+}));
 
 vi.mock('./utils/cvatApi', () => ({
   listCvatTasks: vi.fn(),
@@ -140,6 +158,75 @@ describe('CVAT Job session', () => {
     expect([...container.querySelectorAll('select')].some(select => select.value === '10')).toBe(true);
     expect(listCvatTasks).toHaveBeenCalledTimes(1);
     expect(listCvatJobs).toHaveBeenCalledTimes(1);
+  });
+
+  it('warns before refreshing or closing a dirty Job and keeps it open on cancel', async () => {
+    await openJob();
+    await click('ImageView');
+    viewer.getEditState.mockReturnValue({ count: 2, saving: false, revision: {} });
+
+    await click('Tải lại Job');
+    expect(container.querySelector('dialog[open]')?.textContent).toContain('2 unsaved changes');
+    await click('Cancel');
+    expect(loadCvatJobDataset).toHaveBeenCalledTimes(1);
+
+    await click('Đóng Job');
+    expect(container.querySelector('dialog[open]')).not.toBeNull();
+    await click('Cancel');
+    expect(container.querySelector('.app-file-bar')).not.toBeNull();
+    expect(viewer.savePendingChanges).not.toHaveBeenCalled();
+
+    await click('Đóng Job');
+    await click('Continue without saving');
+    expect(container.querySelector('.app-file-bar')).toBeNull();
+    expect(viewer.savePendingChanges).not.toHaveBeenCalled();
+  });
+
+  it('does not reload after a failed save and reloads only after saving successfully', async () => {
+    await openJob();
+    await click('ImageView');
+    viewer.getEditState.mockReturnValue({ count: 1, saving: false, revision: {} });
+    viewer.savePendingChanges.mockResolvedValueOnce(false);
+
+    await click('Tải lại Job');
+    await click('Save and reload');
+    expect(container.querySelector('dialog[open] [role=alert]')?.textContent).toContain('Not all changes were saved');
+    expect(loadCvatJobDataset).toHaveBeenCalledTimes(1);
+
+    viewer.savePendingChanges.mockImplementationOnce(async () => {
+      viewer.getEditState.mockReturnValue({ count: 0, saving: false, revision: {} });
+      return true;
+    });
+    await click('Save and reload');
+    expect(container.querySelector('dialog')).toBeNull();
+    expect(loadCvatJobDataset).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps edits made while a refresh is loading, even after discarding older edits', async () => {
+    await openJob();
+    await click('ImageView');
+    viewer.getEditState.mockReturnValue({ count: 1, saving: false, revision: {} });
+    let finish!: (value: CVATDataset) => void;
+    vi.mocked(loadCvatJobDataset).mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    await click('Tải lại Job');
+    await click('Continue without saving');
+
+    viewer.getEditState.mockReturnValue({ count: 2, saving: false, revision: {} });
+    await act(async () => finish(dataset('late-job.json')));
+    expect(container.querySelector('.app-file-bar')?.textContent).toContain('job-101.json');
+    expect(container.textContent).toContain('Reload stopped');
+  });
+
+  it('does not close or refresh a Job while ImageView is saving', async () => {
+    await openJob();
+    await click('ImageView');
+    viewer.getEditState.mockReturnValue({ count: 1, saving: true, revision: {} });
+    await click('Tải lại Job');
+    await click('Đóng Job');
+    expect(container.querySelector('dialog')).toBeNull();
+    expect(container.textContent).toContain('ImageView is saving');
+    expect(container.querySelector('.app-file-bar')).not.toBeNull();
+    expect(loadCvatJobDataset).toHaveBeenCalledTimes(1);
   });
 
   it('opens DriveUploadModal from FileInfoBar and uploads CVAT 1.1 zip to Google Drive', async () => {

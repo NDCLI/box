@@ -1,13 +1,18 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type RefObject } from 'react';
 import { Loader2 } from 'lucide-react';
 import type { ViewerHandle, ViewerSource } from '../imageview/types';
 import type { ViewerPayload } from '../imageview/metadata';
 import { translate, useLocale } from '../i18n/LocaleProvider';
 
-function Viewer({ source, viewerPayload }: { source: ViewerSource; viewerPayload?: ViewerPayload }) {
+type ViewerRef = RefObject<ViewerHandle | undefined>;
+
+function Viewer({ source, viewerPayload, viewerRef }: {
+  source: ViewerSource;
+  viewerPayload?: ViewerPayload;
+  viewerRef: ViewerRef;
+}) {
   const { locale } = useLocale();
   const host = useRef<HTMLDivElement>(null);
-  const viewerRef = useRef<ViewerHandle | undefined>(undefined);
   const latestPayloadRef = useRef<ViewerPayload | undefined>(viewerPayload);
   latestPayloadRef.current = viewerPayload;
   const appliedPayloadRef = useRef<ViewerPayload | undefined>(viewerPayload);
@@ -66,9 +71,11 @@ function Viewer({ source, viewerPayload }: { source: ViewerSource; viewerPayload
 export default function ImageViewProject({
   createSource,
   viewerPayload,
+  viewerRef,
 }: {
   createSource: () => Promise<ViewerSource>;
   viewerPayload?: ViewerPayload;
+  viewerRef: ViewerRef;
 }) {
   const { locale } = useLocale();
   const [source, setSource] = useState<ViewerSource | null>(null);
@@ -111,7 +118,7 @@ export default function ImageViewProject({
         </p>
       )}
       {source ? (
-        <Viewer source={source} viewerPayload={viewerPayload} />
+        <Viewer source={source} viewerPayload={viewerPayload} viewerRef={viewerRef} />
       ) : (
         !error && (
           <div
