@@ -17,36 +17,39 @@ jobs:
         with:
           node-version: 22
           cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
       - run: npm ci
       - run: npm run lint
-      - run: npm run desktop:build
-      - run: node desktop/prepare-default-token.cjs
-      - run: node desktop/prepare-default-tokens.cjs
-      - name: Build portable package with retries
-        shell: pwsh
-        run: |
-          for ($attempt = 1; $attempt -le 5; $attempt++) {
-            npx electron-builder --win portable --x64 --publish never
-            if ($LASTEXITCODE -eq 0) { exit 0 }
-            if ($attempt -eq 5) { exit $LASTEXITCODE }
-            $delay = 10 * $attempt
-            Write-Host "Portable build failed; retrying in $delay seconds (attempt $($attempt + 1)/5)."
-            Start-Sleep -Seconds $delay
-          }
-      - name: Create checksum
+      - run: npm test
+      - run: npm run tauri:build
+      - name: Package portable and zip artifacts with checksums
         shell: pwsh
         run: |
           $version = $env:GITHUB_REF_NAME -replace '^v', ''
-          $file = "release/windows/CVAT-Tools-$version-portable-win-x64.exe"
+          $outDir = "release/windows"
+          New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+
+          $exeSource = "src-tauri/target/release/cvat-tools.exe"
+          $file = "$outDir/CVAT-Tools-$version-portable-win-x64.exe"
+          Copy-Item $exeSource $file -Force
           $hash = (Get-FileHash $file -Algorithm SHA256).Hash.ToLower()
           "$hash  $(Split-Path $file -Leaf)" | Set-Content "$file.sha256" -NoNewline
-          $legacyFile = "release/windows/CVAT-Box-Counter-$version-portable-win-x64.exe"
-          Copy-Item $file $legacyFile
+
+          $legacyFile = "$outDir/CVAT-Box-Counter-$version-portable-win-x64.exe"
+          Copy-Item $file $legacyFile -Force
           $legacyHash = (Get-FileHash $legacyFile -Algorithm SHA256).Hash.ToLower()
           "$legacyHash  $(Split-Path $legacyFile -Leaf)" | Set-Content "$legacyFile.sha256" -NoNewline
-          $zip = "release/windows/CVAT-Tools-$version-win-x64.zip"
-          Copy-Item "release/windows/win-unpacked/CVAT Tools.exe" "release/windows/win-unpacked/CVAT Box Counter & Duplicate Inspector.exe"
-          Compress-Archive -Path release/windows/win-unpacked/* -DestinationPath $zip
+
+          $zipStaging = "$outDir/zip-staging"
+          New-Item -ItemType Directory -Force -Path $zipStaging | Out-Null
+          Copy-Item $exeSource "$zipStaging/Cvat Tools.exe" -Force
+          Copy-Item $exeSource "$zipStaging/CVAT Tools.exe" -Force
+          Copy-Item $exeSource "$zipStaging/CVAT Box Counter & Duplicate Inspector.exe" -Force
+          $zip = "$outDir/CVAT-Tools-$version-win-x64.zip"
+          Compress-Archive -Path "$zipStaging/*" -DestinationPath $zip -Force
           $zipHash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
           "$zipHash  $(Split-Path $zip -Leaf)" | Set-Content "$zip.sha256" -NoNewline
       - uses: softprops/action-gh-release@v2
