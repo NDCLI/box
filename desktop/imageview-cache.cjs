@@ -144,6 +144,9 @@ class ImageViewCache {
         }
       }
     }
+    if (this.entries.size > 1) {
+      this.entries = new Map([...this.entries].sort((a, b) => a[1].touched - b[1].touched));
+    }
     if (indexChanged) {
       this.indexDirty = true;
       await this.flushIndex();
@@ -163,6 +166,12 @@ class ImageViewCache {
   release(owner) { this.pins.delete(owner); }
   protected(file) { return [...this.pins.values()].some(files => files.has(file)); }
 
+  touchEntry(file, entry, now) {
+    entry.touched = now;
+    this.entries.delete(file);
+    this.entries.set(file, entry);
+  }
+
   async remove(file) {
     const entry = this.entries.get(file);
     if (!entry) return;
@@ -174,41 +183,42 @@ class ImageViewCache {
 
   async trim() {
     if (this.bytes <= this.limitGB * 1024 ** 3) return;
-    const ordered = [...this.entries].sort((a, b) => a[1].touched - b[1].touched);
-    for (const [file] of ordered) {
+    for (const file of [...this.entries.keys()]) {
       if (this.bytes <= this.limitGB * 1024 ** 3) break;
       if (!this.protected(file)) await this.remove(file);
     }
   }
 
-  read(key) {
-    return this.exclusive(async () => {
-      const file = this.filename(key);
-      if (!this.entries.has(file)) return null;
-      try {
-        const buffer = await fs.readFile(path.join(this.directory, file));
-        const separator = buffer.indexOf(10);
-        if (separator < 0 || separator > 2048) throw new Error('Corrupt cache header');
-        const header = JSON.parse(buffer.subarray(0, separator).toString('utf8'));
-        if (!header.savedAt || !header.contentType?.startsWith('image/') || separator + 1 >= buffer.length) {
-          throw new Error('Expired or corrupt cache');
-        }
-        const data = buffer.subarray(separator + 1);
-        if (crypto.createHash('sha256').update(data).digest('hex') !== header.digest) throw new Error('Corrupt cache image');
-        const now = Date.now();
-        const entry = this.entries.get(file);
-        if (now - entry.touched > 3_600_000) {
-          entry.touched = now;
-          await fs.utimes(path.join(this.directory, file), new Date(now), new Date(now)).catch(() => {});
-        } else {
-          entry.touched = now;
-        }
-        return { data, contentType: header.contentType };
-      } catch {
-        await this.remove(file);
-        return null;
+  async read(key) {
+    await this.ready;
+    const file = this.filename(key);
+    if (!this.entries.has(file)) return null;
+    try {
+      const buffer = await fs.readFile(path.join(this.directory, file));
+      const separator = buffer.indexOf(10);
+      if (separator < 0 || separator > 2048) throw new Error('Corrupt cache header');
+      const header = JSON.parse(buffer.subarray(0, separator).toString('utf8'));
+      if (!header.savedAt || !header.contentType?.startsWith('image/') || separator + 1 >= buffer.length) {
+        throw new Error('Expired or corrupt cache');
       }
-    });
+      const data = buffer.subarray(separator + 1);
+      if (crypto.createHash('sha256').update(data).digest('hex') !== header.digest) throw new Error('Corrupt cache image');
+      const now = Date.now();
+      const entry = this.entries.get(file);
+      if (entry) {
+        const shouldTouchDisk = now - entry.touched > 3_600_000;
+        this.touchEntry(file, entry, now);
+        if (shouldTouchDisk) {
+          await fs.utimes(path.join(this.directory, file), new Date(now), new Date(now)).catch(() => {});
+        }
+      }
+      return { data, contentType: header.contentType };
+    } catch (error) {
+      if (error?.code !== 'ENOENT') {
+        await this.exclusive(() => this.remove(file));
+      }
+      return null;
+    }
   }
 
   write(key, value, canWrite = () => true) {
@@ -228,7 +238,7 @@ class ImageViewCache {
       const file = this.filename(key);
       const required = buffer.length - (this.entries.get(file)?.size || 0);
       if (this.bytes + required > this.limitGB * 1024 ** 3) {
-        for (const [old] of [...this.entries].sort((a, b) => a[1].touched - b[1].touched)) {
+        for (const old of [...this.entries.keys()]) {
           if (this.bytes + required <= this.limitGB * 1024 ** 3) break;
           if (old !== file && !this.protected(old)) await this.remove(old);
         }
@@ -238,8 +248,12 @@ class ImageViewCache {
       try {
         await fs.writeFile(temporary, buffer);
         if (!canWrite()) return;
-        await this.remove(file);
         await fs.rename(temporary, path.join(this.directory, file));
+        const previous = this.entries.get(file);
+        if (previous) {
+          this.bytes -= previous.size;
+          this.entries.delete(file);
+        }
         this.entries.set(file, { size: buffer.length, touched: Date.now(), taskId, taskName });
         this.bytes += buffer.length;
         this.scheduleIndexSave();

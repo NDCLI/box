@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mountViewer } from './entry.jsx';
+import { translate } from '../../i18n/LocaleProvider';
 import { saveImageViewShortcuts, resetImageViewShortcuts } from '../shortcuts';
 import type { ViewerHandle, ViewerSource } from '../types';
 
@@ -3646,5 +3647,48 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
     expect(updatedRect.getAttribute('width')).toBe('60');
     expect(updatedRect.getAttribute('height')).toBe('60');
     expect(shadow.querySelector('.viewer-save-btn')?.textContent).toBe('Lưu');
+  });
+
+  it('switches ImageView Shadow DOM language live via handle.setTranslate without remounting or losing unsaved edits', async () => {
+    const { source } = createMockSource(2);
+    handle = mountViewer(host, source, (text: string) => translate(text, 'en'));
+    await flush();
+
+    const shadow = host.shadowRoot!;
+    const stage = mockStageBounds(shadow);
+    const editBtn = shadow.querySelector('.box-toggle-btn') as HTMLButtonElement;
+    expect(editBtn.textContent).toBe('Edit');
+    editBtn.click();
+    await flush();
+    expect(editBtn.textContent).toBe('Editing');
+    expect(shadow.querySelector('.viewer-save-btn')?.textContent).toBe('Save');
+
+    // Draw a local unsaved box while in English
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'n', bubbles: true, composed: true }));
+    await flush();
+    stage.dispatchEvent(new MouseEvent('mousedown', { button: 0, clientX: 80, clientY: 80, bubbles: true, composed: true }));
+    stage.dispatchEvent(new MouseEvent('mouseup', { button: 0, clientX: 80, clientY: 80, bubbles: true, composed: true }));
+    window.dispatchEvent(new MouseEvent('mousemove', { clientX: 130, clientY: 130, bubbles: true, composed: true }));
+    await flush();
+    stage.dispatchEvent(new MouseEvent('mousedown', { button: 0, clientX: 130, clientY: 130, bubbles: true, composed: true }));
+    stage.dispatchEvent(new MouseEvent('mouseup', { button: 0, clientX: 130, clientY: 130, bubbles: true, composed: true }));
+    await flush();
+
+    expect(shadow.querySelector('.viewer-save-btn')?.textContent).toContain('Save (1)');
+    expect(shadow.querySelector('.copy-box-notice')?.textContent).toContain('Drew "car" box on Frame 0 (press Ctrl+S to save).');
+
+    // Switch live to Vietnamese without remounting
+    handle.setTranslate?.(undefined);
+    await flush();
+    expect(editBtn.textContent).toBe('Đang chỉnh sửa');
+    expect(shadow.querySelector('.viewer-save-btn')?.textContent).toContain('Lưu (1)');
+    expect(handle.getEditState?.()?.count).toBe(1);
+
+    // Switch back to English live
+    handle.setTranslate?.((text: string) => translate(text, 'en'));
+    await flush();
+    expect(editBtn.textContent).toBe('Editing');
+    expect(shadow.querySelector('.viewer-save-btn')?.textContent).toContain('Save (1)');
+    expect(handle.getEditState?.()?.count).toBe(1);
   });
 });

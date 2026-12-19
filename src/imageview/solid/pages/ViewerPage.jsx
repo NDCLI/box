@@ -143,6 +143,7 @@ export default function ViewerPage(props) {
   const [marqueeDraft, setMarqueeDraft] = createSignal(null)
   const [cursorImagePos, setCursorImagePos] = createSignal(null)
   const [spacePanning, setSpacePanning] = createSignal(false)
+  const [isPanning, setIsPanning] = createSignal(false)
   const [shortcuts, setShortcuts] = createSignal(loadImageViewShortcuts())
   const [autoSaveMinutes, setAutoSaveMinutes] = createSignal(loadImageViewAutoSaveMinutes())
   const [syncedRevision, setSyncedRevision] = createSignal(0)
@@ -167,8 +168,31 @@ export default function ViewerPage(props) {
     }
   }
   const syncedBoxesById = new Map()
+  const syncedBoxesByKey = new Map()
+  const dirtyImageKeys = new Set()
+  function setSyncedBox(shapeId, entry) {
+    syncedBoxesById.set(shapeId, entry)
+    let keyMap = syncedBoxesByKey.get(entry.imageKey)
+    if (!keyMap) {
+      keyMap = new Map()
+      syncedBoxesByKey.set(entry.imageKey, keyMap)
+    }
+    keyMap.set(shapeId, entry)
+  }
+  function deleteSyncedBox(shapeId) {
+    const existing = syncedBoxesById.get(shapeId)
+    if (!existing) return
+    syncedBoxesById.delete(shapeId)
+    const keyMap = syncedBoxesByKey.get(existing.imageKey)
+    if (keyMap) {
+      keyMap.delete(shapeId)
+      if (keyMap.size === 0) syncedBoxesByKey.delete(existing.imageKey)
+    }
+  }
   function rebuildSyncedBoxesFromAnnotations(anns) {
     syncedBoxesById.clear()
+    syncedBoxesByKey.clear()
+    dirtyImageKeys.clear()
     for (const [key, ann] of Object.entries(anns?.images || {})) {
       const matchedImg =
         imageByAnnotationKey.get(key) ??
@@ -180,7 +204,7 @@ export default function ViewerPage(props) {
       }
       for (const box of ann?.boxes || []) {
         if (Number.isInteger(box?.serverShapeId)) {
-          syncedBoxesById.set(box.serverShapeId, {
+          setSyncedBox(box.serverShapeId, {
             imageKey: key,
             image: matchedImg ?? { id: key, key, name: key, width: ann.width || 0, height: ann.height || 0 },
             box: { ...box },
@@ -343,6 +367,7 @@ export default function ViewerPage(props) {
 
   let searchInput
   let viewerStage = null
+  let cachedStageRect = null
   let viewerDrag = null
   let viewerTouch = null
   let activeDrawCleanup = null
@@ -569,11 +594,33 @@ export default function ViewerPage(props) {
     })
   }
 
+  function getStageRect(stage = viewerStage) {
+    if (!stage) return null
+    if (cachedStageRect && cachedStageRect.width > 0 && cachedStageRect.height > 0) {
+      return cachedStageRect
+    }
+    const rect = stage.getBoundingClientRect()
+    if (rect.width > 0 && rect.height > 0) {
+      cachedStageRect = rect
+    }
+    return rect
+  }
+
+  function refreshStageRect() {
+    if (!viewerStage) {
+      cachedStageRect = null
+      return null
+    }
+    const rect = viewerStage.getBoundingClientRect()
+    cachedStageRect = rect.width > 0 && rect.height > 0 ? rect : null
+    return rect
+  }
+
   function constrainViewerPan(tx, stage) {
     if (!stage) return tx
     const { scale, panX, panY } = tx
 
-    const bounds = stage.getBoundingClientRect()
+    const bounds = stage === viewerStage ? getStageRect(stage) : stage.getBoundingClientRect()
     const stageWidth = bounds.width
     const stageHeight = bounds.height
 
@@ -633,7 +680,7 @@ export default function ViewerPage(props) {
     if (!viewerStage) return
 
     const { scale, panX, panY } = viewerTx()
-    const bounds = viewerStage.getBoundingClientRect()
+    const bounds = getStageRect(viewerStage)
     const cx = bounds.width / 2
     const cy = bounds.height / 2
     const ix = (cx - panX) / scale
@@ -675,8 +722,10 @@ export default function ViewerPage(props) {
 
   // Fit scale when mode matches
   onMount(() => {
+    refreshStageRect()
     resetViewerZoom()
     const observer = new ResizeObserver(() => {
+      refreshStageRect()
       if (Math.abs(viewerTx().scale - lastFitScale) < 0.01) resetViewerZoom()
     })
     if (viewerStage) observer.observe(viewerStage)
@@ -698,6 +747,7 @@ export default function ViewerPage(props) {
     const onVisibilityChange = () => { if (!document.hidden) refreshVisibleImage() }
     const root = viewerRootRef?.getRootNode?.()
     const syncFullscreenState = () => {
+      refreshStageRect()
       const activeRoot = viewerRootRef?.getRootNode?.()
       const next = Boolean(document.fullscreenElement || activeRoot?.fullscreenElement)
       setIsFullscreen(next)
@@ -733,7 +783,7 @@ export default function ViewerPage(props) {
     if (!viewerStage) return
 
     const { scale, panX, panY } = viewerTx()
-    const bounds = viewerStage.getBoundingClientRect()
+    const bounds = refreshStageRect() || viewerStage.getBoundingClientRect()
     const cx = event.clientX - bounds.left
     const cy = event.clientY - bounds.top
 
@@ -769,6 +819,7 @@ export default function ViewerPage(props) {
       viewerStage.removeEventListener('wheel', onWheel)
     }
     viewerStage = el
+    cachedStageRect = null
     if (el) {
       el.addEventListener('wheel', onWheel, { passive: false })
     }
@@ -1331,7 +1382,7 @@ export default function ViewerPage(props) {
     const stage = viewerStage
     const img = displayedImage()
     if (!stage || !img) return null
-    const bounds = stage.getBoundingClientRect()
+    const bounds = getStageRect(stage)
     const { scale, panX, panY } = viewerTx()
     const ann = currentAnnotation()
     const viewW = ann && ann.width ? ann.width : img.width
@@ -1358,6 +1409,7 @@ export default function ViewerPage(props) {
   }
 
   function handleViewerMouseDown(event) {
+    refreshStageRect()
     viewerStage?.focus()
     if (searchInput) searchInput.blur()
     suppressNextContextMenu = false
@@ -1530,6 +1582,7 @@ export default function ViewerPage(props) {
       const dy = event.clientY - viewerDrag.lastY
       if (!viewerDrag.moved && Math.hypot(event.clientX - viewerDrag.startX, event.clientY - viewerDrag.startY) >= 3) {
         viewerDrag.moved = true
+        setIsPanning(true)
       }
       viewerDrag.lastX = event.clientX
       viewerDrag.lastY = event.clientY
@@ -1578,6 +1631,7 @@ export default function ViewerPage(props) {
       setSelectedBoxIndices([])
     }
     viewerDrag = null
+    setIsPanning(false)
     document.body.style.cursor = ''
   }
 
@@ -1595,6 +1649,7 @@ export default function ViewerPage(props) {
   }
 
   function handleViewerTouchStart(event) {
+    refreshStageRect()
     if (searchInput) searchInput.blur()
     const { touches } = event
     if (touches.length === 2 && viewerStage) {
@@ -2023,15 +2078,24 @@ export default function ViewerPage(props) {
     const creates = []
     const updates = []
     const deletes = []
-    const presentServerIds = new Set()
+    if (dirtyImageKeys.size === 0) {
+      return { creates, updates, deletes, total: 0 }
+    }
 
-    for (const [key, ann] of Object.entries(anns?.images || {})) {
+    const cleanKeys = []
+    for (const key of dirtyImageKeys) {
+      const ann = anns?.images?.[key]
       const img = findImageForAnnotationKey(key)
+      const keySynced = syncedBoxesByKey.get(key)
+      const presentIds = keySynced ? new Set() : null
+      let keyHasChanges = false
+
       for (const box of ann?.boxes || []) {
         if (Number.isInteger(box?.serverShapeId) && syncedBoxesById.has(box.serverShapeId)) {
-          presentServerIds.add(box.serverShapeId)
+          if (presentIds) presentIds.add(box.serverShapeId)
           const syncedEntry = syncedBoxesById.get(box.serverShapeId)
           if (syncedEntry && isBoxModifiedFromSynced(box, syncedEntry.box)) {
+            keyHasChanges = true
             updates.push({
               imageKey: key,
               image: img ?? syncedEntry.image,
@@ -2040,20 +2104,32 @@ export default function ViewerPage(props) {
             })
           }
         } else if (img) {
+          keyHasChanges = true
           creates.push({ imageKey: key, image: img, box })
         }
       }
+
+      if (keySynced) {
+        for (const [shapeId, syncedEntry] of keySynced.entries()) {
+          if (!presentIds.has(shapeId)) {
+            keyHasChanges = true
+            deletes.push({
+              shapeId,
+              imageKey: syncedEntry.imageKey,
+              image: syncedEntry.image,
+              box: syncedEntry.box,
+            })
+          }
+        }
+      }
+
+      if (!keyHasChanges) {
+        cleanKeys.push(key)
+      }
     }
 
-    for (const [shapeId, syncedEntry] of syncedBoxesById.entries()) {
-      if (!presentServerIds.has(shapeId)) {
-        deletes.push({
-          shapeId,
-          imageKey: syncedEntry.imageKey,
-          image: syncedEntry.image,
-          box: syncedEntry.box,
-        })
-      }
+    for (const key of cleanKeys) {
+      dirtyImageKeys.delete(key)
     }
 
     return {
@@ -2292,6 +2368,9 @@ export default function ViewerPage(props) {
 
   function appendBoxesToAnnotations(entries) {
     if (entries.length === 0) return
+    for (const { key } of entries) {
+      if (key) dirtyImageKeys.add(key)
+    }
     setViewerAnnotations((prev) => {
       const nextImages = { ...prev.images }
       for (const { key, box } of entries) {
@@ -2306,6 +2385,7 @@ export default function ViewerPage(props) {
 
   function replaceBoxInAnnotations(key, targetBox, nextBox) {
     if (!key) return
+    dirtyImageKeys.add(key)
     setViewerAnnotations((prev) => {
       const existing = prev.images[key]
       if (!existing) return prev
@@ -2585,6 +2665,9 @@ export default function ViewerPage(props) {
 
   function removeBoxesFromAnnotations(entries) {
     if (entries.length === 0) return
+    for (const { key } of entries) {
+      if (key) dirtyImageKeys.add(key)
+    }
     setViewerAnnotations((prev) => {
       const nextImages = { ...prev.images }
       const byKey = new Map()
@@ -3271,7 +3354,7 @@ export default function ViewerPage(props) {
 
           for (const { item, serverBox } of createdPairs) {
             if (Number.isInteger(serverBox?.serverShapeId)) {
-              syncedBoxesById.set(serverBox.serverShapeId, {
+              setSyncedBox(serverBox.serverShapeId, {
                 imageKey: item.imageKey,
                 image: item.image,
                 box: { ...serverBox },
@@ -3319,7 +3402,7 @@ export default function ViewerPage(props) {
           for (const { item, serverBox } of updatedPairs) {
             const sid = serverBox?.serverShapeId ?? item.box.serverShapeId
             if (Number.isInteger(sid)) {
-              syncedBoxesById.set(sid, {
+              setSyncedBox(sid, {
                 imageKey: item.imageKey,
                 image: item.image,
                 box: { ...serverBox },
@@ -3352,7 +3435,7 @@ export default function ViewerPage(props) {
             keepBoxes,
           })
           for (const d of diff.deletes) {
-            syncedBoxesById.delete(d.shapeId)
+            deleteSyncedBox(d.shapeId)
             deletedIds.push(d.shapeId)
           }
         }
@@ -4276,103 +4359,6 @@ export default function ViewerPage(props) {
                   </div>
                 </Show>
 
-                <Show when={shortcutsPanelOpen()}>
-                  <div
-                    ref={(el) => { shortcutsPopoverRef = el }}
-                    class="shortcuts-settings-popover"
-                    role="dialog"
-                    aria-label="Cài đặt phím tắt ImageView"
-                    onMouseDown={(e) => e.stopPropagation()}
-                  >
-                    <div class="shortcuts-settings-header">
-                      <strong>Phím tắt ImageView</strong>
-                      <div class="shortcuts-settings-header-actions">
-                        <button
-                          type="button"
-                          class="shortcuts-settings-reset"
-                          onClick={handleResetShortcuts}
-                          title="Khôi phục phím tắt mặc định"
-                        >
-                          Mặc định
-                        </button>
-                        <button
-                          type="button"
-                          class="shortcuts-settings-close"
-                          onClick={() => {
-                            setCapturingShortcutAction(null)
-                            setShortcutsPanelOpen(false)
-                          }}
-                          aria-label="Đóng"
-                          title="Đóng (Esc)"
-                        >
-                          ×
-                        </button>
-                      </div>
-                    </div>
-                    <label class="shortcuts-space-toggle">
-                      <input
-                        type="checkbox"
-                        class="shortcuts-space-checkbox"
-                        checked={shortcuts().spaceToDraw}
-                        onChange={(e) => {
-                          const updated = saveImageViewShortcuts({
-                            ...shortcuts(),
-                            spaceToDraw: e.currentTarget.checked,
-                          })
-                          setShortcuts(updated)
-                        }}
-                      />
-                      <span>Dùng phím Space để vẽ box</span>
-                    </label>
-                    <div class="shortcuts-settings-list">
-                      <For each={SHORTCUT_ITEMS}>
-                        {(item) => {
-                          const isCapturing = () => capturingShortcutAction() === item.key
-                          return (
-                            <div class="shortcuts-settings-row">
-                              <span class="shortcuts-settings-label">{item.label}</span>
-                              <button
-                                type="button"
-                                class={`shortcuts-key-btn ${isCapturing() ? 'capturing' : ''}`}
-                                data-shortcut-action={item.key}
-                                onClick={() => {
-                                  setCapturingShortcutAction((prev) => (prev === item.key ? null : item.key))
-                                }}
-                                title={isCapturing() ? 'Nhấn phím mới (Esc để hủy)' : `Đổi phím tắt cho ${item.label}`}
-                              >
-                                {isCapturing() ? 'Nhấn phím…' : formatShortcutKey(shortcuts()[item.key])}
-                              </button>
-                            </div>
-                          )
-                        }}
-                      </For>
-                    </div>
-                    <div class="shortcuts-autosave-row">
-                      <label for="viewer-autosave-minutes" class="shortcuts-settings-label">
-                        Tự động lưu (phút)
-                      </label>
-                      <input
-                        id="viewer-autosave-minutes"
-                        type="number"
-                        class="shortcuts-autosave-input"
-                        min={MIN_IMAGEVIEW_AUTOSAVE_MINUTES}
-                        max={MAX_IMAGEVIEW_AUTOSAVE_MINUTES}
-                        step="1"
-                        value={autoSaveMinutes()}
-                        onChange={(e) => {
-                          const next = saveImageViewAutoSaveMinutes(Number(e.currentTarget.value))
-                          setAutoSaveMinutes(next)
-                          e.currentTarget.value = String(next)
-                        }}
-                        title="Khoảng thời gian tự động đồng bộ lên CVAT (0 = chỉ lưu khi nhấn Ctrl+S)"
-                      />
-                    </div>
-                    <div class="shortcuts-fixed-hints">
-                      Ctrl+S Lưu CVAT · Ctrl+Z Hoàn tác · Ctrl+Y Làm lại · Ctrl+V Dán · Ctrl+A Chọn tất cả · Esc Hủy
-                    </div>
-                  </div>
-                </Show>
-
                 <div
                   ref={handleStageRef}
                   class="viewer-stage"
@@ -4411,6 +4397,7 @@ export default function ViewerPage(props) {
                     left: 0,
                     transform: `translate(${viewerTx().panX}px, ${viewerTx().panY}px) scale(${viewerTx().scale})`,
                     'transform-origin': '0 0',
+                    'will-change': 'transform',
                     width: displayedImage()?.width ? `${displayedImage().width}px` : 'auto',
                     height: displayedImage()?.height ? `${displayedImage().height}px` : 'auto',
                   }}
@@ -4476,7 +4463,9 @@ export default function ViewerPage(props) {
                       height: '100%',
                       'z-index': 3,
                       'pointer-events': 'none',
-                      filter: 'drop-shadow(0 0 0.5px rgba(0, 0, 0, 0.75))',
+                      filter: (isPanning() || resizeDraft() || drawDraft() || marqueeDraft())
+                        ? 'none'
+                        : 'drop-shadow(0 0 0.5px rgba(0, 0, 0, 0.75))',
                     }}
                   >
                     <g transform={annotationTransform()}>
@@ -4575,8 +4564,9 @@ export default function ViewerPage(props) {
                           const maxW = (ann && ann.width) ? ann.width : (img?.width || 0)
                           const maxH = (ann && ann.height) ? ann.height : (img?.height || 0)
                           const { panX, panY, scaleX, scaleY } = annotationMetrics()
-                          const stageW = viewerStage?.clientWidth || 0
-                          const stageH = viewerStage?.clientHeight || 0
+                          const stageBounds = getStageRect(viewerStage)
+                          const stageW = stageBounds?.width || 0
+                          const stageH = stageBounds?.height || 0
                           const xMin = scaleX > 0 ? Math.min(0, -panX / scaleX, pos.x) : Math.min(0, pos.x)
                           const xMax = scaleX > 0 ? Math.max(maxW, (stageW - panX) / scaleX, pos.x) : Math.max(maxW, pos.x)
                           const yMin = scaleY > 0 ? Math.min(0, -panY / scaleY, pos.y) : Math.min(0, pos.y)
@@ -4777,103 +4767,6 @@ export default function ViewerPage(props) {
                   <div class="viewer-loading" role="status" aria-live="polite">
                     <span class="loading-spinner loading-spinner-small" aria-hidden="true" />
                     <span>{`Đang tải Frame ${activeImage()?.frameId ?? viewerIndex() + 1}…`}</span>
-                  </div>
-                </Show>
-
-                <Show when={shortcutsPanelOpen()}>
-                  <div
-                    ref={(el) => { shortcutsPopoverRef = el }}
-                    class="shortcuts-settings-popover"
-                    role="dialog"
-                    aria-label="Cài đặt phím tắt ImageView"
-                    onMouseDown={(e) => e.stopPropagation()}
-                  >
-                    <div class="shortcuts-settings-header">
-                      <strong>Phím tắt ImageView</strong>
-                      <div class="shortcuts-settings-header-actions">
-                        <button
-                          type="button"
-                          class="shortcuts-settings-reset"
-                          onClick={handleResetShortcuts}
-                          title="Khôi phục phím tắt mặc định"
-                        >
-                          Mặc định
-                        </button>
-                        <button
-                          type="button"
-                          class="shortcuts-settings-close"
-                          onClick={() => {
-                            setCapturingShortcutAction(null)
-                            setShortcutsPanelOpen(false)
-                          }}
-                          aria-label="Đóng"
-                          title="Đóng (Esc)"
-                        >
-                          ×
-                        </button>
-                      </div>
-                    </div>
-                    <label class="shortcuts-space-toggle">
-                      <input
-                        type="checkbox"
-                        class="shortcuts-space-checkbox"
-                        checked={shortcuts().spaceToDraw}
-                        onChange={(e) => {
-                          const updated = saveImageViewShortcuts({
-                            ...shortcuts(),
-                            spaceToDraw: e.currentTarget.checked,
-                          })
-                          setShortcuts(updated)
-                        }}
-                      />
-                      <span>Dùng phím Space để vẽ box</span>
-                    </label>
-                    <div class="shortcuts-settings-list">
-                      <For each={SHORTCUT_ITEMS}>
-                        {(item) => {
-                          const isCapturing = () => capturingShortcutAction() === item.key
-                          return (
-                            <div class="shortcuts-settings-row">
-                              <span class="shortcuts-settings-label">{item.label}</span>
-                              <button
-                                type="button"
-                                class={`shortcuts-key-btn ${isCapturing() ? 'capturing' : ''}`}
-                                data-shortcut-action={item.key}
-                                onClick={() => {
-                                  setCapturingShortcutAction((prev) => (prev === item.key ? null : item.key))
-                                }}
-                                title={isCapturing() ? 'Nhấn phím mới (Esc để hủy)' : `Đổi phím tắt cho ${item.label}`}
-                              >
-                                {isCapturing() ? 'Nhấn phím…' : formatShortcutKey(shortcuts()[item.key])}
-                              </button>
-                            </div>
-                          )
-                        }}
-                      </For>
-                    </div>
-                    <div class="shortcuts-autosave-row">
-                      <label for="viewer-autosave-minutes" class="shortcuts-settings-label">
-                        Tự động lưu (phút)
-                      </label>
-                      <input
-                        id="viewer-autosave-minutes"
-                        type="number"
-                        class="shortcuts-autosave-input"
-                        min={MIN_IMAGEVIEW_AUTOSAVE_MINUTES}
-                        max={MAX_IMAGEVIEW_AUTOSAVE_MINUTES}
-                        step="1"
-                        value={autoSaveMinutes()}
-                        onChange={(e) => {
-                          const next = saveImageViewAutoSaveMinutes(Number(e.currentTarget.value))
-                          setAutoSaveMinutes(next)
-                          e.currentTarget.value = String(next)
-                        }}
-                        title="Khoảng thời gian tự động đồng bộ lên CVAT (0 = chỉ lưu khi nhấn Ctrl+S)"
-                      />
-                    </div>
-                    <div class="shortcuts-fixed-hints">
-                      Ctrl+S Lưu CVAT · Ctrl+Z Hoàn tác · Ctrl+Y Làm lại · Ctrl+V Dán · Ctrl+A Chọn tất cả · Esc Hủy
-                    </div>
                   </div>
                 </Show>
               </div>

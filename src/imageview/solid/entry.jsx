@@ -2,7 +2,12 @@ import { render } from 'solid-js/web'
 import ViewerPage from './pages/ViewerPage'
 import css from './styles.css?inline'
 
-export function mountViewer(host, source, translate = text => text) {
+/**
+ * @param {HTMLElement} host
+ * @param {any} source
+ * @param {((text: string) => string) | null} [translate]
+ */
+export function mountViewer(host, source, translate) {
   const shadow = host.shadowRoot || host.attachShadow({ mode: 'open' })
   shadow.replaceChildren()
   const style = document.createElement('style')
@@ -175,35 +180,105 @@ export function mountViewer(host, source, translate = text => text) {
   const dispose = render(() => <ViewerPage source={source} initialRouteState={{ index: source.initialIndex || 0 }} onRegisterApi={(api) => { viewerApi = api }} />, element)
   const originals = new WeakMap()
   const attrOriginals = new WeakMap()
-  const localize = () => {
-    const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT)
-    while (walker.nextNode()) {
-      const node = walker.currentNode
-      const previous = originals.get(node)
-      const original = previous && node.textContent === previous.translated ? previous.original : node.textContent
-      const translated = translate(original)
-      originals.set(node, { original, translated })
-      if (node.textContent !== translated) node.textContent = translated
+  const TRANSLATABLE_ATTRS = ['title', 'placeholder', 'aria-label']
+  let activeTranslate = typeof translate === 'function' ? translate : null
+  let observer = null
+
+  const localizeTextNode = (node) => {
+    const previous = originals.get(node)
+    const current = node.textContent
+    const original = previous && current === previous.translated ? previous.original : current
+    const translated = activeTranslate ? activeTranslate(original) : original
+    originals.set(node, { original, translated })
+    if (current !== translated) node.textContent = translated
+  }
+  const localizeElementAttrs = (el, attrs = TRANSLATABLE_ATTRS) => {
+    let saved = attrOriginals.get(el)
+    for (const attr of attrs) {
+      if (!el.hasAttribute(attr)) continue
+      if (!saved) {
+        saved = {}
+        attrOriginals.set(el, saved)
+      }
+      const current = el.getAttribute(attr) || ''
+      const prev = saved[attr]
+      const original = prev && current === prev.translated ? prev.original : current
+      const translated = activeTranslate ? activeTranslate(original) : original
+      saved[attr] = { original, translated }
+      if (current !== translated) el.setAttribute(attr, translated)
     }
-    element.querySelectorAll('[title], [placeholder], [aria-label]').forEach((el) => {
-      const saved = attrOriginals.get(el) || {}
-      attrOriginals.set(el, saved)
-      for (const attr of ['title', 'placeholder', 'aria-label']) {
-        if (!el.hasAttribute(attr)) continue
-        const current = el.getAttribute(attr) || ''
-        const prev = saved[attr]
-        const original = prev && current === prev.translated ? prev.original : current
-        const translated = translate(original)
-        saved[attr] = { original, translated }
-        if (current !== translated) el.setAttribute(attr, translated)
+  }
+  const localizeSubtree = (root) => {
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT)
+    while (walker.nextNode()) {
+      localizeTextNode(walker.currentNode)
+    }
+    if (root.nodeType === 1) {
+      localizeElementAttrs(root)
+      root.querySelectorAll('[title], [placeholder], [aria-label]').forEach((el) => {
+        localizeElementAttrs(el)
+      })
+    }
+  }
+
+  const attachObserver = () => {
+    if (observer) return
+    observer = new MutationObserver((records) => {
+      if (!activeTranslate) return
+      try {
+        for (const record of records) {
+          if (record.type === 'characterData') {
+            if (record.target.nodeType === 3 && record.target.isConnected) {
+              localizeTextNode(record.target)
+            }
+          } else if (record.type === 'attributes') {
+            if (record.target.nodeType === 1 && record.attributeName && record.target.isConnected) {
+              localizeElementAttrs(record.target, [record.attributeName])
+            }
+          } else if (record.type === 'childList') {
+            for (const added of record.addedNodes) {
+              if (!added.isConnected) continue
+              if (added.nodeType === 3) localizeTextNode(added)
+              else if (added.nodeType === 1) localizeSubtree(added)
+            }
+          }
+        }
+      } finally {
+        observer?.takeRecords()
       }
     })
+    observer.observe(element, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: TRANSLATABLE_ATTRS })
   }
-  const observer = new MutationObserver(localize)
-  observer.observe(element, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['title', 'placeholder', 'aria-label'] })
-  localize()
+
+  const detachObserver = () => {
+    if (!observer) return
+    observer.disconnect()
+    observer = null
+  }
+
+  const applyTranslate = (nextTranslate) => {
+    const nextFn = typeof nextTranslate === 'function' ? nextTranslate : null
+    const wasActive = Boolean(activeTranslate)
+    activeTranslate = nextFn
+    if (activeTranslate) {
+      localizeSubtree(element)
+      observer?.takeRecords()
+      attachObserver()
+    } else {
+      detachObserver()
+      if (wasActive) {
+        localizeSubtree(element)
+      }
+    }
+  }
+
+  if (activeTranslate) {
+    applyTranslate(activeTranslate)
+  }
+
   return {
-    dispose: () => { observer.disconnect(); dispose(); shadow.replaceChildren() },
+    dispose: () => { detachObserver(); dispose(); shadow.replaceChildren() },
+    setTranslate: (nextTranslate) => applyTranslate(nextTranslate),
     updateAnnotations: (nextAnnotations) => viewerApi?.updateAnnotations?.(nextAnnotations),
     getEditState: () => viewerApi?.getEditState(),
     savePendingChanges: async () => (await viewerApi?.savePendingChanges()) === true,

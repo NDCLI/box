@@ -12,6 +12,8 @@ function Viewer({ source, viewerPayload, viewerRef }: {
   viewerRef: ViewerRef;
 }) {
   const { locale } = useLocale();
+  const localeRef = useRef(locale);
+  localeRef.current = locale;
   const host = useRef<HTMLDivElement>(null);
   const latestPayloadRef = useRef<ViewerPayload | undefined>(viewerPayload);
   latestPayloadRef.current = viewerPayload;
@@ -25,7 +27,12 @@ function Viewer({ source, viewerPayload, viewerRef }: {
     void import('../imageview/solid/entry.jsx')
       .then(({ mountViewer }) => {
         if (disposed || !host.current) return;
-        viewer = mountViewer(host.current, source, (text: string) => translate(text, locale));
+        const currentLocale = localeRef.current;
+        viewer = mountViewer(
+          host.current,
+          source,
+          currentLocale === 'vi' ? undefined : (text: string) => translate(text, currentLocale),
+        );
         viewerRef.current = viewer;
         const latest = latestPayloadRef.current;
         if (latest && latest !== appliedPayloadRef.current && source.updatePayload && viewer.updateAnnotations) {
@@ -40,7 +47,13 @@ function Viewer({ source, viewerPayload, viewerRef }: {
       viewerRef.current = undefined;
       viewer?.dispose();
     };
-  }, [source, locale]);
+  }, [source]);
+
+  useEffect(() => {
+    viewerRef.current?.setTranslate?.(
+      locale === 'vi' ? undefined : (text: string) => translate(text, locale),
+    );
+  }, [locale]);
 
   useEffect(() => {
     if (!viewerPayload || viewerPayload === appliedPayloadRef.current) return;

@@ -142,6 +142,7 @@ export interface ViewerEditState {
 export interface ViewerHandle {
   getEditState?: () => ViewerEditState | undefined;
   savePendingChanges?: () => Promise<boolean>;
+  setTranslate?: (translate?: ((text: string) => string) | null) => void;
   dispose(): void;
   updateAnnotations?: (annotations: ViewerSource['annotations']) => void;
 }

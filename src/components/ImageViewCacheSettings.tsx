@@ -24,7 +24,7 @@ function formatCacheSize(bytes: number): string {
 }
 
 export default function ImageViewCacheSettings() {
-  const { locale } = useLocale();
+  const { locale, t } = useLocale();
   const vi = locale === 'vi';
   const [info, setInfo] = useState<CacheInfoState | null>(null);
   const [limit, setLimit] = useState('100');
@@ -62,7 +62,8 @@ export default function ImageViewCacheSettings() {
       setInfo(await cache({ action, limitGB: Number(limit), ...(action === 'clear-task' ? { taskId } : {}) }));
       setMessage(vi ? 'Đã cập nhật cache.' : 'Cache updated.');
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : String(error));
+      const raw = error instanceof Error ? error.message : String(error);
+      setMessage(raw);
     } finally {
       setBusy(false);
     }
@@ -77,7 +78,7 @@ export default function ImageViewCacheSettings() {
       <div className="dt-panel-header bg-[var(--bg-surface-elevated)]">
         <div className="flex items-center gap-2 text-xs font-semibold text-[var(--text-primary)]">
           <HardDrive className="h-4 w-4 text-[var(--status-info)]" />
-          <h3>ImageView cache</h3>
+          <h3>{vi ? 'Bộ nhớ đệm ImageView' : 'ImageView cache'}</h3>
         </div>
         <span className="dt-mono text-xs text-[var(--text-secondary)]">
           {info ? `${usedGB.toFixed(2)} / ${info.limitGB} GB · ${info.entries} ${vi ? 'ảnh' : 'images'}` : '…'}
@@ -168,7 +169,7 @@ export default function ImageViewCacheSettings() {
 
         {message && (
           <p role="status" className="text-xs text-[var(--text-secondary)]">
-            {message}
+            {t(message)}
           </p>
         )}
       </div>

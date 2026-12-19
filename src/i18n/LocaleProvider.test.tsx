@@ -124,6 +124,32 @@ describe('LocaleProvider', () => {
     expect(translate('Khóa chỉnh sửa theo Job', 'en')).toBe('Lock editing to Job');
     expect(translate('Khóa · Ngoài Job #101', 'en')).toBe('Locked · Outside Job #101');
     expect(translate('Khóa · Ngoài Job #101', 'vi')).toBe('Khóa · Ngoài Job #101');
+
+    // Save / Auto-save / Label filter / CvatConnect / DuplicateList / ConfigPanel / Desktop sync strings
+    expect(translate('Lưu', 'en')).toBe('Save');
+    expect(translate('Lưu (3)', 'en')).toBe('Save (3)');
+    expect(translate('Lưu 3 thay đổi lên CVAT (Ctrl+S)', 'en')).toBe('Save 3 changes to CVAT (Ctrl+S)');
+    expect(translate('Có 2 thay đổi chưa lưu lên CVAT · Nhấn Ctrl+S để lưu (tự động lưu mỗi 15 phút)', 'en')).toBe(
+      'You have 2 unsaved changes · Press Ctrl+S to save (auto-save every 15 min)',
+    );
+    expect(translate('Đã đồng bộ 4 thay đổi lên CVAT.', 'en')).toBe('Synced 4 changes to CVAT.');
+    expect(translate('Tự động lưu: đã đồng bộ 1 thay đổi lên CVAT.', 'en')).toBe('Auto-save: synced 1 change to CVAT.');
+    expect(translate('Đã vẽ box "car" trên Frame 12 (nhấn Ctrl+S để lưu).', 'en')).toBe(
+      'Drew "car" box on Frame 12 (press Ctrl+S to save).',
+    );
+    expect(translate('Tự động lưu (phút)', 'en')).toBe('Auto-save (minutes)');
+    expect(translate('Nhãn:', 'en')).toBe('Labels:');
+    expect(translate('Hiện hết', 'en')).toBe('Show all');
+    expect(translate('Ẩn nhãn car', 'en')).toBe('Hide label car');
+    expect(translate('Bấm để hiện lại nhãn "car"', 'en')).toBe('Click to show label "car"');
+    expect(translate('Đang tải Job 2/10 (#401) (từ cache)...', 'en')).toBe('Loading Job 2/10 (#401) (cached)...');
+    expect(translate('-- Chọn từ danh sách (15) --', 'en')).toBe('-- Select from list (15) --');
+    expect(translate('Lọc theo vùng Frame (Giới hạn: 0 - 99)', 'en')).toBe('Filter by frame range (limits: 0–99)');
+    expect(translate('Danh sách trùng lặp (12)', 'en')).toBe('Duplicate list (12)');
+    expect(translate('Xóa box đã chọn (4)', 'en')).toBe('Delete selected boxes (4)');
+    expect(translate('Trang 2 / 5', 'en')).toBe('Page 2 / 5');
+    expect(translate('Exclude: 3', 'vi')).toBe('Loại trừ: 3');
+    expect(translate('Desktop only', 'vi')).toBe('Chỉ bản Desktop');
   });
 
   it('incrementally translates dynamic elements, characterData updates, and title/aria-label attributes in en and vi and toggles cleanly', async () => {

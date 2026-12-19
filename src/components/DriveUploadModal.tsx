@@ -18,7 +18,7 @@ export default function DriveUploadModal({
   onClose,
   onOpenSettings,
 }: DriveUploadModalProps) {
-  const { locale } = useLocale();
+  const { locale, t } = useLocale();
   const vi = locale === 'vi';
 
   const [status, setStatus] = useState<GDriveStatus | null>(null);
@@ -47,7 +47,7 @@ export default function DriveUploadModal({
         if (!active) return;
         setError(
           err instanceof Error
-            ? err.message
+            ? t(err.message)
             : (vi ? 'Không kiểm tra được trạng thái Google Drive.' : 'Unable to check Google Drive status.'),
         );
       })
@@ -102,7 +102,7 @@ export default function DriveUploadModal({
     } catch (err) {
       setError(
         err instanceof Error
-          ? err.message
+          ? t(err.message)
           : (vi ? 'Tải lên Google Drive thất bại.' : 'Failed to upload to Google Drive.'),
       );
     } finally {
