@@ -29,6 +29,12 @@ import type {
   DeleteBoxesRequest,
   DeleteBoxesResult,
 } from './types';
+
+declare module './types' {
+  interface ViewerSource {
+    getImageUrl?: (key: string, options: { signal: AbortSignal; priority: boolean }) => string;
+  }
+}
 import { openZip } from './solid/lib/zip-loader.js';
 import { parseAnnotations } from './solid/lib/annotations.js';
 
@@ -423,6 +429,20 @@ export async function createCvatSource(
       payload.annotations = nextPayload.annotations;
       return mapViewerPayload(payload).annotations;
     },
+    ...(desktop.viewerFrameUrl
+      ? {
+          getImageUrl: (key: string, options: { signal: AbortSignal; priority: boolean }) => {
+            if (disposed) throw new DOMException('Session closed', 'AbortError');
+            const requestId = crypto.randomUUID();
+            const abort = () => {
+              void desktop.viewerCancel?.({ sessionId, requestId }).catch(() => {});
+            };
+            options.signal.addEventListener('abort', abort, { once: true });
+            if (options.signal.aborted) abort();
+            return desktop.viewerFrameUrl!(sessionId, Number(key), options.priority, requestId);
+          },
+        }
+      : {}),
     getImage: (key, options) => {
       if (disposed) return Promise.reject(new DOMException('Session closed', 'AbortError'));
       const requestId = crypto.randomUUID();
