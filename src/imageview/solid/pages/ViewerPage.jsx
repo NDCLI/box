@@ -3094,40 +3094,52 @@ export default function ViewerPage(props) {
     })
   }
 
-  function reconcileSyncedBoxInAnnotations(key, targetBox, serverBox) {
-    if (!key || !serverBox) return
+  function reconcileSyncedBoxesInAnnotations(pairs) {
+    if (!pairs || pairs.length === 0) return
+    const pairsByKey = new Map()
+    for (const pair of pairs) {
+      const key = pair?.item?.imageKey
+      if (!key || !pair?.serverBox) continue
+      if (!pairsByKey.has(key)) pairsByKey.set(key, [])
+      pairsByKey.get(key).push(pair)
+    }
+    if (pairsByKey.size === 0) return
     setViewerAnnotations((prev) => {
-      const existing = prev.images[key]
-      if (!existing) return prev
-      let changed = false
-      const nextBoxes = existing.boxes.map((candidate) => {
-        if (changed) return candidate
-        const match =
-          candidate === targetBox ||
-          (typeof targetBox.localId === 'string' && candidate.localId === targetBox.localId) ||
-          (Number.isInteger(targetBox.serverShapeId) && candidate.serverShapeId === targetBox.serverShapeId)
-        if (!match) return candidate
-        changed = true
-        if (!isBoxModifiedFromSynced(candidate, targetBox)) {
-          return {
-            ...serverBox,
-            ...(candidate.localId ? { localId: candidate.localId } : {}),
+      let nextImages = null
+      for (const [key, keyPairs] of pairsByKey) {
+        const existing = prev.images[key]
+        if (!existing) continue
+        let keyChanged = false
+        const nextBoxes = existing.boxes.map((candidate) => {
+          for (let i = 0; i < keyPairs.length; i += 1) {
+            const { item, serverBox } = keyPairs[i]
+            const targetBox = item.box
+            const match =
+              candidate === targetBox ||
+              (typeof targetBox.localId === 'string' && candidate.localId === targetBox.localId) ||
+              (Number.isInteger(targetBox.serverShapeId) && candidate.serverShapeId === targetBox.serverShapeId)
+            if (!match) continue
+            keyChanged = true
+            if (!isBoxModifiedFromSynced(candidate, targetBox)) {
+              return {
+                ...serverBox,
+                ...(candidate.localId ? { localId: candidate.localId } : {}),
+              }
+            }
+            return {
+              ...candidate,
+              serverShapeId: serverBox.serverShapeId,
+              serverPayload: serverBox.serverPayload,
+            }
           }
+          return candidate
+        })
+        if (keyChanged) {
+          if (!nextImages) nextImages = { ...prev.images }
+          nextImages[key] = { ...existing, boxes: nextBoxes }
         }
-        return {
-          ...candidate,
-          serverShapeId: serverBox.serverShapeId,
-          serverPayload: serverBox.serverPayload,
-        }
-      })
-      if (!changed) return prev
-      return {
-        ...prev,
-        images: {
-          ...prev.images,
-          [key]: { ...existing, boxes: nextBoxes },
-        },
       }
+      return nextImages ? { ...prev, images: nextImages } : prev
     })
   }
 
@@ -3265,8 +3277,8 @@ export default function ViewerPage(props) {
                 box: { ...serverBox },
               })
             }
-            reconcileSyncedBoxInAnnotations(item.imageKey, item.box, serverBox)
           }
+          reconcileSyncedBoxesInAnnotations(createdPairs)
         }
 
         // 2. Updates
@@ -3313,16 +3325,18 @@ export default function ViewerPage(props) {
                 box: { ...serverBox },
               })
             }
-            reconcileSyncedBoxInAnnotations(item.imageKey, item.box, serverBox)
           }
+          reconcileSyncedBoxesInAnnotations(updatedPairs)
         }
 
         // 3. Deletes
         if (diff.deletes.length > 0 && canDeleteBox()) {
           const currentAnns = viewerAnnotations()
           const deleteIdSet = new Set(diff.deletes.map((d) => d.shapeId))
+          const affectedKeys = new Set(diff.deletes.map((d) => d.imageKey))
           const keepBoxes = []
-          for (const ann of Object.values(currentAnns?.images || {})) {
+          for (const key of affectedKeys) {
+            const ann = currentAnns?.images?.[key]
             for (const candidate of ann?.boxes || []) {
               if (
                 Number.isInteger(candidate.serverShapeId) &&
@@ -3343,14 +3357,16 @@ export default function ViewerPage(props) {
           }
         }
 
-        reconcileHistoryWithSyncedBoxes(createdPairs, updatedPairs, deletedIds)
-        setSyncedRevision((r) => r + 1)
-        setCopyNotice({
-          type: 'success',
-          text:
-            reason === 'autosave'
-              ? `Tự động lưu: đã đồng bộ ${diff.total} thay đổi lên CVAT.`
-              : `Đã đồng bộ ${diff.total} thay đổi lên CVAT.`,
+        batch(() => {
+          reconcileHistoryWithSyncedBoxes(createdPairs, updatedPairs, deletedIds)
+          setSyncedRevision((r) => r + 1)
+          setCopyNotice({
+            type: 'success',
+            text:
+              reason === 'autosave'
+                ? `Tự động lưu: đã đồng bộ ${diff.total} thay đổi lên CVAT.`
+                : `Đã đồng bộ ${diff.total} thay đổi lên CVAT.`,
+          })
         })
       })
       return dirtySummary().total === 0
