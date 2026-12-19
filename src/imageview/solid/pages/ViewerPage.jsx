@@ -441,9 +441,25 @@ export default function ViewerPage(props) {
     return true
   }
 
+  const [issuesByFrame, setIssuesByFrame] = createSignal(new Map())
+  const [showIssues, setShowIssues] = createSignal(
+    (() => {
+      try {
+        return localStorage.getItem('viewer-show-issues') !== 'false'
+      } catch {
+        return true
+      }
+    })(),
+  )
+  const [activeIssueId, setActiveIssueId] = createSignal(null)
+
   props.onRegisterApi?.({
     updateAnnotations: updateAnnotationsInPlace,
     focusTarget,
+    setIssues: (next) => {
+      setIssuesByFrame(next instanceof Map ? next : new Map())
+      setActiveIssueId(null)
+    },
     getEditState: () => ({
       count: dirtySummary().total,
       saving: syncBusy(),
@@ -455,6 +471,14 @@ export default function ViewerPage(props) {
   const [displayedViewerIndex, setDisplayedViewerIndex] = createSignal(
     props.initialRouteState.index,
   )
+  const currentFrameIssues = createMemo(() => {
+    const img = viewerImages()[displayedViewerIndex()]
+    if (!img || img.frame == null) return []
+    const map = issuesByFrame()
+    if (!(map instanceof Map)) return []
+    const list = map.get(String(img.frame)) || map.get(Number(img.frame))
+    return Array.isArray(list) ? list : []
+  })
   const [image1Url, setImage1Url] = createSignal('')
   const [image2Url, setImage2Url] = createSignal('')
   const [activeBuffer, setActiveBuffer] = createSignal(1) // 1 or 2
@@ -660,11 +684,11 @@ export default function ViewerPage(props) {
     const encoded = encodeGridToMaskRle(buffer, width, height, 0, 0)
     const frameLabel = image.frameId ?? targetIndex + 1
     const extraNote = [
-      clippedPixels > 0 ? `đã chống tràn ${clippedPixels.toLocaleString()} px` : '',
-      cutResult.cuts.length > 0 ? `đã cắt ${cutResult.cuts.length} mask khác` : '',
-      cutResult.skipped.length > 0 ? `bỏ qua ${cutResult.skipped.length} mask (vượt ngưỡng)` : '',
+      clippedPixels > 0 ? `tách biên ${clippedPixels.toLocaleString()} px` : '',
+      cutResult.cuts.length > 0 ? `cắt đè ${cutResult.cuts.length} mask` : '',
+      cutResult.skipped.length > 0 ? `bỏ qua ${cutResult.skipped.length} mask` : '',
     ].filter(Boolean).join(', ')
-    const suffix = extraNote ? ` (${extraNote}; Ctrl+S để lưu).` : ' (nhấn Ctrl+S để lưu).'
+    const suffix = extraNote ? ` (${extraNote}; Ctrl+S để lưu).` : ' (Ctrl+S để lưu).'
 
     const batchUpdates = cutResult.cuts.map((c) => ({
       imageKey,
@@ -676,7 +700,7 @@ export default function ViewerPage(props) {
     if (targetBox) {
       if (!encoded) {
         if (clippedPixels > 0) {
-          setCopyNotice({ type: 'info', text: `Toàn bộ vùng vừa vẽ bị chặn bởi mask khác (đã chống tràn ${clippedPixels.toLocaleString()} px).` })
+          setCopyNotice({ type: 'info', text: `Trùng hoàn toàn (${clippedPixels.toLocaleString()} px).` })
           return false
         }
         deleteBoxesAt([{ box: targetBox, boxIndex: selectedBoxIndices()[0] ?? 0 }])
@@ -776,7 +800,7 @@ export default function ViewerPage(props) {
     if (clippedPixels > 0) {
       setCopyNotice({
         type: 'info',
-        text: `Vùng vẽ trùng hoàn toàn với mask khác (đã chống tràn ${clippedPixels.toLocaleString()} px).`,
+        text: `Trùng hoàn toàn (${clippedPixels.toLocaleString()} px).`,
       })
     }
     return false
@@ -4558,6 +4582,20 @@ export default function ViewerPage(props) {
                 </div>
 
                 <div class="viewer-toolbar-actions">
+                  <button
+                    type="button"
+                    class={`viewer-sort-btn viewer-issues-btn ${showIssues() ? 'active' : ''}`}
+                    onClick={() => {
+                      const next = !showIssues()
+                      setShowIssues(next)
+                      if (!next) setActiveIssueId(null)
+                      try { localStorage.setItem('viewer-show-issues', String(next)) } catch { /* ignore */ }
+                    }}
+                    title={showIssues() ? 'Ẩn ghim issue trên ảnh' : 'Hiện ghim issue trên ảnh'}
+                    aria-pressed={showIssues()}
+                  >
+                    {currentFrameIssues().length > 0 ? `Issues (${currentFrameIssues().length})` : 'Issues'}
+                  </button>
                   <span
                     class={`viewer-load-status viewer-load-status-${imageLoadState()}`}
                     role="status"
@@ -4936,7 +4974,7 @@ export default function ViewerPage(props) {
                         >
                           ■
                         </button>
-                        <div class="viewer-overlap-mode-group" role="group" aria-label="Chế độ chống đè mask">
+                        <div class="viewer-overlap-mode-group" role="group" aria-label="Chế độ tách mask">
                           <button
                             type="button"
                             class={`viewer-overlap-mode-btn ${maskOverlapSettings().mode === 'off' ? 'active' : ''}`}
@@ -4949,9 +4987,9 @@ export default function ViewerPage(props) {
                             type="button"
                             class={`viewer-overlap-mode-btn ${maskOverlapSettings().mode === 'clip_new' ? 'active' : ''}`}
                             onClick={() => updateMaskOverlapSettings({ mode: 'clip_new' })}
-                            title="Chống tràn: tự bỏ pixel trùng khỏi nét mới, giữ nguyên mask cũ"
+                            title="Tách biên: tự bỏ pixel trùng khỏi nét mới, giữ nguyên mask cũ"
                           >
-                            Chống tràn
+                            Tách biên
                           </button>
                           <button
                             type="button"
@@ -5493,7 +5531,7 @@ export default function ViewerPage(props) {
                         checked={maskOverlapSettings().applySameLabel}
                         onChange={(e) => updateMaskOverlapSettings({ applySameLabel: e.currentTarget.checked })}
                       />
-                      <span>Áp dụng chống đè cả mask cùng nhãn</span>
+                      <span>Tách cả mask cùng nhãn</span>
                     </label>
                     <label class="color-slider-row">
                       <span class="color-slider-label">Cắt tối đa</span>
@@ -5781,6 +5819,100 @@ export default function ViewerPage(props) {
                       filter: imageFilterStyle(),
                     }}
                   />
+                  <Show when={showIssues() && currentFrameIssues().length > 0}>
+                    <div
+                      class="viewer-issues-overlay"
+                      style={{
+                        position: 'absolute',
+                        inset: 0,
+                        'z-index': 25,
+                        'pointer-events': 'none',
+                      }}
+                    >
+                      <For each={currentFrameIssues()}>
+                        {(issue, idx) => {
+                          const pos = Array.isArray(issue?.position) && issue.position.length >= 2
+                            ? issue.position
+                            : [24, 24 + idx() * 28]
+                          const isResolved = Boolean(issue?.resolved)
+                          const isOpen = () => activeIssueId() === issue.id
+                          const firstComment = Array.isArray(issue?.comments) && issue.comments.length > 0
+                            ? issue.comments[0]
+                            : null
+                          const author = issue?.owner?.username || firstComment?.owner?.username || 'Reviewer'
+                          const message = firstComment?.message || (isResolved ? 'Đã giải quyết' : 'Chưa có nội dung')
+                          return (
+                            <div
+                              style={{
+                                position: 'absolute',
+                                left: `${pos[0]}px`,
+                                top: `${pos[1]}px`,
+                                transform: `translate(-50%, -50%) scale(${1 / Math.max(0.1, viewerTx().scale)})`,
+                                'transform-origin': 'center center',
+                                'pointer-events': 'auto',
+                                'z-index': isOpen() ? 30 : 25,
+                              }}
+                              onPointerDown={(e) => e.stopPropagation()}
+                            >
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation()
+                                  setActiveIssueId((prev) => (prev === issue.id ? null : issue.id))
+                                }}
+                                title={`${isResolved ? 'Resolved' : 'Open'} · ${author}: ${message}`}
+                                style={{
+                                  width: '22px',
+                                  height: '22px',
+                                  'border-radius': '999px',
+                                  border: '2px solid #ffffff',
+                                  background: isResolved ? '#10b981' : '#f59e0b',
+                                  color: '#0f172a',
+                                  'font-size': '11px',
+                                  'font-weight': 800,
+                                  display: 'flex',
+                                  'align-items': 'center',
+                                  'justify-content': 'center',
+                                  cursor: 'pointer',
+                                  'box-shadow': '0 2px 8px rgba(0,0,0,0.45)',
+                                }}
+                              >
+                                {isResolved ? '✓' : '!'}
+                              </button>
+                              <Show when={isOpen()}>
+                                <div
+                                  style={{
+                                    position: 'absolute',
+                                    top: '26px',
+                                    left: '0',
+                                    'min-width': '200px',
+                                    'max-width': '280px',
+                                    padding: '8px 10px',
+                                    'border-radius': '8px',
+                                    border: `1px solid ${isResolved ? '#10b981' : '#f59e0b'}`,
+                                    background: 'rgba(15, 23, 42, 0.96)',
+                                    color: '#f1f5f9',
+                                    'font-size': '11px',
+                                    'line-height': '1.4',
+                                    'box-shadow': '0 8px 24px rgba(0,0,0,0.55)',
+                                    'white-space': 'normal',
+                                  }}
+                                >
+                                  <div style={{ display: 'flex', 'justify-content': 'space-between', gap: '8px', 'margin-bottom': '4px', 'font-weight': 700 }}>
+                                    <span style={{ color: isResolved ? '#34d399' : '#fbbf24' }}>
+                                      {isResolved ? 'Resolved' : 'Open'} · #{issue.id}
+                                    </span>
+                                    <span style={{ color: '#94a3b8' }}>{author}</span>
+                                  </div>
+                                  <div>{message}</div>
+                                </div>
+                              </Show>
+                            </div>
+                          )
+                        }}
+                      </For>
+                    </div>
+                  </Show>
                   <Show when={showBoxes() && !visibleFocusMask() && (currentVisibleMaskBoxes().length > 0 || isMaskPainting())}>
                     <canvas
                       ref={(el) => { maskLayerCanvasRef = el }}

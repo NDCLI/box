@@ -16,6 +16,11 @@ export const MASK_OVERLAP_STORAGE_KEY = 'imageview-mask-overlap-settings';
 
 export const DEFAULT_ALLOWED_OVERLAP_PAIRS: string[] = [
   'head|person',
+  'bus|head',
+  'car|head',
+  'head|truck',
+  'head|van',
+  'head|vehicle',
   'licenseplate|vehicle',
   'car|licenseplate',
   'car|person',

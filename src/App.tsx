@@ -961,6 +961,7 @@ export default function App() {
                   viewerRef={imageViewerRef}
                   focusTarget={viewerFocusTarget}
                   onFocusHandled={() => setViewerFocusTarget(null)}
+                  issuesByFrame={cvatIssues.issuesByFrame}
                 />
               </Suspense>
             </div>

@@ -318,6 +318,7 @@ export function mountViewer(host, source, translate) {
     setTranslate: (nextTranslate) => applyTranslate(nextTranslate),
     updateAnnotations: (nextAnnotations) => viewerApi?.updateAnnotations?.(nextAnnotations),
     focusTarget: (target) => viewerApi?.focusTarget?.(target) === true,
+    setIssues: (nextIssues) => viewerApi?.setIssues?.(nextIssues),
     getEditState: () => viewerApi?.getEditState(),
     savePendingChanges: async () => (await viewerApi?.savePendingChanges()) === true,
   }

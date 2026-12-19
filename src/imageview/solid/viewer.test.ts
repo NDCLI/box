@@ -3952,7 +3952,7 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
     (shadow.querySelector('.viewer-mask-brush-btn') as HTMLButtonElement).click();
     await flush();
     const modeBtns = [...shadow.querySelectorAll('.viewer-overlap-mode-btn')] as HTMLButtonElement[];
-    expect(modeBtns.map((b) => b.textContent?.trim())).toEqual(['Tắt', 'Chống tràn', 'Ghi đè']);
+    expect(modeBtns.map((b) => b.textContent?.trim())).toEqual(['Tắt', 'Tách biên', 'Ghi đè']);
     expect(modeBtns[1].classList.contains('active')).toBe(true);
 
     modeBtns[2].click();
