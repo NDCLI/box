@@ -281,6 +281,7 @@ function createImageViewService({ cacheDirectory, tokenForServer, fetchImpl = fe
     cancel(owner, request) { if (sessions.has(request.sessionId)) sessionFor(owner, request.sessionId).requests.get(request.requestId)?.abort(); },
     close,
     closeOwner(owner) { for (const [id, session] of sessions) if (session.owner === owner) close(owner, id); },
+    flush() { return cache.flushIndex(); },
     async manage(request) {
       if (request.action === 'clear' || request.action === 'configure' || request.action === 'clear-task') {
         cacheGeneration++;
@@ -328,7 +329,11 @@ function registerImageView({ ipcMain, app, path, tokenForServer }) {
   ipcMain.handle('viewer:preload', (event, id, options) => get().preload(event.sender.id, id, options));
   ipcMain.handle('viewer:preload-status', (event, id) => get().preloadStatus(event.sender.id, id));
   ipcMain.handle('viewer:prefetch-window', (event, request) => get().prefetchWindow(event.sender.id, request));
-  return { frameForRequest: (owner, request) => get().frameForRequest(owner, request) };
+  return {
+    frameForRequest: (owner, request) => get().frameForRequest(owner, request),
+    flush: () => (service ? service.flush() : Promise.resolve()),
+    hasPendingFlush: () => Boolean(service),
+  };
 }
 
 module.exports = { createImageViewService, registerImageView };

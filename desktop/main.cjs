@@ -540,6 +540,16 @@ app.whenReady().then(async () => {
   });
 });
 
+let cacheIndexFlushed = false;
+app.on('will-quit', (event) => {
+  if (cacheIndexFlushed || !imageView.hasPendingFlush?.()) return;
+  cacheIndexFlushed = true;
+  event.preventDefault();
+  Promise.resolve(imageView.flush?.())
+    .catch(() => {})
+    .finally(() => app.quit());
+});
+
 app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') app.quit();
 });

@@ -11,6 +11,7 @@ class ImageViewCache {
     this.bytes = 0;
     this.indexTimer = null;
     this.indexDirty = false;
+    this.indexFlushPromise = null;
     this.tail = Promise.resolve();
     this.ready = this.initialize();
   }
@@ -23,23 +24,47 @@ class ImageViewCache {
     this.indexTimer = setTimeout(() => {
       this.indexTimer = null;
       void this.flushIndex().catch(() => {});
-    }, 30_000);
+    }, 120_000);
     if (typeof this.indexTimer.unref === 'function') this.indexTimer.unref();
   }
 
-  async flushIndex() {
-    if (!this.indexDirty) return;
-    this.indexDirty = false;
-    const payload = { version: 1, entries: Object.fromEntries(this.entries) };
-    const tmp = `${this.indexPath()}.${crypto.randomUUID()}.tmp`;
-    try {
-      await fs.writeFile(tmp, JSON.stringify(payload));
-      await fs.rename(tmp, this.indexPath());
-    } catch {
-      this.indexDirty = true;
-    } finally {
-      await fs.unlink(tmp).catch(() => {});
+  flushIndex() {
+    if (this.indexTimer) {
+      clearTimeout(this.indexTimer);
+      this.indexTimer = null;
     }
+    if (!this.indexDirty) {
+      return this.indexFlushPromise || Promise.resolve();
+    }
+    if (this.indexFlushPromise) {
+      return this.indexFlushPromise.then(() => this.flushIndex());
+    }
+    this.indexDirty = false;
+    const parts = ['{"version":1,"entries":{'];
+    let first = true;
+    for (const [file, meta] of this.entries) {
+      if (!first) parts.push(',');
+      first = false;
+      parts.push(`"${file}":${JSON.stringify(meta)}`);
+    }
+    parts.push('}}');
+    const json = parts.join('');
+    const tmp = `${this.indexPath()}.${crypto.randomUUID()}.tmp`;
+    const run = (async () => {
+      try {
+        await fs.writeFile(tmp, json);
+        await fs.rename(tmp, this.indexPath());
+      } catch {
+        this.indexDirty = true;
+      } finally {
+        await fs.unlink(tmp).catch(() => {});
+      }
+    })();
+    const promise = run.finally(() => {
+      if (this.indexFlushPromise === promise) this.indexFlushPromise = null;
+    });
+    this.indexFlushPromise = promise;
+    return promise;
   }
 
   async initialize() {
@@ -171,8 +196,13 @@ class ImageViewCache {
         const data = buffer.subarray(separator + 1);
         if (crypto.createHash('sha256').update(data).digest('hex') !== header.digest) throw new Error('Corrupt cache image');
         const now = Date.now();
-        this.entries.get(file).touched = now;
-        await fs.utimes(path.join(this.directory, file), new Date(now), new Date(now));
+        const entry = this.entries.get(file);
+        if (now - entry.touched > 3_600_000) {
+          entry.touched = now;
+          await fs.utimes(path.join(this.directory, file), new Date(now), new Date(now)).catch(() => {});
+        } else {
+          entry.touched = now;
+        }
         return { data, contentType: header.contentType };
       } catch {
         await this.remove(file);

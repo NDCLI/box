@@ -51,6 +51,25 @@ describe('ImageView disk cache', () => {
       expect.objectContaining({ taskId: null, taskName: '', entries: 1 }),
     ]);
   });
+  it('serializes concurrent flushIndex calls cleanly without leaving temp files', async () => {
+    const dir = await directory();
+    const cache = new ImageViewCache(dir);
+    await cache.write('k1', { data: Buffer.from('one'), contentType: 'image/png', taskId: 5, taskName: 'Road' });
+    const p1 = cache.flushIndex();
+    await cache.write('k2', { data: Buffer.from('two'), contentType: 'image/png', taskId: 5, taskName: 'Road' });
+    const p2 = cache.flushIndex();
+    await Promise.all([p1, p2]);
+
+    const files = await readdir(dir);
+    expect(files.filter((f) => f.endsWith('.tmp'))).toHaveLength(0);
+    const parsed = JSON.parse(await readFile(path.join(dir, 'index.json'), 'utf8'));
+    expect(parsed.version).toBe(1);
+    expect(Object.keys(parsed.entries)).toHaveLength(2);
+    expect(Object.values(parsed.entries)).toEqual([
+      expect.objectContaining({ taskId: 5, taskName: 'Road' }),
+      expect.objectContaining({ taskId: 5, taskName: 'Road' }),
+    ]);
+  });
   it('persists and verifies images across restart without writing PATs', async () => {
     const dir = await directory(); const cache = new ImageViewCache(dir);
     await cache.write('server-account-revision-frame', { data: Buffer.from('image-data'), contentType: 'image/png' });
