@@ -84,6 +84,59 @@ export interface DuplicateGroup {
 
 export type DuplicateSelection = 'keep' | 'delete' | 'undecided';
 
+export interface CvatIssueComment {
+  id?: number;
+  message: string;
+  owner?: string;
+  createdDate?: string;
+  updatedDate?: string;
+}
+
+export interface CvatIssue {
+  id: number;
+  jobId?: number;
+  frame: number;
+  position?: [number, number] | null;
+  resolved: boolean;
+  owner?: string;
+  assignee?: string;
+  createdDate?: string;
+  updatedDate?: string;
+  /** Optional direct box/shape ID when provided by CVAT extension or internal API */
+  shapeId?: number | null;
+  comments: CvatIssueComment[];
+  commentCount?: number;
+  commentsLoaded?: boolean;
+}
+
+export type IssueMatchType = 'box_id' | 'position' | 'frame';
+
+export interface MatchedIssueItem {
+  issue: CvatIssue;
+  matchType: IssueMatchType;
+  /** Client-side IDs of boxes in the duplicate group that matched this issue (empty for frame-only matches). */
+  matchedBoxIds: string[];
+}
+
+export type GroupIssueStatus = 'none' | 'open' | 'resolved';
+export type GroupIssueMatchScope = 'none' | 'box' | 'frame';
+
+export interface DuplicateGroupIssueSummary {
+  status: GroupIssueStatus;
+  matchScope: GroupIssueMatchScope;
+  /** Issues matched directly to a box by shape ID or pin position */
+  directIssues: MatchedIssueItem[];
+  /** Other issues on the same frame that do not match a box in this group */
+  frameIssues: MatchedIssueItem[];
+  openDirectCount: number;
+  resolvedDirectCount: number;
+  openFrameCount: number;
+  resolvedFrameCount: number;
+  totalCount: number;
+}
+
+export type IssueFilterMode = 'all' | 'none' | 'has_issue';
+
 export interface DetectionSettings {
   matchLabelOnly: boolean;
   tolerancePx: number; // 0 for exact match, or tolerance in pixels

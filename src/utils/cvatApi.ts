@@ -1,4 +1,4 @@
-import type { CVATAttribute, CVATBox, CVATDataset, CVATFrameData, CvatShapePayload } from '../types';
+import type { CVATAttribute, CVATBox, CVATDataset, CVATFrameData, CvatIssue, CvatIssueComment, CvatShapePayload } from '../types';
 import type { ViewerPayload, ViewerMeta } from '../imageview/metadata';
 import { mapViewerPayload } from '../imageview/metadata';
 
@@ -18,7 +18,7 @@ export interface ElectronCvatConnection extends Omit<DirectCvatConnection, 'mode
 
 export type CvatConnection = DirectCvatConnection | VercelCvatConnection | ElectronCvatConnection;
 
-type CvatResource = 'meta' | 'tasks' | 'task' | 'annotations' | 'taskAnnotationsCreate' | 'taskAnnotationsUpdate' | 'taskAnnotationsDelete' | 'frame' | 'jobs' | 'job' | 'jobMeta' | 'jobAnnotations' | 'jobAnnotationsCreate' | 'jobAnnotationsUpdate' | 'jobAnnotationsDelete' | 'jobFrame' | 'labels';
+type CvatResource = 'meta' | 'tasks' | 'task' | 'annotations' | 'taskAnnotationsCreate' | 'taskAnnotationsUpdate' | 'taskAnnotationsDelete' | 'frame' | 'jobs' | 'job' | 'jobMeta' | 'jobIssues' | 'jobAnnotations' | 'jobAnnotationsCreate' | 'jobAnnotationsUpdate' | 'jobAnnotationsDelete' | 'jobFrame' | 'labels' | 'issues' | 'issueComments';
 
 interface DesktopCvatResponse {
   status: number;
@@ -74,7 +74,7 @@ declare global {
       installUpdate?: () => Promise<{ message?: string; available?: boolean }>;
       onUpdateProgress?: (callback: (progress: { percent: number; phase: 'download' | 'prepare' | 'restart' }) => void) => () => void;
       onUpdateAvailable?: (callback: (update: { version: string }) => void) => () => void;
-      request: (request: { resource: CvatResource; serverUrl: string; token: string; taskId?: number; jobId?: number; frameId?: string; method?: 'GET' | 'PATCH'; body?: unknown }) => Promise<DesktopCvatResponse>;
+      request: (request: { resource: CvatResource; serverUrl: string; token: string; taskId?: number; jobId?: number; frameId?: string; issueId?: number; page?: number; method?: 'GET' | 'PATCH'; body?: unknown }) => Promise<DesktopCvatResponse>;
       getStoredToken: (serverUrl?: string) => Promise<string | null>;
       saveToken: (token: string, serverUrl?: string) => Promise<void>;
       hasDefaultToken: () => Promise<boolean>;
@@ -208,7 +208,7 @@ async function cvatFetch<T>(connection: CvatConnection, path: string, options?: 
   return response.json() as Promise<T>;
 }
 
-function requestFromPath(path: string): { resource: Exclude<CvatResource, 'frame' | 'jobFrame'>; taskId?: number; jobId?: number } {
+function requestFromPath(path: string): { resource: Exclude<CvatResource, 'frame' | 'jobFrame'>; taskId?: number; jobId?: number; issueId?: number; page?: number } {
   const jobMetaMatch = path.match(/^\/jobs\/(\d+)\/data\/meta$/);
   if (jobMetaMatch) return { resource: 'jobMeta', jobId: Number(jobMetaMatch[1]) };
   if (path === '/tasks?page_size=1000') return { resource: 'tasks' };
@@ -216,6 +216,12 @@ function requestFromPath(path: string): { resource: Exclude<CvatResource, 'frame
   if (jobsMatch) return { resource: 'jobs', taskId: Number(jobsMatch[1]) };
   const labelsMatch = path.match(/^\/labels\?task_id=(\d+)&page_size=1000$/);
   if (labelsMatch) return { resource: 'labels', taskId: Number(labelsMatch[1]) };
+  const taskIssuesMatch = path.match(/^\/issues\?task_id=(\d+)&page_size=1000(?:&page=(\d+))?$/);
+  if (taskIssuesMatch) return { resource: 'issues', taskId: Number(taskIssuesMatch[1]), page: taskIssuesMatch[2] ? Number(taskIssuesMatch[2]) : undefined };
+  const jobIssuesMatch = path.match(/^\/issues\?job_id=(\d+)&page_size=1000(?:&page=(\d+))?$/);
+  if (jobIssuesMatch) return { resource: 'jobIssues', jobId: Number(jobIssuesMatch[1]), page: jobIssuesMatch[2] ? Number(jobIssuesMatch[2]) : undefined };
+  const commentsMatch = path.match(/^\/comments\?issue_id=(\d+)&page_size=1000(?:&page=(\d+))?$/);
+  if (commentsMatch) return { resource: 'issueComments', issueId: Number(commentsMatch[1]), page: commentsMatch[2] ? Number(commentsMatch[2]) : undefined };
   const jobCreateMatch = path.match(/^\/jobs\/(\d+)\/annotations\?action=create$/);
   if (jobCreateMatch) return { resource: 'jobAnnotationsCreate', jobId: Number(jobCreateMatch[1]) };
   const jobUpdateMatch = path.match(/^\/jobs\/(\d+)\/annotations\?action=update$/);
@@ -257,7 +263,7 @@ export async function getCvatJobTaskId(connection: CvatConnection, jobId: number
 
 async function requestDesktop(
   connection: ElectronCvatConnection,
-  request: { resource: CvatResource; taskId?: number; jobId?: number; frameId?: string; method?: 'GET' | 'PATCH'; body?: unknown },
+  request: { resource: CvatResource; taskId?: number; jobId?: number; frameId?: string; issueId?: number; page?: number; method?: 'GET' | 'PATCH'; body?: unknown },
 ): Promise<DesktopCvatResponse> {
   if (!window.cvatDesktop) throw new Error('Hãy chạy tính năng này trong app Windows.');
   return window.cvatDesktop.request({ ...request, serverUrl: connection.serverUrl.trim(), token: connection.token.trim() });
@@ -280,6 +286,161 @@ async function listCvatTaskLabels(connection: CvatConnection, taskId: number): P
   } catch {
     return [];
   }
+}
+
+function extractUserName(value: unknown): string | undefined {
+  if (typeof value === 'string' && value.trim()) return value.trim();
+  if (value && typeof value === 'object') {
+    const user = value as { username?: unknown; first_name?: unknown; last_name?: unknown; name?: unknown };
+    if (typeof user.username === 'string' && user.username.trim()) return user.username.trim();
+    const full = [user.first_name, user.last_name].filter((part): part is string => typeof part === 'string' && part.trim().length > 0).join(' ').trim();
+    if (full) return full;
+    if (typeof user.name === 'string' && user.name.trim()) return user.name.trim();
+  }
+  return undefined;
+}
+
+function normalizeIssueComment(raw: unknown): CvatIssueComment | null {
+  if (typeof raw === 'string' && raw.trim()) return { message: raw.trim() };
+  if (!raw || typeof raw !== 'object') return null;
+  const item = raw as Record<string, unknown>;
+  const message = typeof item.message === 'string'
+    ? item.message
+    : typeof item.comment === 'string'
+      ? item.comment
+      : typeof item.text === 'string'
+        ? item.text
+        : '';
+  if (!message.trim()) return null;
+  return {
+    id: typeof item.id === 'number' && Number.isInteger(item.id) ? item.id : undefined,
+    message: message.trim(),
+    owner: extractUserName(item.owner ?? item.author),
+    createdDate: typeof item.created_date === 'string' ? item.created_date : undefined,
+    updatedDate: typeof item.updated_date === 'string' ? item.updated_date : undefined,
+  };
+}
+
+function parseIssuePosition(value: unknown): [number, number] | null {
+  if (Array.isArray(value) && value.length >= 2) {
+    const x = Number(value[0]);
+    const y = Number(value[1]);
+    if (Number.isFinite(x) && Number.isFinite(y)) return [x, y];
+  }
+  if (value && typeof value === 'object') {
+    const obj = value as { x?: unknown; y?: unknown };
+    const x = Number(obj.x);
+    const y = Number(obj.y);
+    if (Number.isFinite(x) && Number.isFinite(y)) return [x, y];
+  }
+  return null;
+}
+
+function parseOptionalId(value: unknown): number | null {
+  const num = Number(value);
+  return Number.isInteger(num) && num > 0 ? num : null;
+}
+
+function normalizeIssue(raw: unknown): CvatIssue | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const item = raw as Record<string, unknown>;
+  const id = parseOptionalId(item.id);
+  const frameRaw = Number(item.frame);
+  if (id === null || !Number.isInteger(frameRaw) || frameRaw < 0) return null;
+
+  let comments: CvatIssueComment[] = [];
+  let commentCount: number | undefined;
+  let commentsLoaded = false;
+
+  if (Array.isArray(item.comments)) {
+    comments = item.comments.map(normalizeIssueComment).filter((c): c is CvatIssueComment => c !== null);
+    commentCount = comments.length;
+    commentsLoaded = true;
+  } else if (item.comments && typeof item.comments === 'object') {
+    const meta = item.comments as { count?: unknown };
+    if (typeof meta.count === 'number' && Number.isFinite(meta.count)) {
+      commentCount = meta.count;
+      if (meta.count === 0) commentsLoaded = true;
+    }
+  } else if (typeof item.comment === 'string' && item.comment.trim()) {
+    comments = [{ message: item.comment.trim(), owner: extractUserName(item.owner), createdDate: typeof item.created_date === 'string' ? item.created_date : undefined }];
+    commentCount = 1;
+    commentsLoaded = true;
+  } else if (typeof item.message === 'string' && item.message.trim()) {
+    comments = [{ message: item.message.trim(), owner: extractUserName(item.owner), createdDate: typeof item.created_date === 'string' ? item.created_date : undefined }];
+    commentCount = 1;
+    commentsLoaded = true;
+  }
+
+  return {
+    id,
+    jobId: parseOptionalId(item.job ?? item.job_id) ?? undefined,
+    frame: frameRaw,
+    position: parseIssuePosition(item.position),
+    resolved: Boolean(item.resolved),
+    owner: extractUserName(item.owner ?? item.author),
+    assignee: extractUserName(item.assignee),
+    createdDate: typeof item.created_date === 'string' ? item.created_date : undefined,
+    updatedDate: typeof item.updated_date === 'string' ? item.updated_date : undefined,
+    shapeId: parseOptionalId(item.shape_id ?? item.box_id ?? item.object_id ?? item.annotation_id),
+    comments,
+    commentCount,
+    commentsLoaded,
+  };
+}
+
+interface CvatPaginatedResponse<T> {
+  results?: T[];
+  next?: string | null;
+}
+
+const MAX_ISSUE_PAGES = 20;
+
+export async function listCvatIssues(
+  connection: CvatConnection,
+  taskId: number,
+  jobId?: number,
+): Promise<CvatIssue[]> {
+  const baseQuery = jobId ? `/issues?job_id=${jobId}&page_size=1000` : `/issues?task_id=${taskId}&page_size=1000`;
+  const issues: CvatIssue[] = [];
+  const seenIds = new Set<number>();
+
+  for (let page = 1; page <= MAX_ISSUE_PAGES; page++) {
+    const path = page === 1 ? baseQuery : `${baseQuery}&page=${page}`;
+    const data = await cvatFetch<unknown[] | CvatPaginatedResponse<unknown>>(connection, path);
+    const results = Array.isArray(data) ? data : (Array.isArray(data?.results) ? data.results : []);
+    for (const raw of results) {
+      const normalized = normalizeIssue(raw);
+      if (normalized && !seenIds.has(normalized.id)) {
+        seenIds.add(normalized.id);
+        issues.push(normalized);
+      }
+    }
+    if (Array.isArray(data) || !data?.next || results.length === 0) break;
+  }
+
+  return issues;
+}
+
+export async function listCvatIssueComments(
+  connection: CvatConnection,
+  issueId: number,
+): Promise<CvatIssueComment[]> {
+  const baseQuery = `/comments?issue_id=${issueId}&page_size=1000`;
+  const comments: CvatIssueComment[] = [];
+
+  for (let page = 1; page <= 5; page++) {
+    const path = page === 1 ? baseQuery : `${baseQuery}&page=${page}`;
+    const data = await cvatFetch<unknown[] | CvatPaginatedResponse<unknown>>(connection, path);
+    const results = Array.isArray(data) ? data : (Array.isArray(data?.results) ? data.results : []);
+    for (const raw of results) {
+      const normalized = normalizeIssueComment(raw);
+      if (normalized) comments.push(normalized);
+    }
+    if (Array.isArray(data) || !data?.next || results.length === 0) break;
+  }
+
+  return comments;
 }
 
 function toAttributes(
@@ -801,6 +962,12 @@ function proxyUrl(path: string): string {
   if (jobsMatch) return `/api/cvat?resource=jobs&taskId=${jobsMatch[1]}`;
   const labelsMatch = path.match(/^\/labels\?task_id=(\d+)&page_size=1000$/);
   if (labelsMatch) return `/api/cvat?resource=labels&taskId=${labelsMatch[1]}`;
+  const taskIssuesMatch = path.match(/^\/issues\?task_id=(\d+)&page_size=1000(?:&page=(\d+))?$/);
+  if (taskIssuesMatch) return `/api/cvat?resource=issues&taskId=${taskIssuesMatch[1]}${taskIssuesMatch[2] ? `&page=${taskIssuesMatch[2]}` : ''}`;
+  const jobIssuesMatch = path.match(/^\/issues\?job_id=(\d+)&page_size=1000(?:&page=(\d+))?$/);
+  if (jobIssuesMatch) return `/api/cvat?resource=jobIssues&jobId=${jobIssuesMatch[1]}${jobIssuesMatch[2] ? `&page=${jobIssuesMatch[2]}` : ''}`;
+  const commentsMatch = path.match(/^\/comments\?issue_id=(\d+)&page_size=1000(?:&page=(\d+))?$/);
+  if (commentsMatch) return `/api/cvat?resource=issueComments&issueId=${commentsMatch[1]}${commentsMatch[2] ? `&page=${commentsMatch[2]}` : ''}`;
   const jobMatch = path.match(/^\/jobs\/(\d+)(\/annotations)?$/);
   if (jobMatch) return `/api/cvat?resource=${jobMatch[2] ? 'jobAnnotations' : 'job'}&jobId=${jobMatch[1]}`;
   const metaMatch = path.match(/^\/tasks\/(\d+)\/data\/meta$/);

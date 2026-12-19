@@ -1,10 +1,11 @@
-import { lazy, Suspense, useState, useCallback, useRef, useEffect } from 'react';
+import { lazy, Suspense, useState, useCallback, useRef, useEffect, useMemo } from 'react';
 
 // Hooks
 import { useFileProcessor } from './hooks/useFileProcessor';
 import { useDuplicateDetection } from './hooks/useDuplicateDetection';
 import { useFrameImage, type CvatFrameSource } from './hooks/useFrameImage';
 import { useJobImageCache } from './hooks/useJobImageCache';
+import { useCvatIssues } from './hooks/useCvatIssues';
 
 // Components
 import Header from './components/Header';
@@ -23,7 +24,8 @@ const ImageViewProject = lazy(() => import('./components/ImageViewProject'));
 // Utils
 import { removeDuplicatesFromXML, generateCSVReport } from './utils/parser';
 import { deleteCvatJobShapes, loadCvatJobDataset, loadCvatTaskDataset, rebuildCvatDatasetFromPayload, refreshCvatAnnotations } from './utils/cvatApi';
-import type { CVATBox, DuplicateGroup } from './types';
+import { buildGroupIssueMap } from './utils/issueMatching';
+import type { CVATBox, DuplicateGroup, IssueFilterMode } from './types';
 import { useLocale } from './i18n/LocaleProvider';
 import { AnprProject } from './components/AnprProject';
 import { DpmSsegProject } from './components/DpmSsegProject';
@@ -74,6 +76,7 @@ export default function App() {
   // ── Manual images mapping & active CVAT session ──
   const [manualImages, setManualImages] = useState<Record<string, string>>({});
   const [cvatFrameSource, setCvatFrameSource] = useState<CvatFrameSource | null>(null);
+  const [issueFilter, setIssueFilter] = useState<IssueFilterMode>('all');
   const [isPreviewOpen, setIsPreviewOpen] = useState(false);
   const [isDriveUploadOpen, setIsDriveUploadOpen] = useState(false);
   const [isRefreshingJob, setIsRefreshingJob] = useState(false);
@@ -174,6 +177,58 @@ export default function App() {
     excludeLabels,
     skipFrameFilterEnabled,
   });
+
+  // ── CVAT issues (loaded once per job/task) ──
+  const cvatIssues = useCvatIssues(cvatFrameSource);
+  const issuesEnabled = Boolean(cvatFrameSource?.taskId && fp.dataset?.source === 'cvat');
+
+  const groupIssueMap = useMemo(
+    () => buildGroupIssueMap(detection.duplicateGroups, cvatIssues.issuesByFrame),
+    [detection.duplicateGroups, cvatIssues.issuesByFrame],
+  );
+
+  const issueCounts = useMemo(() => {
+    const all = detection.filteredDuplicateGroups.length;
+    if (groupIssueMap.size === 0) return { all, none: all, hasIssue: 0 };
+    let hasIssue = 0;
+    for (const group of detection.filteredDuplicateGroups) {
+      const summary = groupIssueMap.get(group.id);
+      if (summary && summary.status !== 'none') hasIssue++;
+    }
+    return { all, none: all - hasIssue, hasIssue };
+  }, [detection.filteredDuplicateGroups, groupIssueMap]);
+
+  const issueFilteredGroups = useMemo(() => {
+    if (issueFilter === 'all') return detection.filteredDuplicateGroups;
+    return detection.filteredDuplicateGroups.filter((group) => {
+      const summary = groupIssueMap.get(group.id);
+      const hasAny = Boolean(summary && summary.status !== 'none');
+      return issueFilter === 'has_issue' ? hasAny : !hasAny;
+    });
+  }, [detection.filteredDuplicateGroups, groupIssueMap, issueFilter]);
+
+  const issueTotalPages = Math.max(1, Math.ceil(issueFilteredGroups.length / detection.itemsPerPage));
+  const effectiveCurrentPage = Math.min(detection.currentPage, issueTotalPages);
+  const issuePaginatedGroups = useMemo(() => {
+    const startIndex = (effectiveCurrentPage - 1) * detection.itemsPerPage;
+    return issueFilteredGroups.slice(startIndex, startIndex + detection.itemsPerPage);
+  }, [issueFilteredGroups, effectiveCurrentPage, detection.itemsPerPage]);
+
+  const handleIssueFilterChange = useCallback((mode: IssueFilterMode) => {
+    setIssueFilter(mode);
+    detection.setCurrentPage(1);
+    detection.setSelectedGroupId(null);
+  }, [detection]);
+
+  const handleSelectGroupsWithoutIssue = useCallback(() => {
+    const unmarkedIds = issueFilteredGroups
+      .filter((group) => {
+        const summary = groupIssueMap.get(group.id);
+        return !summary || summary.status === 'none';
+      })
+      .map((group) => group.id);
+    detection.setSelectedGroupIds(unmarkedIds);
+  }, [issueFilteredGroups, groupIssueMap, detection]);
 
   // ── Frame image loading hook ──
   const frameImage = useFrameImage({
@@ -288,6 +343,28 @@ export default function App() {
       return;
     }
     const frames = [...new Set(groups.map(group => group.frameId))].sort((a, b) => Number(a) - Number(b));
+    let openDirectCount = 0;
+    let openFrameCount = 0;
+    const openIssueFrames = new Set<string>();
+    for (const group of groups) {
+      const summary = groupIssueMap.get(group.id);
+      if (!summary) continue;
+      if (summary.openDirectCount > 0) {
+        openDirectCount += summary.openDirectCount;
+        openIssueFrames.add(group.frameId);
+      }
+      if (summary.openFrameCount > 0) {
+        openFrameCount += summary.openFrameCount;
+        openIssueFrames.add(group.frameId);
+      }
+    }
+    const openIssueWarning = openDirectCount > 0 || openFrameCount > 0
+      ? {
+          openDirectCount,
+          openFrameCount,
+          frames: [...openIssueFrames].sort((a, b) => Number(a) - Number(b)),
+        }
+      : undefined;
     setPendingDelete({
       confirmation: {
         taskId: cvatFrameSource.taskId,
@@ -296,11 +373,12 @@ export default function App() {
         deleteCount: uniqueDelete.length,
         keepCount: uniqueKeep.length,
         source,
+        openIssueWarning,
       },
       deleteBoxes: uniqueDelete,
       keepBoxes: uniqueKeep,
     });
-  }, [cvatFrameSource, detection.selectionByBoxId, fp, isDesktopJob]);
+  }, [cvatFrameSource, detection.selectionByBoxId, fp, groupIssueMap, isDesktopJob]);
 
   const executeConfirmedDelete = useCallback(async () => {
     if (!pendingDelete || !cvatFrameSource?.taskId) return;
@@ -368,6 +446,7 @@ export default function App() {
     setPendingDelete(null);
     fp.resetState();
     setCvatFrameSource(null);
+    setIssueFilter('all');
     setIsPreviewOpen(false);
     setIsDriveUploadOpen(false);
     setManualImages((prev) => {
@@ -415,6 +494,7 @@ export default function App() {
       } else {
         fp.loadDataset(dataset);
       }
+      cvatIssues.reloadIssues();
     } catch (err) {
       if (refreshRequest.current === requestId) {
         fp.setError(err instanceof Error ? err.message : 'Không thể tải lại annotation từ CVAT.');
@@ -592,15 +672,15 @@ export default function App() {
 
   // Preview modal prev/next navigation across filtered duplicate groups
   const selectedGroupIndex = detection.selectedGroup
-    ? detection.filteredDuplicateGroups.findIndex((g) => g.id === detection.selectedGroup!.id)
+    ? issueFilteredGroups.findIndex((g) => g.id === detection.selectedGroup!.id)
     : -1;
 
   const handleNavigatePreview = useCallback((direction: -1 | 1) => {
     if (selectedGroupIndex < 0) return;
     const nextIndex = selectedGroupIndex + direction;
-    const target = detection.filteredDuplicateGroups[nextIndex];
+    const target = issueFilteredGroups[nextIndex];
     if (target) detection.setSelectedGroupId(target.id);
-  }, [detection, selectedGroupIndex]);
+  }, [detection, issueFilteredGroups, selectedGroupIndex]);
 
   const duplicateBadge = detection.duplicateGroups.length > 0
     ? (detection.duplicateGroups.length > 999 ? '999+' : String(detection.duplicateGroups.length))
@@ -832,9 +912,9 @@ export default function App() {
                 <DuplicateList
                   dataset={fp.dataset}
                   duplicateGroups={detection.duplicateGroups}
-                  filteredDuplicateGroups={detection.filteredDuplicateGroups}
+                  filteredDuplicateGroups={issueFilteredGroups}
                   baseFilteredGroups={detection.baseFilteredGroups}
-                  paginatedGroups={detection.paginatedGroups}
+                  paginatedGroups={issuePaginatedGroups}
                   searchTerm={detection.searchTerm}
                   onSearchTermChange={(v) => detection.setSearchTerm(v)}
                   selectedLabels={detection.selectedLabels}
@@ -852,8 +932,8 @@ export default function App() {
                   ))}
                   onDeleteGroup={(group) => handleDeleteGroups([group], 'list')}
                   canDelete={isDesktopJob}
-                  currentPage={detection.currentPage}
-                  totalPages={detection.totalPages}
+                  currentPage={effectiveCurrentPage}
+                  totalPages={Math.ceil(issueFilteredGroups.length / detection.itemsPerPage)}
                   onPageChange={(p) => detection.setCurrentPage(p)}
                   itemsPerPage={detection.itemsPerPage}
                   settings={detection.settings}
@@ -864,6 +944,17 @@ export default function App() {
                   quickReviewImageError={frameImage.imageError}
                   quickReviewImageDimensions={frameImage.imageDimensions}
                   onOpenPreview={() => setIsPreviewOpen(true)}
+                  issuesEnabled={issuesEnabled}
+                  groupIssueMap={groupIssueMap}
+                  issuesLoading={cvatIssues.loading}
+                  issuesError={cvatIssues.error}
+                  issueFilter={issueFilter}
+                  onIssueFilterChange={handleIssueFilterChange}
+                  issueCounts={issueCounts}
+                  loadingCommentIds={cvatIssues.loadingCommentIds}
+                  onRequestIssueComments={cvatIssues.ensureIssueComments}
+                  onSelectGroupsWithoutIssue={handleSelectGroupsWithoutIssue}
+                  onReloadIssues={cvatIssues.reloadIssues}
                 />
               </div>
             )
@@ -897,11 +988,11 @@ export default function App() {
             onDelete={() => handleDeleteGroups([detection.selectedGroup!], 'preview')}
             onPrevGroup={selectedGroupIndex > 0 ? () => handleNavigatePreview(-1) : undefined}
             onNextGroup={
-              selectedGroupIndex >= 0 && selectedGroupIndex < detection.filteredDuplicateGroups.length - 1
+              selectedGroupIndex >= 0 && selectedGroupIndex < issueFilteredGroups.length - 1
                 ? () => handleNavigatePreview(1)
                 : undefined
             }
-            groupPosition={selectedGroupIndex >= 0 ? { index: selectedGroupIndex + 1, total: detection.filteredDuplicateGroups.length } : undefined}
+            groupPosition={selectedGroupIndex >= 0 ? { index: selectedGroupIndex + 1, total: issueFilteredGroups.length } : undefined}
             onClose={() => { setIsPreviewOpen(false); detection.setSelectedGroupId(null); }}
           />
         </Suspense>

@@ -100,14 +100,20 @@ function cvatApiBaseUrl(serverUrl) {
   return normalized.endsWith('/api') ? normalized : `${normalized}/api`;
 }
 
-function cvatPath({ resource, taskId, jobId, frameId }) {
+function cvatPath({ resource, taskId, jobId, frameId, issueId, page }) {
   const id = Number(taskId);
+  const pageNum = Number.isInteger(Number(page)) && Number(page) > 0 ? Number(page) : 1;
+  const pageQuery = pageNum > 1 ? `&page=${pageNum}` : '';
   if (resource === 'tasks') return '/tasks?page_size=1000';
   if (resource === 'jobs' && Number.isInteger(id) && id > 0) return `/jobs?task_id=${id}&page_size=1000`;
   if (resource === 'labels' && Number.isInteger(id) && id > 0) return `/labels?task_id=${id}&page_size=1000`;
+  if (resource === 'issues' && Number.isInteger(id) && id > 0) return `/issues?task_id=${id}&page_size=1000${pageQuery}`;
+  const issId = Number(issueId);
+  if (resource === 'issueComments' && Number.isInteger(issId) && issId > 0) return `/comments?issue_id=${issId}&page_size=1000${pageQuery}`;
   const job = Number(jobId);
   if (resource === 'job' && Number.isInteger(job) && job > 0) return `/jobs/${job}`;
   if (resource === 'jobMeta' && Number.isInteger(job) && job > 0) return `/jobs/${job}/data/meta`;
+  if (resource === 'jobIssues' && Number.isInteger(job) && job > 0) return `/issues?job_id=${job}&page_size=1000${pageQuery}`;
   if (resource === 'jobAnnotations' && Number.isInteger(job) && job > 0) return `/jobs/${job}/annotations`;
   if (resource === 'jobAnnotationsCreate' && Number.isInteger(job) && job > 0) return `/jobs/${job}/annotations?action=create`;
   if (resource === 'jobAnnotationsUpdate' && Number.isInteger(job) && job > 0) return `/jobs/${job}/annotations?action=update`;

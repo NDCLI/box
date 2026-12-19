@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { createCvatJobShapes, deleteCvatJobShapes, rebuildCvatDatasetFromPayload, toCvatDataset } from '../cvatApi';
+import { createCvatJobShapes, deleteCvatJobShapes, listCvatIssueComments, listCvatIssues, rebuildCvatDatasetFromPayload, toCvatDataset } from '../cvatApi';
 import type { CVATBox } from '../../types';
 
 describe('toCvatDataset', () => {
@@ -235,5 +235,87 @@ describe('createCvatJobShapes and dataset rebuild', () => {
     expect(rebuilt.cvatContext).toEqual({ serverUrl: 'http://cvat', taskId: 12, jobId: 101 });
     expect(rebuilt.frames[0].boxes).toHaveLength(2);
     expect(rebuilt.frames[0].boxes[1].serverShapeId).toBe(2);
+  });
+});
+
+describe('listCvatIssues and listCvatIssueComments', () => {
+  it('fetches paginated issues for a job and normalizes embedded comments', async () => {
+    const request = vi.fn()
+      .mockResolvedValueOnce({
+        status: 200,
+        data: {
+          next: 'http://cvat/api/issues?job_id=101&page=2',
+          results: [
+            {
+              id: 1,
+              job: 101,
+              frame: 4,
+              position: [120, 240],
+              resolved: false,
+              owner: { username: 'alice' },
+              created_date: '2026-12-01T10:00:00Z',
+              comments: [{ id: 10, message: 'Duplicate box here', owner: { username: 'alice' } }],
+            },
+          ],
+        },
+      })
+      .mockResolvedValueOnce({
+        status: 200,
+        data: {
+          next: null,
+          results: [
+            {
+              id: 2,
+              job: 101,
+              frame: 9,
+              shape_id: 555,
+              resolved: true,
+              owner: 'bob',
+              comments: { count: 1 },
+            },
+          ],
+        },
+      });
+    window.cvatDesktop = { request, saveBackup: vi.fn(), getStoredToken: vi.fn(), saveToken: vi.fn(), hasDefaultToken: vi.fn() };
+
+    const issues = await listCvatIssues({ mode: 'electron', serverUrl: 'http://cvat', token: 'secret' }, 12, 101);
+    expect(request.mock.calls[0][0]).toMatchObject({ resource: 'jobIssues', jobId: 101 });
+    expect(request.mock.calls[1][0]).toMatchObject({ resource: 'jobIssues', jobId: 101, page: 2 });
+    expect(issues).toHaveLength(2);
+    expect(issues[0]).toMatchObject({
+      id: 1,
+      frame: 4,
+      position: [120, 240],
+      resolved: false,
+      owner: 'alice',
+      commentsLoaded: true,
+    });
+    expect(issues[0].comments[0].message).toBe('Duplicate box here');
+    expect(issues[1]).toMatchObject({
+      id: 2,
+      frame: 9,
+      shapeId: 555,
+      resolved: true,
+      owner: 'bob',
+      commentsLoaded: false,
+      commentCount: 1,
+    });
+  });
+
+  it('fetches issue comments lazily via issueComments resource', async () => {
+    const request = vi.fn().mockResolvedValueOnce({
+      status: 200,
+      data: {
+        next: null,
+        results: [{ id: 22, message: 'Please delete one box', owner: { username: 'reviewer' }, created_date: '2026-12-02T08:00:00Z' }],
+      },
+    });
+    window.cvatDesktop = { request, saveBackup: vi.fn(), getStoredToken: vi.fn(), saveToken: vi.fn(), hasDefaultToken: vi.fn() };
+
+    const comments = await listCvatIssueComments({ mode: 'electron', serverUrl: 'http://cvat', token: 'secret' }, 2);
+    expect(request.mock.calls[0][0]).toMatchObject({ resource: 'issueComments', issueId: 2 });
+    expect(comments).toEqual([
+      { id: 22, message: 'Please delete one box', owner: 'reviewer', createdDate: '2026-12-02T08:00:00Z', updatedDate: undefined },
+    ]);
   });
 });

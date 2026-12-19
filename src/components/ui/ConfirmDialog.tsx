@@ -9,6 +9,11 @@ export interface DeleteConfirmationState {
   deleteCount: number;
   keepCount: number;
   source: 'list' | 'preview';
+  openIssueWarning?: {
+    openDirectCount: number;
+    openFrameCount: number;
+    frames: string[];
+  };
 }
 
 interface ConfirmDialogProps {
@@ -114,6 +119,38 @@ export default function ConfirmDialog({
               {framePreview}
             </p>
           </div>
+
+          {confirmation.openIssueWarning && (confirmation.openIssueWarning.openDirectCount > 0 || confirmation.openIssueWarning.openFrameCount > 0) && (
+            <div className="flex items-start gap-2 rounded-lg border border-[var(--status-warning-border)] bg-[var(--status-warning-subtle)] px-3 py-2.5 text-[11px] text-[var(--status-warning-text)]">
+              <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+              <div className="space-y-0.5">
+                <div className="font-semibold">
+                  {vi
+                    ? 'Cảnh báo: Danh sách xóa gồm dòng đang có issue mở!'
+                    : 'Warning: Selection includes items with open issues!'}
+                </div>
+                <div>
+                  {confirmation.openIssueWarning.openDirectCount > 0
+                    ? (vi
+                        ? `${confirmation.openIssueWarning.openDirectCount} issue mở khớp trực tiếp box`
+                        : `${confirmation.openIssueWarning.openDirectCount} open box-matched issue(s)`)
+                    : ''}
+                  {confirmation.openIssueWarning.openDirectCount > 0 && confirmation.openIssueWarning.openFrameCount > 0 ? ' · ' : ''}
+                  {confirmation.openIssueWarning.openFrameCount > 0
+                    ? (vi
+                        ? `${confirmation.openIssueWarning.openFrameCount} issue mở khác trên cùng frame`
+                        : `${confirmation.openIssueWarning.openFrameCount} other open issue(s) on same frame`)
+                    : ''}
+                  {confirmation.openIssueWarning.frames.length > 0 && (
+                    <span className="dt-mono ml-1 opacity-90">
+                      (Frame {confirmation.openIssueWarning.frames.slice(0, 6).join(', ')}
+                      {confirmation.openIssueWarning.frames.length > 6 ? ` +${confirmation.openIssueWarning.frames.length - 6}` : ''})
+                    </span>
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
 
           <div className="flex items-start gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] px-3 py-2 text-[11px] text-[var(--text-secondary)]">
             <ShieldCheck className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--status-success)]" />

@@ -47,6 +47,17 @@ export default async function handler(req, res) {
     upstreamPath = `/jobs?task_id=${taskId}&page_size=1000`;
   } else if (resource === 'labels' && taskId) {
     upstreamPath = `/labels?task_id=${taskId}&page_size=1000`;
+  } else if (resource === 'issues' && taskId) {
+    const pageNum = readTaskId(req.query.page) ?? 1;
+    upstreamPath = `/issues?task_id=${taskId}&page_size=1000${pageNum > 1 ? `&page=${pageNum}` : ''}`;
+  } else if (resource === 'jobIssues' && jobId) {
+    const pageNum = readTaskId(req.query.page) ?? 1;
+    upstreamPath = `/issues?job_id=${jobId}&page_size=1000${pageNum > 1 ? `&page=${pageNum}` : ''}`;
+  } else if (resource === 'issueComments') {
+    const issueId = readTaskId(req.query.issueId);
+    if (!issueId) return res.status(400).json({ error: 'Issue ID không hợp lệ.' });
+    const pageNum = readTaskId(req.query.page) ?? 1;
+    upstreamPath = `/comments?issue_id=${issueId}&page_size=1000${pageNum > 1 ? `&page=${pageNum}` : ''}`;
   } else if (resource === 'job' && jobId) {
     upstreamPath = `/jobs/${jobId}`;
   } else if (resource === 'jobAnnotations' && jobId) {
