@@ -269,6 +269,61 @@ export function isPointInsideMask(
 }
 
 /**
+ * Fill or clear a polygon region in a full-frame 0/1 buffer using scanline even-odd rasterization.
+ * Returns true if at least one pixel inside frame bounds was updated.
+ */
+export function rasterizePolygonToBuffer(
+  buffer: Uint8Array,
+  width: number,
+  height: number,
+  vertices: { x: number; y: number }[],
+  value: 0 | 1,
+): boolean {
+  if (width <= 0 || height <= 0 || !Array.isArray(vertices) || vertices.length < 3) return false;
+  let minY = height;
+  let maxY = -1;
+  for (let i = 0; i < vertices.length; i++) {
+    const vy = vertices[i].y;
+    if (vy < minY) minY = vy;
+    if (vy > maxY) maxY = vy;
+  }
+  const startY = Math.max(0, Math.floor(minY));
+  const endY = Math.min(height - 1, Math.ceil(maxY));
+  if (startY > endY) return false;
+
+  const n = vertices.length;
+  const intersections: number[] = [];
+  let touched = false;
+
+  for (let y = startY; y <= endY; y++) {
+    const py = y + 0.5;
+    intersections.length = 0;
+    for (let i = 0, j = n - 1; i < n; j = i++) {
+      const xi = vertices[i].x;
+      const yi = vertices[i].y;
+      const xj = vertices[j].x;
+      const yj = vertices[j].y;
+      if ((yi > py) !== (yj > py)) {
+        const ix = xi + ((py - yi) * (xj - xi)) / (yj - yi);
+        intersections.push(ix);
+      }
+    }
+    if (intersections.length < 2) continue;
+    intersections.sort((a, b) => a - b);
+    const rowStart = y * width;
+    for (let k = 0; k + 1 < intersections.length; k += 2) {
+      const xStart = Math.max(0, Math.ceil(intersections[k] - 0.5));
+      const xEnd = Math.min(width - 1, Math.floor(intersections[k + 1] - 0.5));
+      if (xStart > xEnd) continue;
+      buffer.fill(value, rowStart + xStart, rowStart + xEnd + 1);
+      touched = true;
+    }
+  }
+
+  return touched;
+}
+
+/**
  * Build CVAT API `points` array for a mask box.
  */
 export function buildCvatMaskPoints(box: { xtl: number; ytl: number; xbr: number; ybr: number; maskRle: number[] }): number[] {

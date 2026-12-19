@@ -3966,4 +3966,76 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
     expect(shadow.querySelector('.mask-rules-popover')).not.toBeNull();
     expect(shadow.querySelector('.mask-rules-popover')?.textContent).toContain('head ↔ person');
   });
+
+  it('enters mask edit mode on Shift+Double-Click with CVAT floating toolbar and supports Polygon + drawing', async () => {
+    const maskTask = createMockSource(1);
+    maskTask.source.supportsMask = true;
+    maskTask.source.images[0].width = 100;
+    maskTask.source.images[0].height = 100;
+    maskTask.source.annotations.images['0'] = {
+      id: 0,
+      width: 100,
+      height: 100,
+      boxes: [
+        {
+          serverShapeId: 777,
+          shapeType: 'mask',
+          maskRle: [0, 400],
+          label: 'car',
+          labelId: 1,
+          xtl: 10,
+          ytl: 10,
+          xbr: 30,
+          ybr: 30,
+          serverPayload: { id: 777, label_id: 1, frame: 0, type: 'mask', points: [0, 400, 10, 10, 29, 29] },
+        },
+      ],
+    };
+
+    handle = mountViewer(host, maskTask.source);
+    await flush();
+    const shadow = host.shadowRoot!;
+    const stage = shadow.querySelector('.viewer-stage') as HTMLElement;
+    vi.spyOn(stage, 'getBoundingClientRect').mockReturnValue({
+      width: 100,
+      height: 100,
+      top: 0,
+      left: 0,
+      right: 100,
+      bottom: 100,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    });
+
+    // Shift + Double-Click directly on the mask at (20, 20)
+    stage.dispatchEvent(new MouseEvent('dblclick', { shiftKey: true, clientX: 20, clientY: 20, bubbles: true, composed: true }));
+    await flush();
+
+    const floatingBar = shadow.querySelector('.viewer-mask-floating-toolbar');
+    expect(floatingBar).not.toBeNull();
+    expect(floatingBar!.querySelectorAll('.viewer-mask-ft-btn')).toHaveLength(5);
+
+    // Switch to Polygon + and click 4 corners to expand the mask
+    (floatingBar!.querySelector('[aria-label="Thêm bằng Polygon"]') as HTMLButtonElement).click();
+    await flush();
+    stage.dispatchEvent(new MouseEvent('mousedown', { button: 0, clientX: 40, clientY: 40, bubbles: true, composed: true }));
+    stage.dispatchEvent(new MouseEvent('mousedown', { button: 0, clientX: 60, clientY: 40, bubbles: true, composed: true }));
+    stage.dispatchEvent(new MouseEvent('mousedown', { button: 0, clientX: 60, clientY: 60, bubbles: true, composed: true }));
+    stage.dispatchEvent(new MouseEvent('mousedown', { button: 0, clientX: 40, clientY: 60, bubbles: true, composed: true }));
+    await flush();
+
+    expect(shadow.querySelector('.viewer-mask-poly-draft')).not.toBeNull();
+    // Commit via Done ✓ button
+    (floatingBar!.querySelector('.viewer-mask-ft-btn.is-done') as HTMLButtonElement).click();
+    await flush();
+
+    expect(handle.getEditState?.()?.count).toBe(1);
+    expect(shadow.querySelector('.viewer-mask-poly-draft')).toBeNull();
+
+    // Clicking Done ✓ again exits mask edit mode
+    (floatingBar!.querySelector('.viewer-mask-ft-btn.is-done') as HTMLButtonElement).click();
+    await flush();
+    expect(shadow.querySelector('.viewer-mask-floating-toolbar')).toBeNull();
+  });
 });

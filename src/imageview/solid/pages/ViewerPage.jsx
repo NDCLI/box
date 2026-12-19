@@ -12,7 +12,7 @@ import {
 import { MIN_ZOOM, MAX_ZOOM } from '../lib/constants'
 import { clamp, findAnnotationKey, getFitState } from '../lib/annotations'
 import { getMaskSpans } from '../../../utils/maskOverlap'
-import { encodeGridToMaskRle, expandMaskToFrameBuffer, isPointInsideMask, paintStrokeOnBuffer } from '../../../utils/maskRle'
+import { encodeGridToMaskRle, expandMaskToFrameBuffer, isPointInsideMask, paintStrokeOnBuffer, rasterizePolygonToBuffer } from '../../../utils/maskRle'
 import {
   DEFAULT_ALLOWED_OVERLAP_PAIRS,
   DEFAULT_MASK_OVERLAP_SETTINGS,
@@ -200,7 +200,8 @@ export default function ViewerPage(props) {
   })
   const [drawMode, setDrawMode] = createSignal(false)
   const [marqueeMode, setMarqueeMode] = createSignal(false)
-  const [maskTool, setMaskTool] = createSignal(null) // null | 'brush' | 'eraser'
+  const [maskTool, setMaskTool] = createSignal(null) // null | 'brush' | 'eraser' | 'poly_add' | 'poly_sub'
+  const [maskPolyPoints, setMaskPolyPoints] = createSignal([])
   const [brushSize, setBrushSize] = createSignal(16)
   const [brushShape, setBrushShape] = createSignal('circle') // 'circle' | 'square'
   const [isMaskPainting, setIsMaskPainting] = createSignal(false)
@@ -613,6 +614,215 @@ export default function ViewerPage(props) {
     setIsMaskPainting(false)
   }
 
+  function clearMaskPolyDraft() {
+    setMaskPolyPoints([])
+  }
+
+  function exitMaskEditMode() {
+    cancelActiveMaskPaint()
+    clearMaskPolyDraft()
+    setMaskTool(null)
+    setMaskRulesOpen(false)
+    setCursorImagePos(null)
+  }
+
+  function commitMaskBufferEdit({ buffer, width, height, targetBox, image, imageKey, targetIndex, value, actionName }) {
+    const overlapCfg = maskOverlapSettings()
+    const frameMasks = currentVisibleMaskBoxes()
+    const activeLabel = targetBox ? targetBox.label : (activeLabelOption()?.name || '')
+    let clippedPixels = 0
+    let cutResult = { cuts: [], skipped: [] }
+
+    if (value === 1) {
+      if (overlapCfg.mode === 'clip_new') {
+        clippedPixels = clipBufferAgainstOtherMasks(
+          buffer,
+          width,
+          height,
+          activeLabel,
+          targetBox,
+          frameMasks,
+          overlapCfg,
+        )
+      } else if (overlapCfg.mode === 'cut_others') {
+        cutResult = computeCutsForOtherMasks(
+          buffer,
+          width,
+          height,
+          activeLabel,
+          targetBox,
+          frameMasks,
+          overlapCfg,
+        )
+      }
+    }
+
+    const encoded = encodeGridToMaskRle(buffer, width, height, 0, 0)
+    const frameLabel = image.frameId ?? targetIndex + 1
+    const extraNote = [
+      clippedPixels > 0 ? `đã chống tràn ${clippedPixels.toLocaleString()} px` : '',
+      cutResult.cuts.length > 0 ? `đã cắt ${cutResult.cuts.length} mask khác` : '',
+      cutResult.skipped.length > 0 ? `bỏ qua ${cutResult.skipped.length} mask (vượt ngưỡng)` : '',
+    ].filter(Boolean).join(', ')
+    const suffix = extraNote ? ` (${extraNote}; Ctrl+S để lưu).` : ' (nhấn Ctrl+S để lưu).'
+
+    const batchUpdates = cutResult.cuts.map((c) => ({
+      imageKey,
+      image,
+      beforeBox: c.targetBox,
+      afterBox: c.nextBox,
+    }))
+
+    if (targetBox) {
+      if (!encoded) {
+        if (clippedPixels > 0) {
+          setCopyNotice({ type: 'info', text: `Toàn bộ vùng vừa vẽ bị chặn bởi mask khác (đã chống tràn ${clippedPixels.toLocaleString()} px).` })
+          return false
+        }
+        deleteBoxesAt([{ box: targetBox, boxIndex: selectedBoxIndices()[0] ?? 0 }])
+        return true
+      }
+      const nextBox = {
+        ...targetBox,
+        shapeType: 'mask',
+        xtl: encoded.xtl,
+        ytl: encoded.ytl,
+        xbr: encoded.xbr,
+        ybr: encoded.ybr,
+        maskRle: encoded.maskRle,
+      }
+      replaceBoxInAnnotations(imageKey, targetBox, nextBox)
+      for (const u of batchUpdates) {
+        replaceBoxInAnnotations(u.imageKey, u.beforeBox, u.afterBox)
+      }
+      if (batchUpdates.length > 0) {
+        pushHistory({
+          kind: 'batch',
+          label: `${actionName} mask "${targetBox.label}" & cắt ${batchUpdates.length} mask`,
+          creates: [],
+          updates: [
+            { imageKey, image, beforeBox: targetBox, afterBox: nextBox },
+            ...batchUpdates,
+          ],
+          deletes: [],
+          navigateIndex: targetIndex,
+        })
+      } else {
+        pushHistory({
+          kind: 'update',
+          label: `${actionName} mask "${targetBox.label}" (Frame ${frameLabel})`,
+          image,
+          imageKey,
+          beforeBox: targetBox,
+          afterBox: nextBox,
+          navigateIndex: targetIndex,
+        })
+      }
+      setCopyNotice({
+        type: cutResult.skipped.length > 0 ? 'info' : 'success',
+        text: `Đã cập nhật mask "${targetBox.label}" trên Frame ${frameLabel}${suffix}`,
+      })
+      return true
+    }
+
+    if (encoded) {
+      const labelOpt = activeLabelOption()
+      if (!labelOpt) return false
+      const newMask = createLocalBox({
+        label: labelOpt.name,
+        labelId: labelOpt.id,
+        shapeType: 'mask',
+        maskRle: encoded.maskRle,
+        xtl: encoded.xtl,
+        ytl: encoded.ytl,
+        xbr: encoded.xbr,
+        ybr: encoded.ybr,
+        occluded: false,
+        zOrder: 0,
+        group: 0,
+        source: 'manual',
+      })
+      appendBoxesToAnnotations([{ key: imageKey, box: newMask }])
+      for (const u of batchUpdates) {
+        replaceBoxInAnnotations(u.imageKey, u.beforeBox, u.afterBox)
+      }
+      if (batchUpdates.length > 0) {
+        pushHistory({
+          kind: 'batch',
+          label: `${actionName} mask "${labelOpt.name}" & cắt ${batchUpdates.length} mask`,
+          creates: [{ imageKey, image, box: newMask }],
+          updates: batchUpdates,
+          deletes: [],
+          navigateIndex: targetIndex,
+        })
+      } else {
+        pushHistory({
+          kind: 'create',
+          label: `${actionName} mask "${labelOpt.name}" (Frame ${frameLabel})`,
+          items: [{ imageKey, image, box: newMask }],
+          navigateIndex: targetIndex,
+        })
+      }
+      const nextList = findAnnotationForImage(image, viewerAnnotations())?.boxes || []
+      const newIdx = nextList.findIndex((b) => b.localId === newMask.localId)
+      if (newIdx >= 0) setSelectedBoxIndices([newIdx])
+      setCopyNotice({
+        type: cutResult.skipped.length > 0 ? 'info' : 'success',
+        text: `Đã vẽ mask "${labelOpt.name}" trên Frame ${frameLabel}${suffix}`,
+      })
+      return true
+    }
+
+    if (clippedPixels > 0) {
+      setCopyNotice({
+        type: 'info',
+        text: `Vùng vẽ trùng hoàn toàn với mask khác (đã chống tràn ${clippedPixels.toLocaleString()} px).`,
+      })
+    }
+    return false
+  }
+
+  function commitMaskPolygonDraft() {
+    const pts = maskPolyPoints()
+    const tool = maskTool()
+    if ((tool !== 'poly_add' && tool !== 'poly_sub') || pts.length < 3) return false
+    const img = displayedImage()
+    const imgW = Math.round(img?.width || 0)
+    const imgH = Math.round(img?.height || 0)
+    if (!img || imgW <= 0 || imgH <= 0) return false
+
+    const sel = selectedBox()
+    const targetMask = sel && sel.shapeType === 'mask' ? sel : null
+    if (tool === 'poly_sub' && !targetMask) {
+      setCopyNotice({ type: 'info', text: 'Hãy chọn 1 mask trước khi trừ vùng bằng Polygon.' })
+      clearMaskPolyDraft()
+      return false
+    }
+    const imageKey = resolveAnnotationKey(img, viewerAnnotations()) ?? img.key
+    const targetIndex = displayedViewerIndex()
+    const buffer = targetMask
+      ? expandMaskToFrameBuffer(targetMask, imgW, imgH)
+      : new Uint8Array(imgW * imgH)
+    const value = tool === 'poly_sub' ? 0 : 1
+    const touched = rasterizePolygonToBuffer(buffer, imgW, imgH, pts, value)
+    clearMaskPolyDraft()
+    if (!touched) {
+      setCopyNotice({ type: 'info', text: 'Vùng polygon vừa vẽ không nằm trong ảnh.' })
+      return false
+    }
+    return commitMaskBufferEdit({
+      buffer,
+      width: imgW,
+      height: imgH,
+      targetBox: targetMask,
+      image: img,
+      imageKey,
+      targetIndex,
+      value,
+      actionName: value === 1 ? 'polygon +' : 'polygon −',
+    })
+  }
+
   onCleanup(() => cancelActiveMaskPaint())
 
   const hasMaskAnnotations = createMemo(() => {
@@ -637,21 +847,30 @@ export default function ViewerPage(props) {
     cancelActiveDraw()
     cancelActiveMarquee()
     cancelActiveMaskPaint()
+    clearMaskPolyDraft()
     setDrawMode(false)
     setMarqueeMode(false)
     setMaskTool(next)
     if (next) {
       if (!showBoxes()) setShowBoxes(true)
       const sel = selectedBox()
-      if (tool === 'eraser' && (!sel || sel.shapeType !== 'mask')) {
-        setCopyNotice({ type: 'info', text: 'Chọn 1 mask trên ảnh rồi kéo chuột để tẩy pixel.' })
+      if ((tool === 'eraser' || tool === 'poly_sub') && (!sel || sel.shapeType !== 'mask')) {
+        setCopyNotice({ type: 'info', text: 'Chọn 1 mask trên ảnh rồi dùng tẩy / polygon trừ.' })
       } else if (tool === 'brush') {
         const msg = sel && sel.shapeType === 'mask'
-          ? `Đang vẽ thêm vào mask "${sel.label}" · Kéo chuột để tô, [ ] đổi cỡ cọ.`
-          : `Đang vẽ mask mới "${activeLabelOption()?.name || ''}" · Kéo chuột để tô, [ ] đổi cỡ cọ.`
+          ? `Đang sửa mask "${sel.label}" · Kéo cọ tô, [ ] đổi cỡ cọ, Shift+DblClick để sửa nhanh.`
+          : `Đang vẽ mask mới "${activeLabelOption()?.name || ''}" · Kéo cọ tô, [ ] đổi cỡ cọ.`
         setCopyNotice({ type: 'info', text: msg })
+      } else if (tool === 'poly_add') {
+        const msg = sel && sel.shapeType === 'mask'
+          ? `Polygon + trên "${sel.label}" · Click đặt đỉnh, Enter/DblClick/click điểm đầu để khép.`
+          : `Polygon + mask mới "${activeLabelOption()?.name || ''}" · Click đặt đỉnh, Enter/DblClick/click điểm đầu để khép.`
+        setCopyNotice({ type: 'info', text: msg })
+      } else if (tool === 'poly_sub') {
+        setCopyNotice({ type: 'info', text: `Polygon − trừ khỏi "${sel.label}" · Click đặt đỉnh, Enter/DblClick để cắt.` })
       }
     } else {
+      setMaskRulesOpen(false)
       setCursorImagePos(null)
     }
   }
@@ -1566,9 +1785,11 @@ export default function ViewerPage(props) {
       if (event.key === 'Escape') {
         if (maskTool()) {
           event.preventDefault()
-          cancelActiveMaskPaint()
-          setMaskTool(null)
-          setCursorImagePos(null)
+          if (maskPolyPoints().length > 0) {
+            clearMaskPolyDraft()
+          } else {
+            exitMaskEditMode()
+          }
           return
         }
         if (marqueeDraft()) {
@@ -1678,6 +1899,27 @@ export default function ViewerPage(props) {
         if (canEditMask() && !isFrameLockedByJob()) {
           event.preventDefault()
           toggleMaskTool('brush')
+          return
+        }
+      }
+
+      if (!event.ctrlKey && !event.metaKey && !event.altKey && (maskTool() === 'poly_add' || maskTool() === 'poly_sub')) {
+        if (event.key === 'Enter' && maskPolyPoints().length >= 3) {
+          event.preventDefault()
+          commitMaskPolygonDraft()
+          return
+        }
+        if (event.key === 'Backspace' && maskPolyPoints().length > 0) {
+          event.preventDefault()
+          setMaskPolyPoints((prev) => prev.slice(0, -1))
+          return
+        }
+      }
+
+      if (!event.ctrlKey && !event.metaKey && !event.altKey && event.key.toLowerCase() === 'p') {
+        if (canEditMask() && !isFrameLockedByJob()) {
+          event.preventDefault()
+          toggleMaskTool(event.shiftKey ? 'poly_sub' : 'poly_add')
           return
         }
       }
@@ -1859,7 +2101,51 @@ export default function ViewerPage(props) {
     }
   }
 
-  function handleViewerDoubleClick() {
+  function handleViewerDoubleClick(event) {
+    if (event?.shiftKey && canEditMask() && !isFrameLockedByJob()) {
+      const pt = toImageCoords(event.clientX, event.clientY, { clampToImage: true })
+      if (pt) {
+        if (!showBoxes()) setShowBoxes(true)
+        const boxes = currentBoxes()
+        const imageKey = currentImageKey()
+        let bestIdx = -1
+        let bestArea = Infinity
+        for (let i = 0; i < boxes.length; i += 1) {
+          const b = boxes[i]
+          if (b.shapeType !== 'mask' || isBoxHidden(b, imageKey)) continue
+          if (isPointInsideMask(pt.x, pt.y, b)) {
+            const area = (b.xbr - b.xtl) * (b.ybr - b.ytl)
+            if (area < bestArea) {
+              bestArea = area
+              bestIdx = i
+            }
+          }
+        }
+        if (bestIdx >= 0) {
+          event.preventDefault()
+          event.stopPropagation()
+          setSelectedBoxIndices([bestIdx])
+          cancelActiveDraw()
+          cancelActiveMarquee()
+          cancelActiveMaskPaint()
+          clearMaskPolyDraft()
+          setDrawMode(false)
+          setMarqueeMode(false)
+          setMaskTool('brush')
+          const maskBox = boxes[bestIdx]
+          setCopyNotice({
+            type: 'info',
+            text: `Đang sửa nhanh mask "${maskBox.label}" · Chọn Cọ/Tẩy/Polygon hoặc nhấn ✓ để hoàn tất.`,
+          })
+          return
+        }
+      }
+    }
+    if ((maskTool() === 'poly_add' || maskTool() === 'poly_sub') && maskPolyPoints().length >= 3) {
+      event?.preventDefault?.()
+      commitMaskPolygonDraft()
+      return
+    }
     if (drawMode() || maskTool()) return
     resetViewerZoom()
   }
@@ -1884,7 +2170,52 @@ export default function ViewerPage(props) {
       return
     }
 
-    if (maskTool() && canEditAnnotations() && event.button === 0 && !spacePanning()) {
+    if ((maskTool() === 'poly_add' || maskTool() === 'poly_sub') && canEditMask() && event.button === 2 && maskPolyPoints().length > 0) {
+      event.preventDefault()
+      suppressNextContextMenu = true
+      setMaskPolyPoints((prev) => prev.slice(0, -1))
+      return
+    }
+
+    if ((maskTool() === 'poly_add' || maskTool() === 'poly_sub') && canEditMask() && event.button === 0 && !spacePanning()) {
+      event.preventDefault()
+      event.stopPropagation()
+      if (isFrameLockedByJob()) {
+        const job = workingJob()
+        setCopyNotice({
+          type: 'info',
+          text: job
+            ? `Frame này nằm ngoài Job #${job.id}, không thể chỉnh sửa mask tại đây.`
+            : 'Frame này đang bị khóa, không thể chỉnh sửa mask tại đây.',
+        })
+        return
+      }
+      const pt = toImageCoords(event.clientX, event.clientY, { clampToImage: true })
+      if (!pt) return
+      const pts = maskPolyPoints()
+      // Snap-close if clicking near the first vertex
+      if (pts.length >= 3) {
+        const snapRadius = Math.max(4, 10 / Math.max(0.1, viewerTx().scale))
+        if (Math.hypot(pt.x - pts[0].x, pt.y - pts[0].y) <= snapRadius) {
+          commitMaskPolygonDraft()
+          return
+        }
+      }
+      const sel = selectedBox()
+      if (maskTool() === 'poly_sub' && (!sel || sel.shapeType !== 'mask')) {
+        setCopyNotice({ type: 'info', text: 'Hãy chọn 1 mask trước khi trừ vùng bằng Polygon.' })
+        return
+      }
+      if (maskTool() === 'poly_add' && (!sel || sel.shapeType !== 'mask') && !activeLabelOption()) {
+        setCopyNotice({ type: 'error', text: 'Chưa có nhãn để vẽ mask.' })
+        return
+      }
+      setMaskPolyPoints((prev) => [...prev, { x: pt.x, y: pt.y }])
+      setCursorImagePos(pt)
+      return
+    }
+
+    if ((maskTool() === 'brush' || maskTool() === 'eraser') && canEditAnnotations() && event.button === 0 && !spacePanning()) {
       event.preventDefault()
       event.stopPropagation()
       if (isFrameLockedByJob()) {
@@ -1974,153 +2305,17 @@ export default function ViewerPage(props) {
         const state = activeMaskPaintState
         cancelActiveMaskPaint()
         if (!state || !state.dirty) return
-
-        const overlapCfg = maskOverlapSettings()
-        const frameMasks = currentVisibleMaskBoxes()
-        const activeLabel = state.targetBox ? state.targetBox.label : (activeLabelOption()?.name || '')
-        let clippedPixels = 0
-        let cutResult = { cuts: [], skipped: [] }
-
-        if (state.value === 1) {
-          if (overlapCfg.mode === 'clip_new') {
-            clippedPixels = clipBufferAgainstOtherMasks(
-              state.buffer,
-              state.width,
-              state.height,
-              activeLabel,
-              state.targetBox,
-              frameMasks,
-              overlapCfg,
-            )
-          } else if (overlapCfg.mode === 'cut_others') {
-            cutResult = computeCutsForOtherMasks(
-              state.buffer,
-              state.width,
-              state.height,
-              activeLabel,
-              state.targetBox,
-              frameMasks,
-              overlapCfg,
-            )
-          }
-        }
-
-        const encoded = encodeGridToMaskRle(state.buffer, state.width, state.height, 0, 0)
-        const frameLabel = state.image.frameId ?? state.targetIndex + 1
-        const extraNote = [
-          clippedPixels > 0 ? `đã chống tràn ${clippedPixels.toLocaleString()} px` : '',
-          cutResult.cuts.length > 0 ? `đã cắt ${cutResult.cuts.length} mask khác` : '',
-          cutResult.skipped.length > 0 ? `bỏ qua ${cutResult.skipped.length} mask (vượt ngưỡng)` : '',
-        ].filter(Boolean).join(', ')
-        const suffix = extraNote ? ` (${extraNote}; Ctrl+S để lưu).` : ' (nhấn Ctrl+S để lưu).'
-
-        const batchUpdates = cutResult.cuts.map((c) => ({
-          imageKey: state.imageKey,
+        commitMaskBufferEdit({
+          buffer: state.buffer,
+          width: state.width,
+          height: state.height,
+          targetBox: state.targetBox,
           image: state.image,
-          beforeBox: c.targetBox,
-          afterBox: c.nextBox,
-        }))
-
-        if (state.targetBox) {
-          if (!encoded) {
-            if (clippedPixels > 0) {
-              setCopyNotice({ type: 'info', text: `Toàn bộ nét vừa vẽ bị chặn bởi mask khác (đã chống tràn ${clippedPixels.toLocaleString()} px).` })
-              return
-            }
-            deleteBoxesAt([{ box: state.targetBox, boxIndex: selectedBoxIndices()[0] ?? 0 }])
-            return
-          }
-          const nextBox = {
-            ...state.targetBox,
-            shapeType: 'mask',
-            xtl: encoded.xtl,
-            ytl: encoded.ytl,
-            xbr: encoded.xbr,
-            ybr: encoded.ybr,
-            maskRle: encoded.maskRle,
-          }
-          replaceBoxInAnnotations(state.imageKey, state.targetBox, nextBox)
-          for (const u of batchUpdates) {
-            replaceBoxInAnnotations(u.imageKey, u.beforeBox, u.afterBox)
-          }
-          if (batchUpdates.length > 0) {
-            pushHistory({
-              kind: 'batch',
-              label: `${state.value === 1 ? 'tô thêm' : 'tẩy'} mask "${state.targetBox.label}" & cắt ${batchUpdates.length} mask`,
-              creates: [],
-              updates: [
-                { imageKey: state.imageKey, image: state.image, beforeBox: state.targetBox, afterBox: nextBox },
-                ...batchUpdates,
-              ],
-              deletes: [],
-              navigateIndex: state.targetIndex,
-            })
-          } else {
-            pushHistory({
-              kind: 'update',
-              label: `${state.value === 1 ? 'tô thêm' : 'tẩy'} mask "${state.targetBox.label}" (Frame ${frameLabel})`,
-              image: state.image,
-              imageKey: state.imageKey,
-              beforeBox: state.targetBox,
-              afterBox: nextBox,
-              navigateIndex: state.targetIndex,
-            })
-          }
-          setCopyNotice({
-            type: cutResult.skipped.length > 0 ? 'info' : 'success',
-            text: `Đã cập nhật mask "${state.targetBox.label}" trên Frame ${frameLabel}${suffix}`,
-          })
-        } else if (encoded) {
-          const labelOpt = activeLabelOption()
-          if (!labelOpt) return
-          const newMask = createLocalBox({
-            label: labelOpt.name,
-            labelId: labelOpt.id,
-            shapeType: 'mask',
-            maskRle: encoded.maskRle,
-            xtl: encoded.xtl,
-            ytl: encoded.ytl,
-            xbr: encoded.xbr,
-            ybr: encoded.ybr,
-            occluded: false,
-            zOrder: 0,
-            group: 0,
-            source: 'manual',
-          })
-          appendBoxesToAnnotations([{ key: state.imageKey, box: newMask }])
-          for (const u of batchUpdates) {
-            replaceBoxInAnnotations(u.imageKey, u.beforeBox, u.afterBox)
-          }
-          if (batchUpdates.length > 0) {
-            pushHistory({
-              kind: 'batch',
-              label: `vẽ mask "${labelOpt.name}" & cắt ${batchUpdates.length} mask`,
-              creates: [{ imageKey: state.imageKey, image: state.image, box: newMask }],
-              updates: batchUpdates,
-              deletes: [],
-              navigateIndex: state.targetIndex,
-            })
-          } else {
-            pushHistory({
-              kind: 'create',
-              label: `vẽ mask "${labelOpt.name}" (Frame ${frameLabel})`,
-              items: [{ imageKey: state.imageKey, image: state.image, box: newMask }],
-              navigateIndex: state.targetIndex,
-            })
-          }
-          const nextList = findAnnotationForImage(state.image, viewerAnnotations())?.boxes || []
-          const newIdx = nextList.findIndex((b) => b.localId === newMask.localId)
-          if (newIdx >= 0) setSelectedBoxIndices([newIdx])
-          setCopyNotice({
-            type: cutResult.skipped.length > 0 ? 'info' : 'success',
-            text: `Đã vẽ mask "${labelOpt.name}" trên Frame ${frameLabel}${suffix}`,
-          })
-        } else if (clippedPixels > 0) {
-          setCopyNotice({
-            type: 'info',
-            text: `Vùng vẽ trùng hoàn toàn với mask khác (đã chống tràn ${clippedPixels.toLocaleString()} px).`,
-          })
-        }
+          imageKey: state.imageKey,
+          targetIndex: state.targetIndex,
+          value: state.value,
+          actionName: state.value === 1 ? 'tô thêm' : 'tẩy',
+        })
       }
 
       const onWindowMouseUp = () => finishStroke()
@@ -4678,6 +4873,36 @@ export default function ViewerPage(props) {
                             <path d="M5.4 5.4 10.6 10.6" stroke="currentColor" stroke-width="1.2" />
                           </svg>
                         </button>
+                        <button
+                          type="button"
+                          class={`viewer-mode-btn viewer-mask-poly-add-btn ${maskTool() === 'poly_add' ? 'active' : ''}`}
+                          onClick={() => toggleMaskTool('poly_add')}
+                          aria-label="Vẽ mask bằng polygon"
+                          aria-pressed={maskTool() === 'poly_add'}
+                          disabled={isFrameLockedByJob()}
+                          title="Vẽ / tô thêm mask bằng Polygon (P)"
+                        >
+                          <svg viewBox="0 0 18 18" width="15" height="15" fill="none" aria-hidden="true">
+                            <path d="M7.5 3 2.5 7l1.8 6.5h6.4l1.1-4" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" stroke-linecap="round" />
+                            <circle cx="13" cy="5.5" r="3.6" fill="currentColor" />
+                            <path d="M13 3.8v3.4M11.3 5.5h3.4" stroke="var(--bg-surface, #121824)" stroke-width="1.3" stroke-linecap="round" />
+                          </svg>
+                        </button>
+                        <button
+                          type="button"
+                          class={`viewer-mode-btn viewer-mask-poly-sub-btn ${maskTool() === 'poly_sub' ? 'active' : ''}`}
+                          onClick={() => toggleMaskTool('poly_sub')}
+                          aria-label="Trừ mask bằng polygon"
+                          aria-pressed={maskTool() === 'poly_sub'}
+                          disabled={isFrameLockedByJob()}
+                          title="Cắt / trừ vùng mask bằng Polygon (Shift+P)"
+                        >
+                          <svg viewBox="0 0 18 18" width="15" height="15" fill="none" aria-hidden="true">
+                            <path d="M7.5 3 2.5 7l1.8 6.5h6.4l1.1-4" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" stroke-linecap="round" />
+                            <circle cx="13" cy="5.5" r="3.6" fill="currentColor" />
+                            <path d="M11.3 5.5h3.4" stroke="var(--bg-surface, #121824)" stroke-width="1.3" stroke-linecap="round" />
+                          </svg>
+                        </button>
                         </Show>
                       </Show>
                     </div>
@@ -5125,6 +5350,85 @@ export default function ViewerPage(props) {
                   </div>
                 </Show>
 
+                <Show when={maskTool() && canEditMask()}>
+                  <div
+                    class="viewer-mask-floating-toolbar"
+                    role="toolbar"
+                    aria-label="Thanh công cụ chỉnh sửa mask"
+                    onMouseDown={(e) => e.stopPropagation()}
+                    onDblClick={(e) => e.stopPropagation()}
+                  >
+                    <button
+                      type="button"
+                      class="viewer-mask-ft-btn is-done"
+                      onClick={() => {
+                        if ((maskTool() === 'poly_add' || maskTool() === 'poly_sub') && maskPolyPoints().length >= 3) {
+                          commitMaskPolygonDraft()
+                        } else {
+                          exitMaskEditMode()
+                        }
+                      }}
+                      aria-label="Hoàn tất sửa mask"
+                      title={maskPolyPoints().length >= 3 ? 'Áp dụng polygon (Enter)' : 'Hoàn tất sửa mask (Esc)'}
+                    >
+                      <svg viewBox="0 0 16 16" width="16" height="16" fill="none" aria-hidden="true">
+                        <path d="M3 8.5 6.3 11.8 13 4.8" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
+                      </svg>
+                    </button>
+                    <span class="viewer-mask-ft-divider" aria-hidden="true" />
+                    <button
+                      type="button"
+                      class={`viewer-mask-ft-btn ${maskTool() === 'brush' ? 'active' : ''}`}
+                      onClick={() => toggleMaskTool('brush')}
+                      aria-label="Cọ vẽ mask"
+                      title="Cọ vẽ / tô thêm mask (B)"
+                    >
+                      <svg viewBox="0 0 16 16" width="15" height="15" fill="none" aria-hidden="true">
+                        <path d="M11.8 2.2a1.7 1.7 0 0 1 2.4 2.4l-6.6 6.6-2.8.4.4-2.8 6.6-6.6Z" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round" />
+                        <path d="M2.5 13.5c1.1 0 2-.7 2-1.8 0-.8-.5-1.4-1.2-1.4s-1.2.6-1.2 1.4c0 .7-.4 1.3-1 1.8h1.4Z" stroke="currentColor" stroke-width="1.1" stroke-linejoin="round" />
+                      </svg>
+                    </button>
+                    <button
+                      type="button"
+                      class={`viewer-mask-ft-btn ${maskTool() === 'eraser' ? 'active' : ''}`}
+                      onClick={() => toggleMaskTool('eraser')}
+                      aria-label="Tẩy mask"
+                      title="Tẩy pixel trên mask đang chọn (E)"
+                    >
+                      <svg viewBox="0 0 16 16" width="15" height="15" fill="none" aria-hidden="true">
+                        <path d="M6.3 13.2 2.4 9.3a1.4 1.4 0 0 1 0-2l5.4-5.4a1.4 1.4 0 0 1 2 0l3.9 3.9a1.4 1.4 0 0 1 0 2l-4.5 4.5a1.4 1.4 0 0 1-1.9.9H14" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" />
+                        <path d="M5.4 5.4 10.6 10.6" stroke="currentColor" stroke-width="1.2" />
+                      </svg>
+                    </button>
+                    <button
+                      type="button"
+                      class={`viewer-mask-ft-btn ${maskTool() === 'poly_add' ? 'active' : ''}`}
+                      onClick={() => toggleMaskTool('poly_add')}
+                      aria-label="Thêm bằng Polygon"
+                      title="Vẽ / thêm vùng mask bằng Polygon (P)"
+                    >
+                      <svg viewBox="0 0 18 18" width="16" height="16" fill="none" aria-hidden="true">
+                        <path d="M7.5 3 2.5 7l1.8 6.5h6.4l1.1-4" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" stroke-linecap="round" />
+                        <circle cx="13" cy="5.5" r="3.6" fill="currentColor" />
+                        <path d="M13 3.8v3.4M11.3 5.5h3.4" stroke="var(--bg-surface-elevated, #171f2e)" stroke-width="1.3" stroke-linecap="round" />
+                      </svg>
+                    </button>
+                    <button
+                      type="button"
+                      class={`viewer-mask-ft-btn ${maskTool() === 'poly_sub' ? 'active' : ''}`}
+                      onClick={() => toggleMaskTool('poly_sub')}
+                      aria-label="Trừ bằng Polygon"
+                      title="Cắt / trừ vùng mask bằng Polygon (Shift+P)"
+                    >
+                      <svg viewBox="0 0 18 18" width="16" height="16" fill="none" aria-hidden="true">
+                        <path d="M7.5 3 2.5 7l1.8 6.5h6.4l1.1-4" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" stroke-linecap="round" />
+                        <circle cx="13" cy="5.5" r="3.6" fill="currentColor" />
+                        <path d="M11.3 5.5h3.4" stroke="var(--bg-surface-elevated, #171f2e)" stroke-width="1.3" stroke-linecap="round" />
+                      </svg>
+                    </button>
+                  </div>
+                </Show>
+
                 <Show when={maskRulesOpen() && maskTool()}>
                   <div class="mask-rules-popover" role="dialog" aria-label="Quy tắc chồng lấn mask" onMouseDown={(e) => e.stopPropagation()}>
                     <div class="color-settings-header">
@@ -5393,7 +5697,7 @@ export default function ViewerPage(props) {
                   aria-label={`Xem ảnh ${displayedImage()?.name || ''}. Dùng mũi tên trái và phải để chuyển ảnh.`}
                   style={{
                     cursor: ((drawMode() || marqueeMode() || maskTool()) && !spacePanning())
-                      ? (maskTool() ? 'none' : 'crosshair')
+                      ? ((maskTool() === 'brush' || maskTool() === 'eraser') ? 'none' : 'crosshair')
                       : (spacePanning() ? 'grab' : 'default'),
                   }}
                   onMouseDown={handleViewerMouseDown}
@@ -5661,7 +5965,7 @@ export default function ViewerPage(props) {
                           />
                         )}
                       </For>
-                      <Show when={maskTool() && !spacePanning() && cursorImagePos()}>
+                      <Show when={(maskTool() === 'brush' || maskTool() === 'eraser') && !spacePanning() && cursorImagePos()}>
                         {(() => {
                           const pos = cursorImagePos()
                           const radius = brushSize() / 2
@@ -5691,6 +5995,43 @@ export default function ViewerPage(props) {
                               vector-effect="non-scaling-stroke"
                               style={{ 'pointer-events': 'none' }}
                             />
+                          )
+                        })()}
+                      </Show>
+                      <Show when={(maskTool() === 'poly_add' || maskTool() === 'poly_sub') && maskPolyPoints().length > 0}>
+                        {(() => {
+                          const pts = maskPolyPoints()
+                          const cursor = cursorImagePos()
+                          const isSub = maskTool() === 'poly_sub'
+                          const strokeColor = isSub ? '#f43f5e' : (activeLabelOption()?.color || '#3b82f6')
+                          const fillColor = isSub ? 'rgba(244,63,94,0.18)' : hexToRgba(strokeColor, 0.22)
+                          const allPts = cursor ? [...pts, cursor] : pts
+                          const pointsStr = allPts.map((p) => `${p.x},${p.y}`).join(' ')
+                          const r = Math.max(1.5, 4 / Math.max(0.1, viewerTx().scale))
+                          return (
+                            <g class="viewer-mask-poly-draft" style={{ 'pointer-events': 'none' }}>
+                              <polygon
+                                points={pointsStr}
+                                fill={fillColor}
+                                stroke={strokeColor}
+                                stroke-width={1.5}
+                                stroke-dasharray={isSub ? '5 3' : undefined}
+                                vector-effect="non-scaling-stroke"
+                              />
+                              <For each={pts}>
+                                {(pt, idx) => (
+                                  <circle
+                                    cx={pt.x}
+                                    cy={pt.y}
+                                    r={idx() === 0 && pts.length >= 3 ? r * 1.45 : r}
+                                    fill={idx() === 0 && pts.length >= 3 ? '#10b981' : '#ffffff'}
+                                    stroke={strokeColor}
+                                    stroke-width={1.5}
+                                    vector-effect="non-scaling-stroke"
+                                  />
+                                )}
+                              </For>
+                            </g>
                           )
                         })()}
                       </Show>

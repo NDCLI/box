@@ -6,6 +6,7 @@ import {
   expandMaskToFrameBuffer,
   isPointInsideMask,
   paintStrokeOnBuffer,
+  rasterizePolygonToBuffer,
 } from '../maskRle';
 
 describe('maskRle codec', () => {
@@ -53,5 +54,33 @@ describe('maskRle codec', () => {
     expect(isPointInsideMask(20, 10, afterErase!)).toBe(true);
 
     expect(buildCvatMaskPoints({ xtl: 10, ytl: 12, xbr: 12, ybr: 14, maskRle: [0, 4] })).toEqual([0, 4, 10, 12, 11, 13]);
+  });
+
+  it('rasterizes polygons to add and subtract mask regions accurately', () => {
+    const buf = new Uint8Array(40 * 40);
+    // Add 10x10 square polygon from (5,5) to (15,15)
+    const added = rasterizePolygonToBuffer(buf, 40, 40, [
+      { x: 5, y: 5 },
+      { x: 15, y: 5 },
+      { x: 15, y: 15 },
+      { x: 5, y: 15 },
+    ], 1);
+    expect(added).toBe(true);
+    const created = encodeGridToMaskRle(buf, 40, 40)!;
+    expect(created).toMatchObject({ xtl: 5, ytl: 5, xbr: 15, ybr: 15 });
+    expect(isPointInsideMask(10, 10, created)).toBe(true);
+    expect(isPointInsideMask(2, 2, created)).toBe(false);
+
+    // Subtract 4x4 hole in the middle from (8,8) to (12,12)
+    rasterizePolygonToBuffer(buf, 40, 40, [
+      { x: 8, y: 8 },
+      { x: 12, y: 8 },
+      { x: 12, y: 12 },
+      { x: 8, y: 12 },
+    ], 0);
+    const carved = encodeGridToMaskRle(buf, 40, 40)!;
+    expect(isPointInsideMask(10, 10, carved)).toBe(false);
+    expect(isPointInsideMask(6, 6, carved)).toBe(true);
+    expect(isPointInsideMask(14, 14, carved)).toBe(true);
   });
 });
