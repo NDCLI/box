@@ -48,6 +48,7 @@ export default function App() {
   const { locale } = useLocale();
   const [project, setProject] = useState<'count' | 'anpr' | 'dpm' | 'imageview' | 'settings'>('count');
   const [imageViewVisited, setImageViewVisited] = useState(false);
+  const [dpmVisited, setDpmVisited] = useState(false);
   const [availableUpdate, setAvailableUpdate] = useState<string | null>(null);
   const [installingUpdate, setInstallingUpdate] = useState(false);
   const [updateProgress, setUpdateProgress] = useState<{ percent: number; phase: 'download' | 'prepare' | 'restart' }>({ percent: 0, phase: 'download' });
@@ -272,7 +273,7 @@ export default function App() {
       } else if (fp.dataset) {
         if (key === '1') { event.preventDefault(); setProject('count'); }
         else if (key === '2') { event.preventDefault(); setProject('anpr'); }
-        else if (key === '3') { event.preventDefault(); setProject('dpm'); }
+        else if (key === '3') { event.preventDefault(); setDpmVisited(true); setProject('dpm'); }
         else if (key === '4') { event.preventDefault(); setImageViewVisited(true); setProject('imageview'); }
       }
     };
@@ -440,6 +441,7 @@ export default function App() {
     pendingDatasetPayloadRef.current = null;
     setProject('count');
     setImageViewVisited(false);
+    setDpmVisited(false);
     setIsRefreshingJob(false);
     setRefreshProgressLabel('');
     setPendingDelete(null);
@@ -840,7 +842,7 @@ export default function App() {
                 type="button"
                 title="DPM / SSEG (Ctrl+3)"
                 className={project === 'dpm' ? 'active' : ''}
-                onClick={() => setProject('dpm')}
+                onClick={() => { setDpmVisited(true); setProject('dpm'); }}
               >
                 <ScanSearch />
                 <span>DPM / SSEG</span>
@@ -933,20 +935,24 @@ export default function App() {
             </div>
           )}
 
-          {project === 'imageview' ? null : project === 'settings' ? (
+          {fp.dataset && dpmVisited && (
+            <div hidden={project !== 'dpm'}>
+              <DpmSsegProject
+                locale={locale}
+                dataset={fp.dataset}
+                zipEntries={fp.zipEntries}
+                manualImages={manualImages}
+                cvatFrameSource={cvatFrameSource}
+                onDeleteShape={isDesktopJob ? handleDeleteSingleMask : undefined}
+                onOpenPreview={handleOpenDpmPreview}
+              />
+            </div>
+          )}
+
+          {project === 'imageview' || project === 'dpm' ? null : project === 'settings' ? (
             <SettingsPanel />
           ) : project === 'anpr' ? (
             <AnprProject locale={locale} dataset={fp.dataset} />
-          ) : project === 'dpm' ? (
-            <DpmSsegProject
-              locale={locale}
-              dataset={fp.dataset}
-              zipEntries={fp.zipEntries}
-              manualImages={manualImages}
-              cvatFrameSource={cvatFrameSource}
-              onDeleteShape={isDesktopJob ? handleDeleteSingleMask : undefined}
-              onOpenPreview={handleOpenDpmPreview}
-            />
           ) : (
             fp.dataset && project === 'count' && (
               <div className="flex flex-col gap-3">

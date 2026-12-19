@@ -68,6 +68,7 @@ describe('ImageView filename order and CVAT frame identity', () => {
     );
     const result = mapViewerPayload(payload);
     expect(result.warning).toContain('tên');
+    expect(result.supportsMask).toBe(true);
     expect(result.annotations.images['3'].boxes).toHaveLength(2);
     expect(result.annotations.images['3'].boxes[1]).toMatchObject({
       serverShapeId: 91,
@@ -79,5 +80,10 @@ describe('ImageView filename order and CVAT frame identity', () => {
       xbr: 6,
       ybr: 7,
     });
+  });
+
+  it('sets supportsMask false for rectangle-only tasks', () => {
+    const result = mapViewerPayload(fixture());
+    expect(result.supportsMask).toBe(false);
   });
 });

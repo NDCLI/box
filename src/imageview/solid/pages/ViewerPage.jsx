@@ -12,6 +12,7 @@ import {
 import { MIN_ZOOM, MAX_ZOOM } from '../lib/constants'
 import { clamp, findAnnotationKey, getFitState } from '../lib/annotations'
 import { getMaskSpans } from '../../../utils/maskOverlap'
+import { encodeGridToMaskRle, expandMaskToFrameBuffer, isPointInsideMask, paintStrokeOnBuffer } from '../../../utils/maskRle'
 import {
   IMAGEVIEW_SHORTCUTS_CHANGED_EVENT,
   IMAGEVIEW_SHORTCUTS_STORAGE_KEY,
@@ -142,6 +143,12 @@ export default function ViewerPage(props) {
   })
   const [drawMode, setDrawMode] = createSignal(false)
   const [marqueeMode, setMarqueeMode] = createSignal(false)
+  const [maskTool, setMaskTool] = createSignal(null) // null | 'brush' | 'eraser'
+  const [brushSize, setBrushSize] = createSignal(16)
+  const [brushShape, setBrushShape] = createSignal('circle') // 'circle' | 'square'
+  const [isMaskPainting, setIsMaskPainting] = createSignal(false)
+  let activeMaskPaintCleanup = null
+  let activeMaskPaintState = null
   const [selectedDrawLabel, setSelectedDrawLabel] = createSignal('')
   const [drawDraft, setDrawDraft] = createSignal(null)
   const [resizeDraft, setResizeDraft] = createSignal(null)
@@ -460,21 +467,26 @@ export default function ViewerPage(props) {
     return boxes.filter((box) => box.shapeType === 'mask' && !isBoxHidden(box))
   })
 
-  createEffect(() => {
-    const masks = currentVisibleMaskBoxes()
+  function renderMaskCanvasWithLivePaint(overrideState = activeMaskPaintState) {
     const img = displayedImage()
     const canvas = maskLayerCanvasRef
-    if (!masks.length || !img || !canvas) return
+    if (!img || !canvas) return
     const width = Math.max(1, Math.round(img.width || 0))
     const height = Math.max(1, Math.round(img.height || 0))
     if (width <= 1 && height <= 1) return
-    canvas.width = width
-    canvas.height = height
+    if (canvas.width !== width) canvas.width = width
+    if (canvas.height !== height) canvas.height = height
     const context = canvas.getContext?.('2d')
     if (!context) return
     context.clearRect(0, 0, width, height)
+
+    const masks = currentVisibleMaskBoxes()
+    const editingBox = overrideState?.targetBox ?? null
     for (let i = 0; i < masks.length; i++) {
       const box = masks[i]
+      if (editingBox && (box === editingBox || (Number.isInteger(editingBox.serverShapeId) && box.serverShapeId === editingBox.serverShapeId) || (editingBox.localId && box.localId === editingBox.localId))) {
+        continue
+      }
       if (!box.maskRle?.length) continue
       const spans = getMaskSpans(
         { id: String(box.serverShapeId ?? i), label: box.label, xtl: box.xtl, ytl: box.ytl, xbr: box.xbr, ybr: box.ybr, maskRle: box.maskRle },
@@ -482,10 +494,93 @@ export default function ViewerPage(props) {
       )
       if (!spans.length) continue
       context.save()
-      context.globalAlpha = 0.28
+      context.globalAlpha = 0.34
       context.fillStyle = getLabelColor(box.label)
       for (const span of spans) context.fillRect(span.x1, span.y, span.x2 - span.x1, 1)
       context.restore()
+    }
+
+    if (overrideState?.buffer && overrideState.width === width && overrideState.height === height) {
+      const hex = overrideState.color || '#3b82f6'
+      const cleanHex = hex.replace('#', '')
+      const num = parseInt(cleanHex.length === 3 ? cleanHex.split('').map((c) => c + c).join('') : cleanHex, 16)
+      const r = Number.isFinite(num) ? (num >> 16) & 255 : 59
+      const g = Number.isFinite(num) ? (num >> 8) & 255 : 130
+      const b = Number.isFinite(num) ? num & 255 : 246
+      const imageData = context.getImageData(0, 0, width, height)
+      const pixels = imageData.data
+      const buf = overrideState.buffer
+      const len = width * height
+      for (let i = 0; i < len; i++) {
+        if (buf[i]) {
+          const p = i * 4
+          pixels[p] = r
+          pixels[p + 1] = g
+          pixels[p + 2] = b
+          pixels[p + 3] = 140
+        }
+      }
+      context.putImageData(imageData, 0, 0)
+    }
+  }
+
+  function cancelActiveMaskPaint() {
+    if (activeMaskPaintCleanup) {
+      activeMaskPaintCleanup()
+      activeMaskPaintCleanup = null
+    }
+    activeMaskPaintState = null
+    setIsMaskPainting(false)
+  }
+
+  onCleanup(() => cancelActiveMaskPaint())
+
+  const hasMaskAnnotations = createMemo(() => {
+    const anns = viewerAnnotations()
+    const images = anns?.images
+    if (!images) return false
+    for (const key in images) {
+      const boxes = images[key]?.boxes
+      if (!boxes) continue
+      for (let i = 0; i < boxes.length; i++) {
+        if (boxes[i]?.shapeType === 'mask') return true
+      }
+    }
+    return false
+  })
+  const canEditMask = () => canDrawBox() && (props.source.supportsMask === true || hasMaskAnnotations())
+
+  function toggleMaskTool(tool) {
+    if (!canEditMask()) return
+    const current = maskTool()
+    const next = current === tool ? null : tool
+    cancelActiveDraw()
+    cancelActiveMarquee()
+    cancelActiveMaskPaint()
+    setDrawMode(false)
+    setMarqueeMode(false)
+    setMaskTool(next)
+    if (next) {
+      if (!showBoxes()) setShowBoxes(true)
+      const sel = selectedBox()
+      if (tool === 'eraser' && (!sel || sel.shapeType !== 'mask')) {
+        setCopyNotice({ type: 'info', text: 'Chọn 1 mask trên ảnh rồi kéo chuột để tẩy pixel.' })
+      } else if (tool === 'brush') {
+        const msg = sel && sel.shapeType === 'mask'
+          ? `Đang vẽ thêm vào mask "${sel.label}" · Kéo chuột để tô, [ ] đổi cỡ cọ.`
+          : `Đang vẽ mask mới "${activeLabelOption()?.name || ''}" · Kéo chuột để tô, [ ] đổi cỡ cọ.`
+        setCopyNotice({ type: 'info', text: msg })
+      }
+    } else {
+      setCursorImagePos(null)
+    }
+  }
+
+  createEffect(() => {
+    currentVisibleMaskBoxes()
+    displayedImage()
+    if (!activeMaskPaintState) {
+      renderMaskCanvasWithLivePaint(null)
     }
   })
 
@@ -1387,6 +1482,13 @@ export default function ViewerPage(props) {
       }
 
       if (event.key === 'Escape') {
+        if (maskTool()) {
+          event.preventDefault()
+          cancelActiveMaskPaint()
+          setMaskTool(null)
+          setCursorImagePos(null)
+          return
+        }
         if (marqueeDraft()) {
           event.preventDefault()
           cancelActiveMarquee()
@@ -1486,6 +1588,35 @@ export default function ViewerPage(props) {
         if (canEditAnnotations() && !isFrameLockedByJob()) {
           event.preventDefault()
           toggleMarqueeMode()
+          return
+        }
+      }
+
+      if (!event.ctrlKey && !event.metaKey && !event.altKey && event.key.toLowerCase() === 'b') {
+        if (canEditMask() && !isFrameLockedByJob()) {
+          event.preventDefault()
+          toggleMaskTool('brush')
+          return
+        }
+      }
+
+      if (!event.ctrlKey && !event.metaKey && !event.altKey && event.key.toLowerCase() === 'e') {
+        if (canEditMask() && !isFrameLockedByJob()) {
+          event.preventDefault()
+          toggleMaskTool('eraser')
+          return
+        }
+      }
+
+      if (!event.ctrlKey && !event.metaKey && !event.altKey && maskTool()) {
+        if (event.key === '[') {
+          event.preventDefault()
+          setBrushSize((s) => Math.max(1, s - (s > 20 ? 4 : 2)))
+          return
+        }
+        if (event.key === ']') {
+          event.preventDefault()
+          setBrushSize((s) => Math.min(100, s + (s >= 20 ? 4 : 2)))
           return
         }
       }
@@ -1647,7 +1778,7 @@ export default function ViewerPage(props) {
   }
 
   function handleViewerDoubleClick() {
-    if (drawMode()) return
+    if (drawMode() || maskTool()) return
     resetViewerZoom()
   }
 
@@ -1668,6 +1799,171 @@ export default function ViewerPage(props) {
       event.preventDefault()
       suppressNextContextMenu = true
       cancelActiveDraw()
+      return
+    }
+
+    if (maskTool() && canEditAnnotations() && event.button === 0 && !spacePanning()) {
+      event.preventDefault()
+      event.stopPropagation()
+      if (isFrameLockedByJob()) {
+        const job = workingJob()
+        setCopyNotice({
+          type: 'info',
+          text: job
+            ? `Frame này nằm ngoài Job #${job.id}, không thể chỉnh sửa mask tại đây.`
+            : 'Frame này đang bị khóa, không thể chỉnh sửa mask tại đây.',
+        })
+        return
+      }
+      const img = displayedImage()
+      const imgW = Math.round(img?.width || 0)
+      const imgH = Math.round(img?.height || 0)
+      const pt = toImageCoords(event.clientX, event.clientY, { clampToImage: true })
+      if (!img || imgW <= 0 || imgH <= 0 || !pt) return
+
+      const tool = maskTool()
+      const sel = selectedBox()
+      const targetMask = sel && sel.shapeType === 'mask' ? sel : null
+      if (tool === 'eraser' && !targetMask) {
+        setCopyNotice({ type: 'info', text: 'Hãy chọn 1 mask trước khi dùng tẩy.' })
+        return
+      }
+      if (tool === 'brush' && !targetMask && !activeLabelOption()) {
+        setCopyNotice({ type: 'error', text: 'Chưa có nhãn để vẽ mask.' })
+        return
+      }
+
+      const imageKey = resolveAnnotationKey(img, viewerAnnotations()) ?? img.key
+      const targetIndex = displayedViewerIndex()
+      const buffer = targetMask
+        ? expandMaskToFrameBuffer(targetMask, imgW, imgH)
+        : new Uint8Array(imgW * imgH)
+      const value = tool === 'eraser' ? 0 : 1
+      const paintLabel = targetMask ? targetMask.label : activeLabelOption().name
+      const paintColor = getLabelColor(paintLabel)
+
+      cancelActiveMaskPaint()
+      activeMaskPaintState = {
+        buffer,
+        width: imgW,
+        height: imgH,
+        color: paintColor,
+        targetBox: targetMask,
+        image: img,
+        imageKey,
+        targetIndex,
+        value,
+        dirty: false,
+        lastX: pt.x,
+        lastY: pt.y,
+      }
+      setIsMaskPainting(true)
+
+      const paintAt = (nextPt) => {
+        if (!activeMaskPaintState || !nextPt) return
+        const hit = paintStrokeOnBuffer(
+          activeMaskPaintState.buffer,
+          activeMaskPaintState.width,
+          activeMaskPaintState.height,
+          activeMaskPaintState.lastX,
+          activeMaskPaintState.lastY,
+          nextPt.x,
+          nextPt.y,
+          brushSize(),
+          brushShape(),
+          activeMaskPaintState.value,
+        )
+        if (hit) activeMaskPaintState.dirty = true
+        activeMaskPaintState.lastX = nextPt.x
+        activeMaskPaintState.lastY = nextPt.y
+        renderMaskCanvasWithLivePaint(activeMaskPaintState)
+      }
+
+      paintAt(pt)
+
+      const onWindowMouseMove = (moveEvent) => {
+        const nextPt = toImageCoords(moveEvent.clientX, moveEvent.clientY, { clampToImage: true })
+        if (!nextPt) return
+        setCursorImagePos(nextPt)
+        paintAt(nextPt)
+      }
+
+      const finishStroke = () => {
+        const state = activeMaskPaintState
+        cancelActiveMaskPaint()
+        if (!state || !state.dirty) return
+        const encoded = encodeGridToMaskRle(state.buffer, state.width, state.height, 0, 0)
+        const frameLabel = state.image.frameId ?? state.targetIndex + 1
+
+        if (state.targetBox) {
+          if (!encoded) {
+            deleteBoxesAt([{ box: state.targetBox, boxIndex: selectedBoxIndices()[0] ?? 0 }])
+            return
+          }
+          const nextBox = {
+            ...state.targetBox,
+            shapeType: 'mask',
+            xtl: encoded.xtl,
+            ytl: encoded.ytl,
+            xbr: encoded.xbr,
+            ybr: encoded.ybr,
+            maskRle: encoded.maskRle,
+          }
+          replaceBoxInAnnotations(state.imageKey, state.targetBox, nextBox)
+          pushHistory({
+            kind: 'update',
+            label: `${state.value === 1 ? 'tô thêm' : 'tẩy'} mask "${state.targetBox.label}" (Frame ${frameLabel})`,
+            image: state.image,
+            imageKey: state.imageKey,
+            beforeBox: state.targetBox,
+            afterBox: nextBox,
+            navigateIndex: state.targetIndex,
+          })
+          setCopyNotice({
+            type: 'success',
+            text: `Đã cập nhật mask "${state.targetBox.label}" trên Frame ${frameLabel} (nhấn Ctrl+S để lưu).`,
+          })
+        } else if (encoded) {
+          const labelOpt = activeLabelOption()
+          if (!labelOpt) return
+          const newMask = createLocalBox({
+            label: labelOpt.name,
+            labelId: labelOpt.id,
+            shapeType: 'mask',
+            maskRle: encoded.maskRle,
+            xtl: encoded.xtl,
+            ytl: encoded.ytl,
+            xbr: encoded.xbr,
+            ybr: encoded.ybr,
+            occluded: false,
+            zOrder: 0,
+            group: 0,
+            source: 'manual',
+          })
+          appendBoxesToAnnotations([{ key: state.imageKey, box: newMask }])
+          pushHistory({
+            kind: 'create',
+            label: `vẽ mask "${labelOpt.name}" (Frame ${frameLabel})`,
+            items: [{ imageKey: state.imageKey, image: state.image, box: newMask }],
+            navigateIndex: state.targetIndex,
+          })
+          const nextList = findAnnotationForImage(state.image, viewerAnnotations())?.boxes || []
+          const newIdx = nextList.findIndex((b) => b.localId === newMask.localId)
+          if (newIdx >= 0) setSelectedBoxIndices([newIdx])
+          setCopyNotice({
+            type: 'success',
+            text: `Đã vẽ mask "${labelOpt.name}" trên Frame ${frameLabel} (nhấn Ctrl+S để lưu).`,
+          })
+        }
+      }
+
+      const onWindowMouseUp = () => finishStroke()
+      window.addEventListener('mousemove', onWindowMouseMove)
+      window.addEventListener('mouseup', onWindowMouseUp, { once: true })
+      activeMaskPaintCleanup = () => {
+        window.removeEventListener('mousemove', onWindowMouseMove)
+        window.removeEventListener('mouseup', onWindowMouseUp)
+      }
       return
     }
 
@@ -1837,12 +2133,12 @@ export default function ViewerPage(props) {
       return
     }
 
-    if (drawMode() && !drawDraft()) {
+    if ((drawMode() && !drawDraft()) || (maskTool() && !isMaskPainting())) {
       setCursorImagePos(toImageCoords(event.clientX, event.clientY, { clampToImage: false }))
       return
     }
 
-    if (!drawMode() && !resizeDraft() && !viewerDrag && showBoxes() && canEditAnnotations() && !isFrameLockedByJob()) {
+    if (!drawMode() && !maskTool() && !resizeDraft() && !viewerDrag && showBoxes() && canEditAnnotations() && !isFrameLockedByJob()) {
       const target = event.composedPath?.()[0] || event.target
       if (target?.classList?.contains?.('resize-handle')) return
       const pt = toImageCoords(event.clientX, event.clientY)
@@ -1857,7 +2153,10 @@ export default function ViewerPage(props) {
       for (let i = 0; i < boxes.length; i += 1) {
         const b = boxes[i]
         if (isBoxHidden(b, imageKey)) continue
-        if (pt.x >= b.xtl && pt.x <= b.xbr && pt.y >= b.ytl && pt.y <= b.ybr) {
+        const inside = b.shapeType === 'mask'
+          ? isPointInsideMask(pt.x, pt.y, b)
+          : (pt.x >= b.xtl && pt.x <= b.xbr && pt.y >= b.ytl && pt.y <= b.ybr)
+        if (inside) {
           const area = (b.xbr - b.xtl) * (b.ybr - b.ytl)
           if (area < bestArea) {
             bestArea = area
@@ -2313,10 +2612,19 @@ export default function ViewerPage(props) {
     if (!box || !syncedBox) return false
     if (box.label !== syncedBox.label) return true
     if ((box.labelId ?? null) !== (syncedBox.labelId ?? null)) return true
+    if ((box.shapeType ?? 'rectangle') !== (syncedBox.shapeType ?? 'rectangle')) return true
     if (Math.abs(box.xtl - syncedBox.xtl) > 0.001) return true
     if (Math.abs(box.ytl - syncedBox.ytl) > 0.001) return true
     if (Math.abs(box.xbr - syncedBox.xbr) > 0.001) return true
     if (Math.abs(box.ybr - syncedBox.ybr) > 0.001) return true
+    if (box.shapeType === 'mask') {
+      const a = box.maskRle || []
+      const b = syncedBox.maskRle || []
+      if (a.length !== b.length) return true
+      for (let i = 0; i < a.length; i++) {
+        if (a[i] !== b[i]) return true
+      }
+    }
     return false
   }
 
@@ -2536,9 +2844,11 @@ export default function ViewerPage(props) {
       setCopyDialogOpen(false)
       setDrawMode(false)
       setMarqueeMode(false)
+      setMaskTool(null)
       cancelActiveDraw()
       cancelActiveResize()
       cancelActiveMarquee()
+      cancelActiveMaskPaint()
       setCursorImagePos(null)
     }
   })
@@ -3195,7 +3505,7 @@ export default function ViewerPage(props) {
     const image = activeImage()
     const imageKey = image ? (resolveAnnotationKey(image, viewerAnnotations()) ?? image.key) : ''
     const navigateIndex = viewerIndex()
-    if (!canResizeBox() || !image || !targetBox || targetBox.shapeType === 'mask' || !nextLabelOpt || !isImageInWorkingJob(image)) return
+    if (!canResizeBox() || !image || !targetBox || !nextLabelOpt || !isImageInWorkingJob(image)) return
     if (targetBox.label === nextLabelOpt.name && (targetBox.labelId == null || targetBox.labelId === nextLabelOpt.id)) {
       return
     }
@@ -3568,6 +3878,8 @@ export default function ViewerPage(props) {
               targetImage: item.image,
               label: item.box.label,
               labelId: resolvedLabelId,
+              shapeType: item.box.shapeType,
+              maskRle: item.box.maskRle,
               xtl: item.box.xtl,
               ytl: item.box.ytl,
               xbr: item.box.xbr,
@@ -3592,6 +3904,8 @@ export default function ViewerPage(props) {
                 targetImage: item.image,
                 label: item.box.label,
                 labelId: resolvedLabelId,
+                shapeType: item.box.shapeType,
+                maskRle: item.box.maskRle,
                 xtl: item.box.xtl,
                 ytl: item.box.ytl,
                 xbr: item.box.xbr,
@@ -3622,6 +3936,8 @@ export default function ViewerPage(props) {
                 box: u.box,
                 label: u.box.label,
                 labelId: u.box.labelId,
+                shapeType: u.box.shapeType,
+                maskRle: u.box.maskRle,
                 xtl: u.box.xtl,
                 ytl: u.box.ytl,
                 xbr: u.box.xbr,
@@ -3639,6 +3955,8 @@ export default function ViewerPage(props) {
                 box: item.box,
                 label: item.box.label,
                 labelId: item.box.labelId,
+                shapeType: item.box.shapeType,
+                maskRle: item.box.maskRle,
                 xtl: item.box.xtl,
                 ytl: item.box.ytl,
                 xbr: item.box.xbr,
@@ -4033,20 +4351,25 @@ export default function ViewerPage(props) {
                 </div>
               </div>
 
-              <Show when={(showBoxes() && filterableLabels().length > 0) || (canEditAnnotations() && (showBoxes() || drawMode() || copiedBoxes().length > 0))}>
+              <Show when={(showBoxes() && filterableLabels().length > 0) || (canEditAnnotations() && (showBoxes() || drawMode() || maskTool() || copiedBoxes().length > 0))}>
                 <div class="viewer-annotation-bar" aria-label="Công cụ chỉnh sửa box">
                   <Show when={canEditAnnotations()}>
                     <div class="viewer-annot-group">
                     <div class="viewer-mode-group" role="group" aria-label="Chế độ chuột">
                       <button
                         type="button"
-                        class={`viewer-mode-btn ${!drawMode() && !marqueeMode() ? 'active' : ''}`}
+                        class={`viewer-mode-btn ${!drawMode() && !marqueeMode() && !maskTool() ? 'active' : ''}`}
                         onClick={() => {
                           if (drawMode()) toggleDrawMode(false)
+                          if (maskTool()) {
+                            cancelActiveMaskPaint()
+                            setMaskTool(null)
+                            setCursorImagePos(null)
+                          }
                           toggleMarqueeMode(false)
                         }}
                         aria-label="Chọn"
-                        aria-pressed={!drawMode() && !marqueeMode()}
+                        aria-pressed={!drawMode() && !marqueeMode() && !maskTool()}
                         title="Chế độ chọn box & kéo ảnh (Esc)"
                       >
                         <svg viewBox="0 0 16 16" width="14" height="14" fill="none" aria-hidden="true">
@@ -4100,8 +4423,70 @@ export default function ViewerPage(props) {
                             <path d="M12.5 1.5V5.5M10.5 3.5H14.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
                           </svg>
                         </button>
+                        <Show when={canEditMask()}>
+                        <button
+                          type="button"
+                          class={`viewer-mode-btn viewer-mask-brush-btn ${maskTool() === 'brush' ? 'active' : ''}`}
+                          onClick={() => toggleMaskTool('brush')}
+                          aria-label="Vẽ mask"
+                          aria-pressed={maskTool() === 'brush'}
+                          disabled={isFrameLockedByJob()}
+                          title="Vẽ / tô thêm mask (B)"
+                        >
+                          <svg viewBox="0 0 16 16" width="14" height="14" fill="none" aria-hidden="true">
+                            <path d="M11.8 2.2a1.7 1.7 0 0 1 2.4 2.4l-6.6 6.6-2.8.4.4-2.8 6.6-6.6Z" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round" />
+                            <path d="M2.5 13.5c1.1 0 2-.7 2-1.8 0-.8-.5-1.4-1.2-1.4s-1.2.6-1.2 1.4c0 .7-.4 1.3-1 1.8h1.4Z" stroke="currentColor" stroke-width="1.1" stroke-linejoin="round" />
+                          </svg>
+                        </button>
+                        <button
+                          type="button"
+                          class={`viewer-mode-btn viewer-mask-eraser-btn ${maskTool() === 'eraser' ? 'active' : ''}`}
+                          onClick={() => toggleMaskTool('eraser')}
+                          aria-label="Tẩy mask"
+                          aria-pressed={maskTool() === 'eraser'}
+                          disabled={isFrameLockedByJob()}
+                          title="Tẩy pixel trên mask đang chọn (E)"
+                        >
+                          <svg viewBox="0 0 16 16" width="14" height="14" fill="none" aria-hidden="true">
+                            <path d="M6.3 13.2 2.4 9.3a1.4 1.4 0 0 1 0-2l5.4-5.4a1.4 1.4 0 0 1 2 0l3.9 3.9a1.4 1.4 0 0 1 0 2l-4.5 4.5a1.4 1.4 0 0 1-1.9.9H14" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" />
+                            <path d="M5.4 5.4 10.6 10.6" stroke="currentColor" stroke-width="1.2" />
+                          </svg>
+                        </button>
+                        </Show>
                       </Show>
                     </div>
+                    <Show when={maskTool()}>
+                      <div class="viewer-brush-controls" title="Điều chỉnh kích thước và hình dạng cọ ([ / ])">
+                        <input
+                          type="range"
+                          class="viewer-brush-slider"
+                          min="1"
+                          max="100"
+                          value={brushSize()}
+                          onInput={(e) => setBrushSize(Number(e.currentTarget.value))}
+                          aria-label="Cỡ cọ mask"
+                        />
+                        <span class="viewer-brush-size">{brushSize()}px</span>
+                        <button
+                          type="button"
+                          class={`viewer-brush-shape-btn ${brushShape() === 'circle' ? 'active' : ''}`}
+                          onClick={() => setBrushShape('circle')}
+                          title="Cọ tròn"
+                          aria-label="Cọ tròn"
+                        >
+                          ●
+                        </button>
+                        <button
+                          type="button"
+                          class={`viewer-brush-shape-btn ${brushShape() === 'square' ? 'active' : ''}`}
+                          onClick={() => setBrushShape('square')}
+                          title="Cọ vuông"
+                          aria-label="Cọ vuông"
+                        >
+                          ■
+                        </button>
+                      </div>
+                    </Show>
                     <Show when={canDrawBox()}>
                       <label class="viewer-label-picker" title="Nhãn sẽ dùng khi vẽ box mới">
                         <span
@@ -4616,8 +5001,8 @@ export default function ViewerPage(props) {
                   aria-busy={imageLoadState() === 'loading'}
                   aria-label={`Xem ảnh ${displayedImage()?.name || ''}. Dùng mũi tên trái và phải để chuyển ảnh.`}
                   style={{
-                    cursor: ((drawMode() || marqueeMode()) && !spacePanning())
-                      ? 'crosshair'
+                    cursor: ((drawMode() || marqueeMode() || maskTool()) && !spacePanning())
+                      ? (maskTool() ? 'none' : 'crosshair')
                       : (spacePanning() ? 'grab' : 'default'),
                   }}
                   onMouseDown={handleViewerMouseDown}
@@ -4701,7 +5086,7 @@ export default function ViewerPage(props) {
                       filter: imageFilterStyle(),
                     }}
                   />
-                  <Show when={currentVisibleMaskBoxes().length > 0}>
+                  <Show when={showBoxes() && !visibleFocusMask() && (currentVisibleMaskBoxes().length > 0 || isMaskPainting())}>
                     <canvas
                       ref={(el) => { maskLayerCanvasRef = el }}
                       class="viewer-masks-canvas"
@@ -4822,8 +5207,8 @@ export default function ViewerPage(props) {
                                   stroke-dasharray={box.shapeType === 'mask' ? '4 2' : undefined}
                                   vector-effect="non-scaling-stroke"
                                   style={{
-                                    'pointer-events': (canEditAnnotations() && !isFrameLockedByJob() && !drawMode()) ? 'auto' : 'none',
-                                    cursor: (canEditAnnotations() && !isFrameLockedByJob() && !drawMode())
+                                    'pointer-events': (canEditAnnotations() && !isFrameLockedByJob() && !drawMode() && !maskTool()) ? 'auto' : 'none',
+                                    cursor: (canEditAnnotations() && !isFrameLockedByJob() && !drawMode() && !maskTool())
                                       ? (box.shapeType === 'mask' ? 'pointer' : (canResizeBox() ? 'move' : 'pointer'))
                                       : 'default',
                                   }}
@@ -4884,6 +5269,39 @@ export default function ViewerPage(props) {
                           />
                         )}
                       </For>
+                      <Show when={maskTool() && !spacePanning() && cursorImagePos()}>
+                        {(() => {
+                          const pos = cursorImagePos()
+                          const radius = brushSize() / 2
+                          const strokeColor = maskTool() === 'eraser' ? '#f43f5e' : (activeLabelOption()?.color || '#3b82f6')
+                          return brushShape() === 'square' ? (
+                            <rect
+                              class="viewer-brush-cursor"
+                              x={pos.x - radius}
+                              y={pos.y - radius}
+                              width={brushSize()}
+                              height={brushSize()}
+                              fill={maskTool() === 'eraser' ? 'rgba(244,63,94,0.16)' : 'rgba(59,130,246,0.14)'}
+                              stroke={strokeColor}
+                              stroke-width={1.25}
+                              vector-effect="non-scaling-stroke"
+                              style={{ 'pointer-events': 'none' }}
+                            />
+                          ) : (
+                            <circle
+                              class="viewer-brush-cursor"
+                              cx={pos.x}
+                              cy={pos.y}
+                              r={radius}
+                              fill={maskTool() === 'eraser' ? 'rgba(244,63,94,0.16)' : 'rgba(59,130,246,0.14)'}
+                              stroke={strokeColor}
+                              stroke-width={1.25}
+                              vector-effect="non-scaling-stroke"
+                              style={{ 'pointer-events': 'none' }}
+                            />
+                          )
+                        })()}
+                      </Show>
                       <Show when={drawMode() && !spacePanning() && cursorImagePos() && !drawDraft()}>
                         {(() => {
                           const pos = cursorImagePos()

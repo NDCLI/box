@@ -14,6 +14,7 @@ export interface ViewerLabelOption {
   id: number;
   name: string;
   color?: string;
+  type?: string;
 }
 
 export interface ViewerJobRange {
@@ -63,6 +64,8 @@ export interface CreateBoxRequest {
   targetImage: ViewerImage;
   label: string;
   labelId: number;
+  shapeType?: string;
+  maskRle?: number[];
   xtl: number;
   ytl: number;
   xbr: number;
@@ -78,6 +81,8 @@ export interface UpdateBoxRequest {
   box: ViewerBox;
   label?: string;
   labelId?: number;
+  shapeType?: string;
+  maskRle?: number[];
   xtl: number;
   ytl: number;
   xbr: number;
@@ -120,6 +125,7 @@ export interface ViewerSource {
   annotations: { labels: Record<string, string>; images: Record<string, ViewerAnnotation>; jobId?: number };
   labelOptions?: ViewerLabelOption[];
   jobs?: ViewerJobRange[];
+  supportsMask?: boolean;
   warning?: string;
   initialIndex?: number;
   onIndexChange?: (index: number) => void;

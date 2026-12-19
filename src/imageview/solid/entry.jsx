@@ -179,6 +179,11 @@ export function mountViewer(host, source, translate) {
     .viewer-mask-swatch { display: inline-block; width: 9px; height: 9px; border-radius: 2px; border: 1px solid rgba(255,255,255,0.45); flex-shrink: 0; }
     .viewer-mask-close-btn { width: 20px; height: 20px; display: inline-flex; align-items: center; justify-content: center; border-radius: 4px; border: none; background: transparent; color: var(--text-secondary, #94a3b8); font-size: 15px; line-height: 1; cursor: pointer; }
     .viewer-mask-close-btn:hover { background: var(--bg-surface-hover, rgba(255,255,255,0.1)); color: var(--text-primary, #ffffff); }
+    .viewer-brush-controls { display: inline-flex; align-items: center; gap: 5px; height: 26px; padding: 0 7px; border-radius: 6px; border: 1px solid var(--accent-border, rgba(59,130,246,0.4)); background: var(--bg-surface-elevated, #171f2e); font-size: 11px; color: var(--text-secondary, #94a3b8); }
+    .viewer-brush-slider { width: 68px; height: 4px; accent-color: var(--accent-primary, #3b82f6); cursor: pointer; }
+    .viewer-brush-size { min-width: 30px; font-family: var(--font-mono, monospace); font-size: 10.5px; color: var(--text-primary, #f1f5f9); text-align: right; font-variant-numeric: tabular-nums; }
+    .viewer-brush-shape-btn { width: 20px; height: 20px; display: inline-flex; align-items: center; justify-content: center; border-radius: 4px; border: 1px solid transparent; background: transparent; color: var(--text-secondary, #94a3b8); cursor: pointer; font-size: 10px; line-height: 1; }
+    .viewer-brush-shape-btn.active { border-color: var(--accent-border, rgba(59,130,246,0.5)); background: var(--accent-subtle, rgba(59,130,246,0.18)); color: var(--accent-text, #93c5fd); }
   `
   const element = document.createElement('div')
   element.style.height = '100%'

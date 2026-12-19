@@ -42,6 +42,8 @@ export function DpmSsegProject({ dataset, locale, zipEntries, manualImages, cvat
   const [scanError, setScanError] = useState('');
   const [isScanning, setIsScanning] = useState(false);
   const [selectedPairKey, setSelectedPairKey] = useState('');
+  const [filtersDirty, setFiltersDirty] = useState(false);
+  const autoScannedKeyRef = useRef('');
   const [inlineHideA, setInlineHideA] = useState(false);
   const [inlineHideB, setInlineHideB] = useState(false);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
@@ -187,18 +189,13 @@ export function DpmSsegProject({ dataset, locale, zipEntries, manualImages, cvat
     return () => worker.terminate();
   }, [scanRequest, en]);
 
-  const invalidateResults = () => {
-    setScanRequest(null);
-    setResults(null);
-    setSelectedPairKey('');
-    setScanError('');
-    setIsScanning(false);
-    setProgress({ completed: 0, total: 0 });
+  const markFiltersDirty = () => {
+    setFiltersDirty(true);
   };
 
-  const runScan = () => {
-    if (!frames.length) return;
-    const maskFrames: MaskFrame[] = frames.map((frame) => ({
+  const runScanWithFrames = (targetFrames: CVATFrameData[]) => {
+    if (!targetFrames.length) return;
+    const maskFrames: MaskFrame[] = targetFrames.map((frame) => ({
       id: frame.id,
       name: frame.name,
       width: frame.width,
@@ -218,6 +215,7 @@ export function DpmSsegProject({ dataset, locale, zipEntries, manualImages, cvat
     setResults(null);
     setSelectedPairKey('');
     setScanError('');
+    setFiltersDirty(false);
     setProgress({ completed: 0, total: maskFrames.length });
     setScanRequest({
       frames: maskFrames,
@@ -226,6 +224,42 @@ export function DpmSsegProject({ dataset, locale, zipEntries, manualImages, cvat
       sameLabelOnly,
     });
   };
+
+  const runScan = () => {
+    runScanWithFrames(frames);
+  };
+
+  const datasetKey = dataset
+    ? `${dataset.filename}|${dataset.cvatContext?.taskId ?? ''}|${dataset.cvatContext?.jobId ?? ''}|${dataset.frames.length}`
+    : '';
+
+  // Auto-scan once when DPM/SSEG opens with a new dataset.
+  // Keep previous results alive when switching tabs or editing manual frame/filter inputs.
+  useEffect(() => {
+    if (!dataset || !datasetKey) {
+      autoScannedKeyRef.current = '';
+      setScanRequest(null);
+      setResults(null);
+      setSelectedPairKey('');
+      setScanError('');
+      setIsScanning(false);
+      setFiltersDirty(false);
+      setProgress({ completed: 0, total: 0 });
+      return;
+    }
+    if (autoScannedKeyRef.current === datasetKey) return;
+    autoScannedKeyRef.current = datasetKey;
+    setStart('');
+    setEnd('');
+    const totalMasks = dataset.frames.reduce((sum, frame) => sum + frame.boxes.filter((box) => box.shapeType === 'mask' && !box.outside).length, 0);
+    if (totalMasks > 0) {
+      runScanWithFrames(dataset.frames);
+    } else {
+      setResults([]);
+      setSelectedPairKey('');
+      setFiltersDirty(false);
+    }
+  }, [datasetKey]);
 
   const progressPct = progress.total > 0 ? Math.round((progress.completed / progress.total) * 100) : 0;
 
@@ -278,7 +312,7 @@ export function DpmSsegProject({ dataset, locale, zipEntries, manualImages, cvat
                   placeholder={String(bounds.min)}
                   onChange={(event) => {
                     setStart(event.target.value === '' ? '' : Number(event.target.value));
-                    invalidateResults();
+                    markFiltersDirty();
                   }}
                   className="dt-input dt-input-sm dt-mono w-20"
                 />
@@ -292,7 +326,7 @@ export function DpmSsegProject({ dataset, locale, zipEntries, manualImages, cvat
                   placeholder={String(bounds.max)}
                   onChange={(event) => {
                     setEnd(event.target.value === '' ? '' : Number(event.target.value));
-                    invalidateResults();
+                    markFiltersDirty();
                   }}
                   className="dt-input dt-input-sm dt-mono w-20"
                 />
@@ -306,7 +340,7 @@ export function DpmSsegProject({ dataset, locale, zipEntries, manualImages, cvat
                   value={scanMode}
                   onChange={(event) => {
                     setScanMode(event.target.value as typeof scanMode);
-                    invalidateResults();
+                    markFiltersDirty();
                   }}
                 >
                   <option value="both">{en ? 'Both conditions' : 'Cả hai điều kiện'}</option>
@@ -323,7 +357,7 @@ export function DpmSsegProject({ dataset, locale, zipEntries, manualImages, cvat
                   value={minSharedPixels}
                   onChange={(event) => {
                     setMinSharedPixels(Math.max(1, Number(event.target.value)));
-                    invalidateResults();
+                    markFiltersDirty();
                   }}
                   className="dt-input dt-input-sm dt-mono w-18"
                 />
@@ -339,7 +373,7 @@ export function DpmSsegProject({ dataset, locale, zipEntries, manualImages, cvat
                   value={threshold}
                   onChange={(event) => {
                     setThreshold(Math.max(0, Math.min(100, Number(event.target.value))));
-                    invalidateResults();
+                    markFiltersDirty();
                   }}
                   className="dt-input dt-input-sm dt-mono w-16"
                 />
@@ -352,22 +386,29 @@ export function DpmSsegProject({ dataset, locale, zipEntries, manualImages, cvat
                   checked={sameLabelOnly}
                   onChange={(event) => {
                     setSameLabelOnly(event.target.checked);
-                    invalidateResults();
+                    markFiltersDirty();
                   }}
                   className="h-4 w-4 accent-[var(--accent-primary)]"
                 />
                 <span>{en ? 'Same label only' : 'Chỉ so sánh cùng nhãn'}</span>
               </label>
 
-              <button
-                type="button"
-                onClick={runScan}
-                disabled={isScanning || !frames.length}
-                className="dt-btn dt-btn-primary dt-btn-sm ml-auto"
-              >
-                {isScanning ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <ScanSearch className="h-3.5 w-3.5" />}
-                {isScanning ? (en ? 'Scanning…' : 'Đang quét…') : en ? 'Scan' : 'Quét lỗi'}
-              </button>
+              <div className="ml-auto flex items-center gap-2">
+                {filtersDirty && !isScanning && (
+                  <span className="rounded-md border border-[var(--status-warning-border)] bg-[var(--status-warning-subtle)] px-2 py-1 text-[11px] font-medium text-[var(--status-warning-text)]">
+                    {en ? 'Filters changed — click Scan' : 'Đã đổi điều kiện — nhấn Scan lại'}
+                  </span>
+                )}
+                <button
+                  type="button"
+                  onClick={runScan}
+                  disabled={isScanning || !frames.length}
+                  className={`dt-btn dt-btn-primary dt-btn-sm ${filtersDirty && !isScanning ? 'ring-2 ring-[var(--status-warning)]' : ''}`}
+                >
+                  {isScanning ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <ScanSearch className="h-3.5 w-3.5" />}
+                  {isScanning ? (en ? 'Scanning…' : 'Đang quét…') : en ? 'Scan' : 'Quét lỗi'}
+                </button>
+              </div>
             </div>
 
             {isScanning && (

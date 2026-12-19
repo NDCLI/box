@@ -3859,4 +3859,66 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
     await flush();
     expect(shadow.querySelectorAll('.resize-handle')).toHaveLength(0);
   });
+
+  it('hides Brush and Eraser on rectangle-only tasks and enables mask drawing/editing on mask tasks', async () => {
+    // 1. Rectangle-only task: mask tools are hidden
+    const rectOnly = createMockSource(1);
+    handle = mountViewer(host, rectOnly.source);
+    await flush();
+    let shadow = host.shadowRoot!;
+    expect(shadow.querySelector('.viewer-mask-brush-btn')).toBeNull();
+    expect(shadow.querySelector('.viewer-mask-eraser-btn')).toBeNull();
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'b', bubbles: true, composed: true }));
+    await flush();
+    expect(shadow.querySelector('.viewer-brush-controls')).toBeNull();
+    handle.dispose();
+
+    // 2. Mask-enabled task: Brush and Eraser are shown and painting creates a mask saved with RLE
+    const maskTask = createMockSource(1);
+    maskTask.source.supportsMask = true;
+    maskTask.source.images[0].width = 100;
+    maskTask.source.images[0].height = 100;
+    maskTask.source.annotations.images['0'] = { id: 0, width: 100, height: 100, boxes: [] };
+
+    handle = mountViewer(host, maskTask.source);
+    await flush();
+    shadow = host.shadowRoot!;
+    (shadow.querySelector('.box-toggle-btn') as HTMLButtonElement).click();
+    await flush();
+    const brushBtn = shadow.querySelector('.viewer-mask-brush-btn') as HTMLButtonElement;
+    const eraserBtn = shadow.querySelector('.viewer-mask-eraser-btn') as HTMLButtonElement;
+    expect(brushBtn).not.toBeNull();
+    expect(eraserBtn).not.toBeNull();
+
+    brushBtn.click();
+    await flush();
+    expect(shadow.querySelector('.viewer-brush-controls')).not.toBeNull();
+
+    const stage = shadow.querySelector('.viewer-stage') as HTMLElement;
+    vi.spyOn(stage, 'getBoundingClientRect').mockReturnValue({
+      width: 100,
+      height: 100,
+      top: 0,
+      left: 0,
+      right: 100,
+      bottom: 100,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    });
+
+    stage.dispatchEvent(new MouseEvent('mousedown', { button: 0, clientX: 40, clientY: 40, bubbles: true, composed: true }));
+    window.dispatchEvent(new MouseEvent('mousemove', { clientX: 55, clientY: 40, bubbles: true, composed: true }));
+    window.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, composed: true }));
+    await flush();
+
+    expect(handle.getEditState?.()?.count).toBe(1);
+    expect(shadow.querySelector('.viewer-save-btn')?.textContent).toContain('Lưu (1)');
+    expect(await handle.savePendingChanges?.()).toBe(true);
+    expect(maskTask.source.createBox).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(maskTask.source.createBox!).mock.calls[0][0]).toMatchObject({
+      shapeType: 'mask',
+      maskRle: expect.any(Array),
+    });
+  });
 });
