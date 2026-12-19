@@ -35,6 +35,7 @@ vi.mock('./utils/cvatApi', () => ({
   loadCvatTaskDataset: vi.fn(),
   loadCvatFrameImage: vi.fn(),
   deleteCvatJobShapes: vi.fn(),
+  updateCvatJobShapes: vi.fn(),
   rebuildCvatDatasetFromPayload: vi.fn((prev) => prev),
 }));
 

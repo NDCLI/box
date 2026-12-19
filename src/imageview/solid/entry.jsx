@@ -184,6 +184,24 @@ export function mountViewer(host, source, translate) {
     .viewer-brush-size { min-width: 30px; font-family: var(--font-mono, monospace); font-size: 10.5px; color: var(--text-primary, #f1f5f9); text-align: right; font-variant-numeric: tabular-nums; }
     .viewer-brush-shape-btn { width: 20px; height: 20px; display: inline-flex; align-items: center; justify-content: center; border-radius: 4px; border: 1px solid transparent; background: transparent; color: var(--text-secondary, #94a3b8); cursor: pointer; font-size: 10px; line-height: 1; }
     .viewer-brush-shape-btn.active { border-color: var(--accent-border, rgba(59,130,246,0.5)); background: var(--accent-subtle, rgba(59,130,246,0.18)); color: var(--accent-text, #93c5fd); }
+    .color-settings-section { margin-top: 2px; padding-top: 9px; border-top: 1px solid var(--border-subtle, #222c3f); display: flex; flex-direction: column; gap: 8px; }
+    .color-settings-section-title { font-size: 10.5px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; color: var(--text-muted, #64748b); }
+    .appearance-color-by { display: grid; grid-template-columns: repeat(3, 1fr); border-radius: 6px; border: 1px solid var(--border-strong, #33415c); overflow: hidden; background: var(--bg-surface, #121824); }
+    .appearance-color-by button { height: 24px; border: none; border-right: 1px solid var(--border-subtle, #222c3f); background: transparent; color: var(--text-secondary, #94a3b8); font-size: 11px; font-weight: 600; cursor: pointer; }
+    .appearance-color-by button:last-child { border-right: none; }
+    .appearance-color-by button:hover { color: var(--text-primary, #f1f5f9); background: var(--bg-surface-hover, rgba(255,255,255,0.06)); }
+    .appearance-color-by button.active { color: var(--accent-text, #93c5fd); background: var(--accent-subtle, rgba(59,130,246,0.2)); }
+    .viewer-overlap-mode-group { display: inline-flex; align-items: center; padding: 1px; border-radius: 5px; border: 1px solid var(--border-subtle, #222c3f); background: var(--bg-surface, #121824); }
+    .viewer-overlap-mode-btn { height: 20px; padding: 0 6px; border: none; border-radius: 4px; background: transparent; color: var(--text-secondary, #94a3b8); font-size: 10.5px; font-weight: 600; cursor: pointer; white-space: nowrap; }
+    .viewer-overlap-mode-btn.active { background: var(--accent-primary, #3b82f6); color: #ffffff; }
+    .viewer-overlap-mode-btn.is-cut.active { background: var(--status-warning, #f59e0b); color: #0b0f17; }
+    .mask-rules-popover { position: absolute; top: 10px; left: 12px; z-index: 42; width: 320px; padding: 12px; border-radius: 10px; border: 1px solid var(--border-strong, #33415c); background: var(--bg-surface-elevated, #171f2e); box-shadow: var(--shadow-popover, 0 12px 28px rgba(0,0,0,0.45)); display: flex; flex-direction: column; gap: 9px; font-size: 11.5px; color: var(--text-primary, #f1f5f9); }
+    .mask-rules-chips { display: flex; flex-wrap: wrap; gap: 5px; max-height: 110px; overflow-y: auto; }
+    .mask-rules-chip { display: inline-flex; align-items: center; gap: 4px; padding: 2px 6px; border-radius: 999px; border: 1px solid var(--accent-border, rgba(59,130,246,0.4)); background: var(--accent-subtle, rgba(59,130,246,0.14)); color: var(--accent-text, #93c5fd); font-size: 10.5px; font-family: var(--font-mono, monospace); }
+    .mask-rules-chip button { border: none; background: transparent; color: inherit; cursor: pointer; font-size: 12px; line-height: 1; padding: 0 1px; }
+    .mask-rules-add-row { display: flex; align-items: center; gap: 5px; }
+    .mask-rules-add-row input { flex: 1; min-width: 0; height: 24px; padding: 2px 6px; border-radius: 5px; border: 1px solid var(--border-strong, #33415c); background: var(--bg-input, #0d131f); color: var(--text-primary, #f1f5f9); font-size: 11px; }
+    .mask-rules-add-row button { height: 24px; padding: 0 8px; border-radius: 5px; border: 1px solid var(--accent-border, rgba(59,130,246,0.5)); background: var(--accent-primary, #3b82f6); color: #ffffff; font-size: 11px; font-weight: 600; cursor: pointer; }
   `
   const element = document.createElement('div')
   element.style.height = '100%'

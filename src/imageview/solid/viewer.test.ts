@@ -318,7 +318,7 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
     expect(colorPopover).not.toBeNull();
 
     const sliders = shadow.querySelectorAll('.color-slider-input') as NodeListOf<HTMLInputElement>;
-    expect(sliders.length).toBe(4);
+    expect(sliders.length).toBe(6);
     sliders[0].value = '140';
     sliders[0].dispatchEvent(new Event('input', { bubbles: true, composed: true }));
     sliders[1].value = '175';
@@ -3920,5 +3920,50 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
       shapeType: 'mask',
       maskRle: expect.any(Array),
     });
+  });
+
+  it('supports CVAT Appearance controls (Color by, Opacity, Selected opacity) and mask overlap rule popover', async () => {
+    const maskTask = createMockSource(1);
+    maskTask.source.supportsMask = true;
+    maskTask.source.images[0].width = 100;
+    maskTask.source.images[0].height = 100;
+    handle = mountViewer(host, maskTask.source);
+    await flush();
+    const shadow = host.shadowRoot!;
+
+    // Open Color/Appearance popover
+    (shadow.querySelector('.box-color-btn') as HTMLButtonElement).click();
+    await flush();
+    const colorByButtons = [...shadow.querySelectorAll('.appearance-color-by button')] as HTMLButtonElement[];
+    expect(colorByButtons.map((b) => b.textContent?.trim())).toEqual(['Label', 'Instance', 'Group']);
+    colorByButtons[1].click();
+    await flush();
+    expect(colorByButtons[1].classList.contains('active')).toBe(true);
+
+    const opacitySlider = shadow.querySelector('.viewer-opacity-slider') as HTMLInputElement;
+    opacitySlider.value = '65';
+    opacitySlider.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+    await flush();
+    expect(opacitySlider.value).toBe('65');
+
+    // Open Show boxes & Brush -> Overlap mode & Rules popover
+    (shadow.querySelector('.box-toggle-btn') as HTMLButtonElement).click();
+    await flush();
+    (shadow.querySelector('.viewer-mask-brush-btn') as HTMLButtonElement).click();
+    await flush();
+    const modeBtns = [...shadow.querySelectorAll('.viewer-overlap-mode-btn')] as HTMLButtonElement[];
+    expect(modeBtns.map((b) => b.textContent?.trim())).toEqual(['Tắt', 'Chống tràn', 'Ghi đè']);
+    expect(modeBtns[1].classList.contains('active')).toBe(true);
+
+    modeBtns[2].click();
+    await flush();
+    expect(modeBtns[2].classList.contains('active')).toBe(true);
+
+    // Open rules popover
+    const rulesBtn = [...shadow.querySelectorAll('.viewer-brush-controls button')].find((b) => b.textContent?.trim() === 'Quy tắc') as HTMLButtonElement;
+    rulesBtn.click();
+    await flush();
+    expect(shadow.querySelector('.mask-rules-popover')).not.toBeNull();
+    expect(shadow.querySelector('.mask-rules-popover')?.textContent).toContain('head ↔ person');
   });
 });

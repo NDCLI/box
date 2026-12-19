@@ -22,7 +22,7 @@ const ImageViewProject = lazy(() => import('./components/ImageViewProject'));
 
 // Utils
 import { removeDuplicatesFromXML, generateCSVReport } from './utils/parser';
-import { deleteCvatJobShapes, loadCvatJobDataset, loadCvatTaskDataset, rebuildCvatDatasetFromPayload, refreshCvatAnnotations } from './utils/cvatApi';
+import { deleteCvatJobShapes, loadCvatJobDataset, loadCvatTaskDataset, rebuildCvatDatasetFromPayload, refreshCvatAnnotations, updateCvatJobShapes } from './utils/cvatApi';
 import { buildGroupIssueMap } from './utils/issueMatching';
 import type { CVATBox, DuplicateGroup, IssueFilterMode } from './types';
 import { useLocale } from './i18n/LocaleProvider';
@@ -315,6 +315,37 @@ export default function App() {
       fp.loadDataset(rebuilt);
     }
     fp.setSuccessMsg(`Đã xóa Mask #${box.serverShapeId} (${box.label}) trên CVAT. Bản sao đã lưu tại ${result.backupPath}.`);
+  }, [cvatFrameSource, fp, isDesktopJob]);
+
+  const handleUpdateSingleMask = useCallback(async (box: CVATBox, nextPoints: number[], note?: string) => {
+    if (!isDesktopJob || !cvatFrameSource?.taskId || !fp.dataset?.cvatContext) {
+      throw new Error('Chỉnh sửa mask chỉ dùng được khi mở Job hoặc Task CVAT trên bản desktop.');
+    }
+    if (box.annotationKind !== 'shape' || !Number.isInteger(box.serverShapeId) || !box.serverPayload) {
+      throw new Error('Chỉ hỗ trợ chỉnh sửa Shape có ID server từ CVAT (không hỗ trợ Track hoặc ZIP).');
+    }
+    const updated = await updateCvatJobShapes(
+      cvatFrameSource.connection,
+      cvatFrameSource.taskId,
+      cvatFrameSource.jobId,
+      [{ ...box.serverPayload, points: nextPoints }],
+    );
+    const updatedShape = updated[0];
+    if (fp.dataset.viewerPayload && updatedShape) {
+      const prevPayload = fp.dataset.viewerPayload;
+      const nextAnnotations = {
+        ...prevPayload.annotations,
+        shapes: (prevPayload.annotations.shapes ?? []).map((shape) =>
+          shape.id === box.serverShapeId ? updatedShape : shape,
+        ),
+      };
+      const rebuilt = rebuildCvatDatasetFromPayload(fp.dataset, {
+        ...prevPayload,
+        annotations: nextAnnotations,
+      });
+      fp.loadDataset(rebuilt);
+    }
+    fp.setSuccessMsg(note || `Đã cập nhật Mask #${box.serverShapeId} (${box.label}) trên CVAT.`);
   }, [cvatFrameSource, fp, isDesktopJob]);
 
   const handleDeleteGroups = useCallback((groups: DuplicateGroup[], source: 'list' | 'preview' = 'list') => {
@@ -944,6 +975,7 @@ export default function App() {
                 manualImages={manualImages}
                 cvatFrameSource={cvatFrameSource}
                 onDeleteShape={isDesktopJob ? handleDeleteSingleMask : undefined}
+                onUpdateShape={isDesktopJob ? handleUpdateSingleMask : undefined}
                 onOpenPreview={handleOpenDpmPreview}
               />
             </div>

@@ -14,6 +14,15 @@ import { clamp, findAnnotationKey, getFitState } from '../lib/annotations'
 import { getMaskSpans } from '../../../utils/maskOverlap'
 import { encodeGridToMaskRle, expandMaskToFrameBuffer, isPointInsideMask, paintStrokeOnBuffer } from '../../../utils/maskRle'
 import {
+  DEFAULT_ALLOWED_OVERLAP_PAIRS,
+  DEFAULT_MASK_OVERLAP_SETTINGS,
+  clipBufferAgainstOtherMasks,
+  computeCutsForOtherMasks,
+  loadMaskOverlapSettings,
+  normalizeLabelPair,
+  saveMaskOverlapSettings,
+} from '../../../utils/maskOverlapRules'
+import {
   IMAGEVIEW_SHORTCUTS_CHANGED_EVENT,
   IMAGEVIEW_SHORTCUTS_STORAGE_KEY,
   formatShortcutKey,
@@ -45,8 +54,51 @@ const PREFETCH_OFFSETS = [
 ]
 const LAST_DRAW_LABEL_STORAGE_KEY = 'imageview-last-draw-label'
 const COLOR_SETTINGS_STORAGE_KEY = 'imageview-color-settings'
+const APPEARANCE_SETTINGS_STORAGE_KEY = 'imageview-appearance-settings'
 const MAX_HISTORY_SIZE = 50
 const DEFAULT_COLOR_SETTINGS = { brightness: 100, contrast: 100, saturation: 100, gamma: 100 }
+const DEFAULT_APPEARANCE_SETTINGS = { colorBy: 'label', opacity: 20, selectedOpacity: 40 }
+const DISTINCT_COLOR_PALETTE = [
+  '#3b82f6', '#10b981', '#f59e0b', '#ef4444', '#8b5cf6', '#06b6d4',
+  '#ec4899', '#84cc16', '#f97316', '#14b8a6', '#6366f1', '#eab308',
+  '#f43f5e', '#22c55e', '#0ea5e9', '#a855f7',
+]
+
+function loadSavedAppearanceSettings() {
+  try {
+    const raw = localStorage.getItem(APPEARANCE_SETTINGS_STORAGE_KEY)
+    if (!raw) return { ...DEFAULT_APPEARANCE_SETTINGS }
+    const parsed = JSON.parse(raw)
+    const colorBy = parsed?.colorBy === 'instance' || parsed?.colorBy === 'group' ? parsed.colorBy : 'label'
+    const opacity = typeof parsed?.opacity === 'number' && Number.isFinite(parsed.opacity)
+      ? clamp(Math.round(parsed.opacity), 0, 100)
+      : DEFAULT_APPEARANCE_SETTINGS.opacity
+    const selectedOpacity = typeof parsed?.selectedOpacity === 'number' && Number.isFinite(parsed.selectedOpacity)
+      ? clamp(Math.round(parsed.selectedOpacity), 0, 100)
+      : DEFAULT_APPEARANCE_SETTINGS.selectedOpacity
+    return { colorBy, opacity, selectedOpacity }
+  } catch {
+    return { ...DEFAULT_APPEARANCE_SETTINGS }
+  }
+}
+
+function hexToRgba(hex, alpha) {
+  const clean = String(hex || '#3b82f6').replace('#', '')
+  const full = clean.length === 3 ? clean.split('').map((c) => c + c).join('') : clean
+  const num = parseInt(full, 16)
+  if (!Number.isFinite(num)) return `rgba(59, 130, 246, ${alpha})`
+  return `rgba(${(num >> 16) & 255}, ${(num >> 8) & 255}, ${num & 255}, ${alpha})`
+}
+
+function hashToPaletteColor(seed) {
+  const str = String(seed ?? '')
+  let hash = 0
+  for (let i = 0; i < str.length; i++) {
+    hash = ((hash << 5) - hash) + str.charCodeAt(i)
+    hash |= 0
+  }
+  return DISTINCT_COLOR_PALETTE[Math.abs(hash) % DISTINCT_COLOR_PALETTE.length]
+}
 const SHORTCUT_ITEMS = [
   { key: 'drawBox', label: 'Vẽ box' },
   { key: 'deleteBox', label: 'Xóa box' },
@@ -126,6 +178,11 @@ export default function ViewerPage(props) {
   let shortcutsPopoverRef = null
   let shortcutsBtnRef = null
   const [colorSettings, setColorSettings] = createSignal(loadSavedColorSettings())
+  const [appearanceSettings, setAppearanceSettings] = createSignal(loadSavedAppearanceSettings())
+  const [maskOverlapSettings, setMaskOverlapSettings] = createSignal(loadMaskOverlapSettings())
+  const [maskRulesOpen, setMaskRulesOpen] = createSignal(false)
+  const [newPairA, setNewPairA] = createSignal('')
+  const [newPairB, setNewPairB] = createSignal('')
   const [copyFrameCount, setCopyFrameCount] = createSignal(5)
   const [skipDuplicateCopy, setSkipDuplicateCopy] = createSignal(true)
   const [mutationCount, setMutationCount] = createSignal(0)
@@ -467,6 +524,21 @@ export default function ViewerPage(props) {
     return boxes.filter((box) => box.shapeType === 'mask' && !isBoxHidden(box))
   })
 
+  function getShapeDisplayColor(box, index = 0) {
+    if (!box) return '#3b82f6'
+    const mode = appearanceSettings().colorBy
+    if (mode === 'instance') {
+      const seed = Number.isInteger(box.serverShapeId) ? box.serverShapeId : (box.localId ?? `idx-${index}`)
+      return hashToPaletteColor(seed)
+    }
+    if (mode === 'group') {
+      const g = box.group ?? box.serverPayload?.group
+      if (!g) return '#94a3b8'
+      return hashToPaletteColor(`g-${g}`)
+    }
+    return getLabelColor(box.label)
+  }
+
   function renderMaskCanvasWithLivePaint(overrideState = activeMaskPaintState) {
     const img = displayedImage()
     const canvas = maskLayerCanvasRef
@@ -480,6 +552,9 @@ export default function ViewerPage(props) {
     if (!context) return
     context.clearRect(0, 0, width, height)
 
+    const { opacity, selectedOpacity } = appearanceSettings()
+    const allBoxes = currentBoxes()
+    const selSet = new Set(selectedBoxIndices())
     const masks = currentVisibleMaskBoxes()
     const editingBox = overrideState?.targetBox ?? null
     for (let i = 0; i < masks.length; i++) {
@@ -488,14 +563,18 @@ export default function ViewerPage(props) {
         continue
       }
       if (!box.maskRle?.length) continue
+      const boxIdx = allBoxes.indexOf(box)
+      const isSel = boxIdx >= 0 && selSet.has(boxIdx)
+      const alpha = Math.max(0, Math.min(1, (isSel ? selectedOpacity : opacity) / 100))
+      if (alpha <= 0) continue
       const spans = getMaskSpans(
         { id: String(box.serverShapeId ?? i), label: box.label, xtl: box.xtl, ytl: box.ytl, xbr: box.xbr, ybr: box.ybr, maskRle: box.maskRle },
         { width, height },
       )
       if (!spans.length) continue
       context.save()
-      context.globalAlpha = 0.34
-      context.fillStyle = getLabelColor(box.label)
+      context.globalAlpha = alpha
+      context.fillStyle = getShapeDisplayColor(box, boxIdx >= 0 ? boxIdx : i)
       for (const span of spans) context.fillRect(span.x1, span.y, span.x2 - span.x1, 1)
       context.restore()
     }
@@ -507,6 +586,7 @@ export default function ViewerPage(props) {
       const r = Number.isFinite(num) ? (num >> 16) & 255 : 59
       const g = Number.isFinite(num) ? (num >> 8) & 255 : 130
       const b = Number.isFinite(num) ? num & 255 : 246
+      const paintAlpha = Math.max(90, Math.round((selectedOpacity / 100) * 255))
       const imageData = context.getImageData(0, 0, width, height)
       const pixels = imageData.data
       const buf = overrideState.buffer
@@ -517,7 +597,7 @@ export default function ViewerPage(props) {
           pixels[p] = r
           pixels[p + 1] = g
           pixels[p + 2] = b
-          pixels[p + 3] = 140
+          pixels[p + 3] = paintAlpha
         }
       }
       context.putImageData(imageData, 0, 0)
@@ -579,6 +659,8 @@ export default function ViewerPage(props) {
   createEffect(() => {
     currentVisibleMaskBoxes()
     displayedImage()
+    appearanceSettings()
+    selectedBoxIndices()
     if (!activeMaskPaintState) {
       renderMaskCanvasWithLivePaint(null)
     }
@@ -1892,11 +1974,59 @@ export default function ViewerPage(props) {
         const state = activeMaskPaintState
         cancelActiveMaskPaint()
         if (!state || !state.dirty) return
+
+        const overlapCfg = maskOverlapSettings()
+        const frameMasks = currentVisibleMaskBoxes()
+        const activeLabel = state.targetBox ? state.targetBox.label : (activeLabelOption()?.name || '')
+        let clippedPixels = 0
+        let cutResult = { cuts: [], skipped: [] }
+
+        if (state.value === 1) {
+          if (overlapCfg.mode === 'clip_new') {
+            clippedPixels = clipBufferAgainstOtherMasks(
+              state.buffer,
+              state.width,
+              state.height,
+              activeLabel,
+              state.targetBox,
+              frameMasks,
+              overlapCfg,
+            )
+          } else if (overlapCfg.mode === 'cut_others') {
+            cutResult = computeCutsForOtherMasks(
+              state.buffer,
+              state.width,
+              state.height,
+              activeLabel,
+              state.targetBox,
+              frameMasks,
+              overlapCfg,
+            )
+          }
+        }
+
         const encoded = encodeGridToMaskRle(state.buffer, state.width, state.height, 0, 0)
         const frameLabel = state.image.frameId ?? state.targetIndex + 1
+        const extraNote = [
+          clippedPixels > 0 ? `đã chống tràn ${clippedPixels.toLocaleString()} px` : '',
+          cutResult.cuts.length > 0 ? `đã cắt ${cutResult.cuts.length} mask khác` : '',
+          cutResult.skipped.length > 0 ? `bỏ qua ${cutResult.skipped.length} mask (vượt ngưỡng)` : '',
+        ].filter(Boolean).join(', ')
+        const suffix = extraNote ? ` (${extraNote}; Ctrl+S để lưu).` : ' (nhấn Ctrl+S để lưu).'
+
+        const batchUpdates = cutResult.cuts.map((c) => ({
+          imageKey: state.imageKey,
+          image: state.image,
+          beforeBox: c.targetBox,
+          afterBox: c.nextBox,
+        }))
 
         if (state.targetBox) {
           if (!encoded) {
+            if (clippedPixels > 0) {
+              setCopyNotice({ type: 'info', text: `Toàn bộ nét vừa vẽ bị chặn bởi mask khác (đã chống tràn ${clippedPixels.toLocaleString()} px).` })
+              return
+            }
             deleteBoxesAt([{ box: state.targetBox, boxIndex: selectedBoxIndices()[0] ?? 0 }])
             return
           }
@@ -1910,18 +2040,35 @@ export default function ViewerPage(props) {
             maskRle: encoded.maskRle,
           }
           replaceBoxInAnnotations(state.imageKey, state.targetBox, nextBox)
-          pushHistory({
-            kind: 'update',
-            label: `${state.value === 1 ? 'tô thêm' : 'tẩy'} mask "${state.targetBox.label}" (Frame ${frameLabel})`,
-            image: state.image,
-            imageKey: state.imageKey,
-            beforeBox: state.targetBox,
-            afterBox: nextBox,
-            navigateIndex: state.targetIndex,
-          })
+          for (const u of batchUpdates) {
+            replaceBoxInAnnotations(u.imageKey, u.beforeBox, u.afterBox)
+          }
+          if (batchUpdates.length > 0) {
+            pushHistory({
+              kind: 'batch',
+              label: `${state.value === 1 ? 'tô thêm' : 'tẩy'} mask "${state.targetBox.label}" & cắt ${batchUpdates.length} mask`,
+              creates: [],
+              updates: [
+                { imageKey: state.imageKey, image: state.image, beforeBox: state.targetBox, afterBox: nextBox },
+                ...batchUpdates,
+              ],
+              deletes: [],
+              navigateIndex: state.targetIndex,
+            })
+          } else {
+            pushHistory({
+              kind: 'update',
+              label: `${state.value === 1 ? 'tô thêm' : 'tẩy'} mask "${state.targetBox.label}" (Frame ${frameLabel})`,
+              image: state.image,
+              imageKey: state.imageKey,
+              beforeBox: state.targetBox,
+              afterBox: nextBox,
+              navigateIndex: state.targetIndex,
+            })
+          }
           setCopyNotice({
-            type: 'success',
-            text: `Đã cập nhật mask "${state.targetBox.label}" trên Frame ${frameLabel} (nhấn Ctrl+S để lưu).`,
+            type: cutResult.skipped.length > 0 ? 'info' : 'success',
+            text: `Đã cập nhật mask "${state.targetBox.label}" trên Frame ${frameLabel}${suffix}`,
           })
         } else if (encoded) {
           const labelOpt = activeLabelOption()
@@ -1941,18 +2088,37 @@ export default function ViewerPage(props) {
             source: 'manual',
           })
           appendBoxesToAnnotations([{ key: state.imageKey, box: newMask }])
-          pushHistory({
-            kind: 'create',
-            label: `vẽ mask "${labelOpt.name}" (Frame ${frameLabel})`,
-            items: [{ imageKey: state.imageKey, image: state.image, box: newMask }],
-            navigateIndex: state.targetIndex,
-          })
+          for (const u of batchUpdates) {
+            replaceBoxInAnnotations(u.imageKey, u.beforeBox, u.afterBox)
+          }
+          if (batchUpdates.length > 0) {
+            pushHistory({
+              kind: 'batch',
+              label: `vẽ mask "${labelOpt.name}" & cắt ${batchUpdates.length} mask`,
+              creates: [{ imageKey: state.imageKey, image: state.image, box: newMask }],
+              updates: batchUpdates,
+              deletes: [],
+              navigateIndex: state.targetIndex,
+            })
+          } else {
+            pushHistory({
+              kind: 'create',
+              label: `vẽ mask "${labelOpt.name}" (Frame ${frameLabel})`,
+              items: [{ imageKey: state.imageKey, image: state.image, box: newMask }],
+              navigateIndex: state.targetIndex,
+            })
+          }
           const nextList = findAnnotationForImage(state.image, viewerAnnotations())?.boxes || []
           const newIdx = nextList.findIndex((b) => b.localId === newMask.localId)
           if (newIdx >= 0) setSelectedBoxIndices([newIdx])
           setCopyNotice({
-            type: 'success',
-            text: `Đã vẽ mask "${labelOpt.name}" trên Frame ${frameLabel} (nhấn Ctrl+S để lưu).`,
+            type: cutResult.skipped.length > 0 ? 'info' : 'success',
+            text: `Đã vẽ mask "${labelOpt.name}" trên Frame ${frameLabel}${suffix}`,
+          })
+        } else if (clippedPixels > 0) {
+          setCopyNotice({
+            type: 'info',
+            text: `Vùng vẽ trùng hoàn toàn với mask khác (đã chống tràn ${clippedPixels.toLocaleString()} px).`,
           })
         }
       }
@@ -3288,8 +3454,31 @@ export default function ViewerPage(props) {
 
   const isColorAdjusted = createMemo(() => {
     const s = colorSettings()
-    return s.brightness !== 100 || s.contrast !== 100 || s.saturation !== 100 || s.gamma !== 100
+    const a = appearanceSettings()
+    return (
+      s.brightness !== 100 ||
+      s.contrast !== 100 ||
+      s.saturation !== 100 ||
+      s.gamma !== 100 ||
+      a.colorBy !== DEFAULT_APPEARANCE_SETTINGS.colorBy ||
+      a.opacity !== DEFAULT_APPEARANCE_SETTINGS.opacity ||
+      a.selectedOpacity !== DEFAULT_APPEARANCE_SETTINGS.selectedOpacity
+    )
   })
+
+  function updateAppearanceSetting(key, value) {
+    setAppearanceSettings((prev) => {
+      const next = { ...prev, [key]: value }
+      try {
+        localStorage.setItem(APPEARANCE_SETTINGS_STORAGE_KEY, JSON.stringify(next))
+      } catch { /* Storage is optional. */ }
+      return next
+    })
+  }
+
+  function updateMaskOverlapSettings(patch) {
+    setMaskOverlapSettings((prev) => saveMaskOverlapSettings({ ...prev, ...patch }))
+  }
 
   const gammaExponent = createMemo(() => 100 / Math.max(25, colorSettings().gamma))
 
@@ -3316,8 +3505,11 @@ export default function ViewerPage(props) {
   function resetColorSettings() {
     const next = { ...DEFAULT_COLOR_SETTINGS }
     setColorSettings(next)
+    const nextApp = { ...DEFAULT_APPEARANCE_SETTINGS }
+    setAppearanceSettings(nextApp)
     try {
       localStorage.setItem(COLOR_SETTINGS_STORAGE_KEY, JSON.stringify(next))
+      localStorage.setItem(APPEARANCE_SETTINGS_STORAGE_KEY, JSON.stringify(nextApp))
     } catch { /* Storage is optional. */ }
   }
 
@@ -3541,7 +3733,29 @@ export default function ViewerPage(props) {
 
     const shouldDelete = isUndo ? action.kind === 'create' : action.kind === 'delete'
 
-    if (action.kind === 'update') {
+    if (action.kind === 'batch') {
+      if (isUndo) {
+        for (const u of action.updates || []) {
+          replaceBoxInAnnotations(u.imageKey, u.afterBox, u.beforeBox)
+        }
+        if (action.creates?.length) {
+          removeBoxesFromAnnotations(action.creates.map((item) => ({ key: item.imageKey, box: item.box })))
+        }
+        if (action.deletes?.length) {
+          appendBoxesToAnnotations(action.deletes.map((item) => ({ key: item.imageKey, box: item.box })))
+        }
+      } else {
+        for (const u of action.updates || []) {
+          replaceBoxInAnnotations(u.imageKey, u.beforeBox, u.afterBox)
+        }
+        if (action.creates?.length) {
+          appendBoxesToAnnotations(action.creates.map((item) => ({ key: item.imageKey, box: item.box })))
+        }
+        if (action.deletes?.length) {
+          removeBoxesFromAnnotations(action.deletes.map((item) => ({ key: item.imageKey, box: item.box })))
+        }
+      }
+    } else if (action.kind === 'update') {
       const currentBox = isUndo ? action.afterBox : action.beforeBox
       const targetBox = isUndo ? action.beforeBox : action.afterBox
       replaceBoxInAnnotations(action.imageKey, currentBox, targetBox)
@@ -3827,6 +4041,18 @@ export default function ViewerPage(props) {
 
     const patchStack = (stack) =>
       stack.map((action) => {
+        if (action.kind === 'batch') {
+          return {
+            ...action,
+            creates: (action.creates || []).map((it) => ({ ...it, box: patchBox(it.box) })),
+            updates: (action.updates || []).map((u) => ({
+              ...u,
+              beforeBox: patchBox(u.beforeBox),
+              afterBox: patchBox(u.afterBox),
+            })),
+            deletes: (action.deletes || []).map((it) => ({ ...it, box: patchBox(it.box) })),
+          }
+        }
         if (action.kind === 'update') {
           return {
             ...action,
@@ -4485,6 +4711,41 @@ export default function ViewerPage(props) {
                         >
                           ■
                         </button>
+                        <div class="viewer-overlap-mode-group" role="group" aria-label="Chế độ chống đè mask">
+                          <button
+                            type="button"
+                            class={`viewer-overlap-mode-btn ${maskOverlapSettings().mode === 'off' ? 'active' : ''}`}
+                            onClick={() => updateMaskOverlapSettings({ mode: 'off' })}
+                            title="Vẽ tự do, cho phép đè lên mask khác"
+                          >
+                            Tắt
+                          </button>
+                          <button
+                            type="button"
+                            class={`viewer-overlap-mode-btn ${maskOverlapSettings().mode === 'clip_new' ? 'active' : ''}`}
+                            onClick={() => updateMaskOverlapSettings({ mode: 'clip_new' })}
+                            title="Chống tràn: tự bỏ pixel trùng khỏi nét mới, giữ nguyên mask cũ"
+                          >
+                            Chống tràn
+                          </button>
+                          <button
+                            type="button"
+                            class={`viewer-overlap-mode-btn is-cut ${maskOverlapSettings().mode === 'cut_others' ? 'active' : ''}`}
+                            onClick={() => updateMaskOverlapSettings({ mode: 'cut_others' })}
+                            title="Ghi đè: tự cắt pixel trùng khỏi mask cũ (vẫn tôn trọng whitelist & ngưỡng bảo vệ)"
+                          >
+                            Ghi đè
+                          </button>
+                        </div>
+                        <button
+                          type="button"
+                          class={`viewer-brush-shape-btn ${maskRulesOpen() ? 'active' : ''}`}
+                          style={{ width: 'auto', padding: '0 6px', 'font-size': '10.5px', 'font-weight': 600 }}
+                          onClick={() => setMaskRulesOpen((v) => !v)}
+                          title="Thiết lập cặp nhãn được phép chồng lấn & ngưỡng bảo vệ"
+                        >
+                          Quy tắc
+                        </button>
                       </div>
                     </Show>
                     <Show when={canDrawBox()}>
@@ -4815,6 +5076,136 @@ export default function ViewerPage(props) {
                         }}
                       </For>
                     </div>
+                    <div class="color-settings-section">
+                      <span class="color-settings-section-title">Hiển thị (Appearance)</span>
+                      <div class="appearance-color-by" role="group" aria-label="Color by">
+                        {(['label', 'instance', 'group']).map((mode) => (
+                          <button
+                            type="button"
+                            class={appearanceSettings().colorBy === mode ? 'active' : ''}
+                            onClick={() => updateAppearanceSetting('colorBy', mode)}
+                          >
+                            {mode === 'label' ? 'Label' : mode === 'instance' ? 'Instance' : 'Group'}
+                          </button>
+                        ))}
+                      </div>
+                      <label class="color-slider-row">
+                        <span class="color-slider-label">Độ đậm nền</span>
+                        <input
+                          type="range"
+                          class="color-slider-input viewer-opacity-slider"
+                          min={0}
+                          max={100}
+                          step={1}
+                          value={appearanceSettings().opacity}
+                          style={{ '--slider-pct': `${appearanceSettings().opacity}%` }}
+                          onInput={(e) => updateAppearanceSetting('opacity', Number(e.currentTarget.value))}
+                          onDblClick={() => updateAppearanceSetting('opacity', DEFAULT_APPEARANCE_SETTINGS.opacity)}
+                          title="Độ đậm nền box & mask (Double click đặt lại)"
+                        />
+                        <span class="color-slider-value">{appearanceSettings().opacity}%</span>
+                      </label>
+                      <label class="color-slider-row">
+                        <span class="color-slider-label">Khi chọn</span>
+                        <input
+                          type="range"
+                          class="color-slider-input viewer-selected-opacity-slider"
+                          min={0}
+                          max={100}
+                          step={1}
+                          value={appearanceSettings().selectedOpacity}
+                          style={{ '--slider-pct': `${appearanceSettings().selectedOpacity}%` }}
+                          onInput={(e) => updateAppearanceSetting('selectedOpacity', Number(e.currentTarget.value))}
+                          onDblClick={() => updateAppearanceSetting('selectedOpacity', DEFAULT_APPEARANCE_SETTINGS.selectedOpacity)}
+                          title="Độ đậm nền khi chọn box/mask (Double click đặt lại)"
+                        />
+                        <span class="color-slider-value">{appearanceSettings().selectedOpacity}%</span>
+                      </label>
+                    </div>
+                  </div>
+                </Show>
+
+                <Show when={maskRulesOpen() && maskTool()}>
+                  <div class="mask-rules-popover" role="dialog" aria-label="Quy tắc chồng lấn mask" onMouseDown={(e) => e.stopPropagation()}>
+                    <div class="color-settings-header">
+                      <strong>Quy tắc chồng lấn mask</strong>
+                      <div class="color-settings-header-actions">
+                        <button
+                          type="button"
+                          class="color-settings-reset"
+                          onClick={() => updateMaskOverlapSettings({
+                            allowedPairs: [...DEFAULT_ALLOWED_OVERLAP_PAIRS],
+                            applySameLabel: DEFAULT_MASK_OVERLAP_SETTINGS.applySameLabel,
+                            maxCutPercent: DEFAULT_MASK_OVERLAP_SETTINGS.maxCutPercent,
+                          })}
+                        >
+                          Mặc định
+                        </button>
+                        <button type="button" class="color-settings-close" onClick={() => setMaskRulesOpen(false)} aria-label="Đóng">×</button>
+                      </div>
+                    </div>
+                    <div class="color-settings-section-title">Cặp nhãn được phép đè nhau</div>
+                    <div class="mask-rules-chips">
+                      <For each={maskOverlapSettings().allowedPairs}>
+                        {(pair) => (
+                          <span class="mask-rules-chip">
+                            <span>{pair.replace('|', ' ↔ ')}</span>
+                            <button
+                              type="button"
+                              aria-label={`Xóa cặp ${pair}`}
+                              onClick={() => updateMaskOverlapSettings({
+                                allowedPairs: maskOverlapSettings().allowedPairs.filter((p) => p !== pair),
+                              })}
+                            >
+                              ×
+                            </button>
+                          </span>
+                        )}
+                      </For>
+                    </div>
+                    <form
+                      class="mask-rules-add-row"
+                      onSubmit={(e) => {
+                        e.preventDefault()
+                        const a = newPairA().trim()
+                        const b = newPairB().trim()
+                        if (!a || !b) return
+                        const pair = normalizeLabelPair(a, b)
+                        if (!maskOverlapSettings().allowedPairs.includes(pair)) {
+                          updateMaskOverlapSettings({ allowedPairs: [...maskOverlapSettings().allowedPairs, pair] })
+                        }
+                        setNewPairA('')
+                        setNewPairB('')
+                      }}
+                    >
+                      <input type="text" placeholder="Nhãn 1 (vd: person)" value={newPairA()} onInput={(e) => setNewPairA(e.currentTarget.value)} />
+                      <input type="text" placeholder="Nhãn 2 (vd: bicycle)" value={newPairB()} onInput={(e) => setNewPairB(e.currentTarget.value)} />
+                      <button type="submit">Thêm</button>
+                    </form>
+                    <label class="shortcuts-space-toggle">
+                      <input
+                        type="checkbox"
+                        class="shortcuts-space-checkbox"
+                        checked={maskOverlapSettings().applySameLabel}
+                        onChange={(e) => updateMaskOverlapSettings({ applySameLabel: e.currentTarget.checked })}
+                      />
+                      <span>Áp dụng chống đè cả mask cùng nhãn</span>
+                    </label>
+                    <label class="color-slider-row">
+                      <span class="color-slider-label">Cắt tối đa</span>
+                      <input
+                        type="range"
+                        class="color-slider-input"
+                        min={5}
+                        max={100}
+                        step={5}
+                        value={maskOverlapSettings().maxCutPercent}
+                        style={{ '--slider-pct': `${((maskOverlapSettings().maxCutPercent - 5) / 95) * 100}%` }}
+                        onInput={(e) => updateMaskOverlapSettings({ maxCutPercent: Number(e.currentTarget.value) })}
+                        title="Ngưỡng an toàn khi Ghi đè: bỏ qua nếu cắt vượt % diện tích mask khác"
+                      />
+                      <span class="color-slider-value">{maskOverlapSettings().maxCutPercent}%</span>
+                    </label>
                   </div>
                 </Show>
 
@@ -5184,9 +5575,16 @@ export default function ViewerPage(props) {
                       <For each={currentBoxes()}>
                         {(box, index) => {
                           const hidden = () => isBoxHidden(box)
-                          const labelColor = () => getLabelColor(box.label)
+                          const labelColor = () => getShapeDisplayColor(box, index())
                           const isSelected = () => selectedBoxIndices().includes(index())
                           const isHovered = () => !drawMode() && hoveredBoxIndex() === index()
+                          const fillAlpha = () => {
+                            if (box.shapeType === 'mask') return 0
+                            const { opacity, selectedOpacity } = appearanceSettings()
+                            if (isSelected()) return Math.max(0, Math.min(1, selectedOpacity / 100))
+                            if (isHovered()) return Math.max(0.08, Math.min(1, (opacity + 10) / 100))
+                            return Math.max(0, Math.min(1, opacity / 100))
+                          }
                           return (
                             <Show when={!hidden()}>
                               <>
@@ -5195,13 +5593,7 @@ export default function ViewerPage(props) {
                                   y={box.ytl}
                                   width={box.xbr - box.xtl}
                                   height={box.ybr - box.ytl}
-                                  fill={
-                                    isSelected()
-                                      ? 'rgba(59, 130, 246, 0.18)'
-                                      : isHovered()
-                                        ? 'rgba(59, 130, 246, 0.08)'
-                                        : 'transparent'
-                                  }
+                                  fill={fillAlpha() > 0 ? hexToRgba(labelColor(), fillAlpha()) : 'transparent'}
                                   stroke={labelColor()}
                                   stroke-width={isSelected() || isHovered() ? 1.25 : 0.75}
                                   stroke-dasharray={box.shapeType === 'mask' ? '4 2' : undefined}
@@ -5408,12 +5800,12 @@ export default function ViewerPage(props) {
                     </g>
                     <g>
                       <For each={currentBoxes()}>
-                        {(box) => (
+                        {(box, idx) => (
                           <Show when={!isBoxHidden(box)}>
                             <AnnotationLabel
                               x={box.xtl}
                               y={box.ytl}
-                              color={getLabelColor(box.label)}
+                              color={getShapeDisplayColor(box, idx())}
                               text={box.label}
                             />
                           </Show>
