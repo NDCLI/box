@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Eye, EyeOff, Loader2, Maximize2, RotateCcw, ScanSearch } from 'lucide-react';
+import { Eye, EyeOff, Loader2, Maximize2, RotateCcw, ScanSearch, Trash2 } from 'lucide-react';
 import type { CVATBox, CVATDataset, CVATFrameData } from '../types';
 import type { MaskFrame, MaskOverlapPair } from '../utils/maskOverlap';
 import { getMaskSpans } from '../utils/maskOverlap';
@@ -7,15 +7,22 @@ import type { Locale } from '../i18n/LocaleProvider';
 import { useFrameImage, type CvatFrameSource } from '../hooks/useFrameImage';
 import type { Entry } from '@zip.js/zip.js';
 import { getLabelColor } from '../constants/colors';
-import DpmSsegPreviewModal from './DpmSsegPreviewModal';
 
-export function DpmSsegProject({ dataset, locale, zipEntries, manualImages, cvatFrameSource, onDeleteShape }: {
+export interface DpmPreviewRequest {
+  pair: MaskOverlapPair;
+  frame: CVATFrameData;
+  maskA: CVATBox;
+  maskB: CVATBox;
+}
+
+export function DpmSsegProject({ dataset, locale, zipEntries, manualImages, cvatFrameSource, onDeleteShape, onOpenPreview }: {
   dataset: CVATDataset | null;
   locale: Locale;
   zipEntries: Entry[] | null;
   manualImages: Record<string, string>;
   cvatFrameSource: CvatFrameSource | null;
   onDeleteShape?: (box: CVATBox) => Promise<void>;
+  onOpenPreview?: (request: DpmPreviewRequest) => void;
 }) {
   const en = locale === 'en';
   const bounds = useMemo(() => {
@@ -35,9 +42,11 @@ export function DpmSsegProject({ dataset, locale, zipEntries, manualImages, cvat
   const [scanError, setScanError] = useState('');
   const [isScanning, setIsScanning] = useState(false);
   const [selectedPairKey, setSelectedPairKey] = useState('');
-  const [isPreviewModalOpen, setIsPreviewModalOpen] = useState(false);
   const [inlineHideA, setInlineHideA] = useState(false);
   const [inlineHideB, setInlineHideB] = useState(false);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
   const previewViewportRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [previewZoom, setPreviewZoom] = useState({ scale: 1, x: 0, y: 0 });
@@ -68,7 +77,39 @@ export function DpmSsegProject({ dataset, locale, zipEntries, manualImages, cvat
     setPreviewZoom({ scale: 1, x: 0, y: 0 });
     setInlineHideA(false);
     setInlineHideB(false);
+    setConfirmDeleteId(null);
+    setDeleteError(null);
   }, [selectedPair?.frameId, selectedPair?.first.id, selectedPair?.second.id]);
+
+  const openPairInImageView = (pair: MaskOverlapPair) => {
+    if (!onOpenPreview || !dataset) return;
+    const frame = dataset.frames.find((item) => item.id === pair.frameId);
+    const maskA = frame?.boxes.find((box) => box.id === pair.first.id);
+    const maskB = frame?.boxes.find((box) => box.id === pair.second.id);
+    if (frame && maskA && maskB) {
+      onOpenPreview({ pair, frame, maskA, maskB });
+    }
+  };
+
+  const handleInlineDeleteMask = async (box: CVATBox) => {
+    if (!onDeleteShape) return;
+    if (confirmDeleteId !== box.id) {
+      setConfirmDeleteId(box.id);
+      setDeleteError(null);
+      return;
+    }
+    setDeletingId(box.id);
+    setDeleteError(null);
+    try {
+      await onDeleteShape(box);
+      setConfirmDeleteId(null);
+      setResults((prev) => (prev ? prev.filter((p) => p.first.id !== box.id && p.second.id !== box.id) : prev));
+    } catch (err) {
+      setDeleteError(err instanceof Error ? err.message : (en ? 'Failed to delete mask.' : 'Không thể xóa mask.'));
+    } finally {
+      setDeletingId(null);
+    }
+  };
 
   useEffect(() => {
     const viewport = previewViewportRef.current;
@@ -387,13 +428,13 @@ export function DpmSsegProject({ dataset, locale, zipEntries, manualImages, cvat
                         onClick={() => setSelectedPairKey(pairKey(pair))}
                         onDoubleClick={() => {
                           setSelectedPairKey(pairKey(pair));
-                          setIsPreviewModalOpen(true);
+                          openPairInImageView(pair);
                         }}
                         onKeyDown={(event) => {
                           if (event.key === 'Enter') {
                             event.preventDefault();
                             setSelectedPairKey(pairKey(pair));
-                            setIsPreviewModalOpen(true);
+                            openPairInImageView(pair);
                           } else if (event.key === ' ') {
                             event.preventDefault();
                             setSelectedPairKey(pairKey(pair));
@@ -497,9 +538,9 @@ export function DpmSsegProject({ dataset, locale, zipEntries, manualImages, cvat
                     )}
                     <button
                       type="button"
-                      onClick={() => setIsPreviewModalOpen(true)}
+                      onClick={() => openPairInImageView(selectedPair)}
                       className="dt-btn dt-btn-primary dt-btn-sm h-6 px-2"
-                      title={en ? 'Open full interactive preview' : 'Mở Preview kiểm tra chi tiết'}
+                      title={en ? 'Open in ImageView and zoom to mask overlap' : 'Mở trên ImageView và zoom đúng vị trí chồng lấn'}
                     >
                       <Maximize2 className="h-3 w-3" />
                       {en ? 'Preview' : 'Mở Preview'}
@@ -548,11 +589,53 @@ export function DpmSsegProject({ dataset, locale, zipEntries, manualImages, cvat
                   </div>
                 </div>
 
-                <p className="border-t border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] px-3.5 py-2 text-[11px] text-[var(--text-muted)]">
-                  {en
-                    ? 'Scroll to zoom; double-click to fit. Select another row to change the preview.'
-                    : 'Cuộn chuột để zoom; nhấp đúp để vừa khung. Chọn dòng khác để đổi ảnh preview.'}
-                </p>
+                <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] px-3.5 py-2 text-[11px] text-[var(--text-muted)]">
+                  <span>
+                    {en
+                      ? 'Scroll to zoom; double-click to fit. Click Preview to open and zoom in ImageView.'
+                      : 'Cuộn chuột để zoom; nhấp đúp để vừa khung. Nhấn Mở Preview để soi chi tiết trong ImageView.'}
+                  </span>
+                  {onDeleteShape && previewMaskA && previewMaskB && (
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {[previewMaskA, previewMaskB].map((box, idx) => {
+                        const isConfirm = confirmDeleteId === box.id;
+                        const isDeleting = deletingId === box.id;
+                        const canDel = box.annotationKind === 'shape' && Number.isInteger(box.serverShapeId);
+                        if (!canDel) return null;
+                        const tag = idx === 0 ? 'A' : 'B';
+                        return (
+                          <button
+                            key={box.id}
+                            type="button"
+                            disabled={deletingId !== null}
+                            onClick={() => void handleInlineDeleteMask(box)}
+                            className={`dt-btn dt-btn-sm h-6 px-2 text-[10.5px] ${isConfirm ? 'dt-btn-danger' : 'dt-btn-secondary'}`}
+                            title={en ? `Delete Mask ${tag} (#${box.serverShapeId})` : `Xóa Mask ${tag} (#${box.serverShapeId})`}
+                          >
+                            {isDeleting ? <Loader2 className="h-3 w-3 animate-spin" /> : <Trash2 className="h-3 w-3" />}
+                            {isConfirm
+                              ? (en ? `Confirm delete ${tag}?` : `Xác nhận xóa ${tag}?`)
+                              : (en ? `Delete ${tag} #${box.serverShapeId}` : `Xóa ${tag} #${box.serverShapeId}`)}
+                          </button>
+                        );
+                      })}
+                      {confirmDeleteId && !deletingId && (
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteId(null)}
+                          className="dt-btn dt-btn-secondary dt-btn-sm h-6 px-1.5 text-[10.5px]"
+                        >
+                          {en ? 'Cancel' : 'Hủy'}
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+                {deleteError && (
+                  <p role="alert" className="border-t border-[var(--status-danger-border)] bg-[var(--status-danger-subtle)] px-3.5 py-1.5 text-[11px] font-medium text-[var(--status-danger-text)]">
+                    {deleteError}
+                  </p>
+                )}
               </>
             ) : (
               <div className="grid min-h-[280px] place-items-center p-6 text-center text-xs text-[var(--text-muted)]">
@@ -563,31 +646,6 @@ export function DpmSsegProject({ dataset, locale, zipEntries, manualImages, cvat
             )}
           </section>
         </div>
-      )}
-      {isPreviewModalOpen && selectedPair && previewFrame && dataset && (
-        <DpmSsegPreviewModal
-          pair={selectedPair}
-          frame={previewFrame}
-          dataset={dataset}
-          locale={locale}
-          currentImageSrc={preview.currentImageSrc}
-          imageLoading={preview.imageLoading}
-          imageError={preview.imageError}
-          imageDimensions={preview.imageDimensions}
-          pairPosition={{ index: selectedPairIndex, total: visibleResults.length }}
-          onPrevPair={selectedPairIndex > 0 ? () => setSelectedPairKey(pairKey(visibleResults[selectedPairIndex - 1])) : undefined}
-          onNextPair={selectedPairIndex < visibleResults.length - 1 ? () => setSelectedPairKey(pairKey(visibleResults[selectedPairIndex + 1])) : undefined}
-          onDeleteShape={onDeleteShape ? async (box) => {
-            await onDeleteShape(box);
-            setResults((prev) => {
-              if (!prev) return prev;
-              const next = prev.filter((p) => p.first.id !== box.id && p.second.id !== box.id);
-              if (next.length === 0) setIsPreviewModalOpen(false);
-              return next;
-            });
-          } : undefined}
-          onClose={() => setIsPreviewModalOpen(false)}
-        />
       )}
     </section>
   );

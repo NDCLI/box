@@ -11,6 +11,7 @@ import {
 } from 'solid-js'
 import { MIN_ZOOM, MAX_ZOOM } from '../lib/constants'
 import { clamp, findAnnotationKey, getFitState } from '../lib/annotations'
+import { getMaskSpans } from '../../../utils/maskOverlap'
 import {
   IMAGEVIEW_SHORTCUTS_CHANGED_EVENT,
   IMAGEVIEW_SHORTCUTS_STORAGE_KEY,
@@ -109,6 +110,9 @@ export default function ViewerPage(props) {
   const [hiddenLabels, setHiddenLabels] = createSignal(new Set())
   const [selectedBoxIndices, setSelectedBoxIndices] = createSignal([])
   const [hoveredBoxIndex, setHoveredBoxIndex] = createSignal(null)
+  const [activeFocusMask, setActiveFocusMask] = createSignal(null)
+  const [hiddenFocusMaskIds, setHiddenFocusMaskIds] = createSignal(new Set())
+  let focusMaskCanvasRef = null
   const [copyDialogOpen, setCopyDialogOpen] = createSignal(false)
   const [colorPanelOpen, setColorPanelOpen] = createSignal(false)
   const [shortcutsPanelOpen, setShortcutsPanelOpen] = createSignal(false)
@@ -322,11 +326,18 @@ export default function ViewerPage(props) {
 
     const token = ++focusRetryToken
     pendingFocusZoom = { target, imageId: targetImage.id, token }
+    const hasMaskOverlay = Array.isArray(target.maskOverlay) && target.maskOverlay.length > 0
 
     batch(() => {
       cancelActiveResize()
       cancelActiveMarquee()
-      setShowBoxes(true)
+      setShowBoxes(!hasMaskOverlay)
+      setActiveFocusMask(hasMaskOverlay ? {
+        imageId: targetImage.id,
+        masks: target.maskOverlay,
+        summaryLabel: target.summaryLabel || '',
+      } : null)
+      setHiddenFocusMaskIds(new Set())
       setDrawMode(false)
       setMarqueeMode(false)
       setHoveredBoxIndex(null)
@@ -433,6 +444,57 @@ export default function ViewerPage(props) {
   }
 
   const displayedFileName = () => displayedImage()?.name.replace(/\\/g, '/').split('/').pop() || ''
+
+  const visibleFocusMask = () => {
+    const maskState = activeFocusMask()
+    const img = displayedImage()
+    if (!maskState || !img || img.id !== maskState.imageId) return null
+    return maskState
+  }
+
+  createEffect(() => {
+    const maskState = visibleFocusMask()
+    const hidden = hiddenFocusMaskIds()
+    const img = displayedImage()
+    const canvas = focusMaskCanvasRef
+    if (!maskState || !img || !canvas) return
+    const width = Math.max(1, Math.round(img.width || 0))
+    const height = Math.max(1, Math.round(img.height || 0))
+    if (width <= 1 && height <= 1) return
+    canvas.width = width
+    canvas.height = height
+    const context = canvas.getContext?.('2d')
+    if (!context) return
+    context.clearRect(0, 0, width, height)
+    for (let i = maskState.masks.length - 1; i >= 0; i--) {
+      const item = maskState.masks[i]
+      if (!item || hidden.has(item.id)) continue
+      const spans = getMaskSpans(item, { width, height })
+      if (!spans.length) continue
+      if (item.hatched) {
+        const hatchPath = new Path2D()
+        for (const span of spans) hatchPath.rect(span.x1, span.y, span.x2 - span.x1, 1)
+        context.save()
+        context.clip(hatchPath)
+        context.strokeStyle = 'rgba(255,255,255,0.95)'
+        context.lineWidth = Math.max(1.5, width / 1200)
+        const spacing = Math.max(8, width / 160)
+        for (let x = -height; x < width + height; x += spacing) {
+          context.beginPath()
+          context.moveTo(x, 0)
+          context.lineTo(x + height, height)
+          context.stroke()
+        }
+        context.restore()
+      } else {
+        context.save()
+        context.globalAlpha = 0.5
+        context.fillStyle = item.color || '#f59e0b'
+        for (const span of spans) context.fillRect(span.x1, span.y, span.x2 - span.x1, 1)
+        context.restore()
+      }
+    }
+  })
 
   createEffect(() => {
     const url = extractedUrls()[viewerIndex()]
@@ -4600,7 +4662,69 @@ export default function ViewerPage(props) {
                       filter: imageFilterStyle(),
                     }}
                   />
+                  <Show when={visibleFocusMask()}>
+                    <canvas
+                      ref={(el) => { focusMaskCanvasRef = el }}
+                      class="viewer-focus-mask-canvas"
+                      style={{
+                        position: 'absolute',
+                        top: 0,
+                        left: 0,
+                        width: '100%',
+                        height: '100%',
+                        'z-index': 4,
+                        'pointer-events': 'none',
+                        'image-rendering': 'pixelated',
+                      }}
+                    />
+                  </Show>
                 </div>
+                <Show when={visibleFocusMask()}>
+                  {(maskState) => (
+                    <div class="viewer-mask-overlay-bar" onMouseDown={(e) => e.stopPropagation()} onDblClick={(e) => e.stopPropagation()}>
+                      <Show when={maskState().summaryLabel}>
+                        <span class="viewer-mask-overlay-summary">{maskState().summaryLabel}</span>
+                      </Show>
+                      <For each={maskState().masks}>
+                        {(item) => {
+                          const isHidden = () => hiddenFocusMaskIds().has(item.id)
+                          return (
+                            <button
+                              type="button"
+                              class={`viewer-mask-toggle-btn ${isHidden() ? 'is-hidden' : ''}`}
+                              onClick={() => {
+                                setHiddenFocusMaskIds((prev) => {
+                                  const next = new Set(prev)
+                                  if (next.has(item.id)) next.delete(item.id)
+                                  else next.add(item.id)
+                                  return next
+                                })
+                              }}
+                              title={isHidden() ? `Hiện ${item.label} #${item.id}` : `Ẩn ${item.label} #${item.id}`}
+                            >
+                              <span
+                                class="viewer-mask-swatch"
+                                style={item.hatched
+                                  ? { 'background-image': 'repeating-linear-gradient(135deg, transparent 0 2px, #ffffff 2px 3px)' }
+                                  : { 'background-color': item.color || '#f59e0b' }}
+                              />
+                              <span>{item.label} #{item.id}</span>
+                            </button>
+                          )
+                        }}
+                      </For>
+                      <button
+                        type="button"
+                        class="viewer-mask-close-btn"
+                        onClick={() => setActiveFocusMask(null)}
+                        aria-label="Đóng lớp phủ mask"
+                        title="Đóng lớp phủ mask"
+                      >
+                        ×
+                      </button>
+                    </div>
+                  )}
+                </Show>
                 <Show when={showBoxes()}>
                   <svg
                     class="viewer-annotations"

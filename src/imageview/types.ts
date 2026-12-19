@@ -139,12 +139,26 @@ export interface ViewerEditState {
   revision: object;
 }
 
+export interface ViewerFocusMaskOverlayItem {
+  id: string;
+  label: string;
+  color: string;
+  xtl: number;
+  ytl: number;
+  xbr: number;
+  ybr: number;
+  maskRle?: number[];
+  hatched?: boolean;
+}
+
 export interface ViewerFocusTarget {
   frameId: number | string;
   frameName?: string;
   bounds: { xtl: number; ytl: number; xbr: number; ybr: number };
   boxIds?: number[];
   paddingPx?: number;
+  maskOverlay?: ViewerFocusMaskOverlayItem[];
+  summaryLabel?: string;
 }
 
 export interface ViewerHandle {

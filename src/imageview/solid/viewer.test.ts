@@ -3761,4 +3761,58 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
     const zoomPercent = parseInt(zoomText.replace('%', ''), 10);
     expect(zoomPercent).toBeGreaterThan(150);
   });
+
+  it('renders a dismissible mask overlay bar and zooms to mask bounds when focusTarget includes maskOverlay', async () => {
+    const { source } = createMockSource(2);
+    source.images[1].frameId = 201;
+    source.images[1].width = 1000;
+    source.images[1].height = 1000;
+
+    handle = mountViewer(host, source);
+    await flush();
+    const shadow = host.shadowRoot!;
+    const stage = shadow.querySelector('.viewer-stage') as HTMLElement;
+    vi.spyOn(stage, 'getBoundingClientRect').mockReturnValue({
+      width: 800,
+      height: 600,
+      top: 0,
+      left: 0,
+      right: 800,
+      bottom: 600,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    });
+
+    const ok = handle.focusTarget?.({
+      frameId: 201,
+      bounds: { xtl: 300, ytl: 300, xbr: 360, ybr: 360 },
+      summaryLabel: '22 px · 100.0%',
+      maskOverlay: [
+        { id: '20805599', label: 'person', color: '#c06060', xtl: 300, ytl: 300, xbr: 340, ybr: 340, maskRle: [0, 1600], hatched: true },
+        { id: '20805598', label: 'person', color: '#f59e0b', xtl: 320, ytl: 320, xbr: 360, ybr: 360, maskRle: [0, 1600], hatched: false },
+      ],
+    });
+    await flush();
+
+    expect(ok).toBe(true);
+    expect(shadow.textContent).toContain('2 / 2');
+    const bar = shadow.querySelector('.viewer-mask-overlay-bar');
+    expect(bar).not.toBeNull();
+    expect(bar?.textContent).toContain('22 px · 100.0%');
+    expect(bar?.textContent).toContain('person #20805599');
+    expect(bar?.textContent).toContain('person #20805598');
+    expect(shadow.querySelector('.viewer-focus-mask-canvas')).not.toBeNull();
+
+    // Toggle mask visibility and dismiss overlay
+    const toggleBtn = bar!.querySelector('.viewer-mask-toggle-btn') as HTMLButtonElement;
+    toggleBtn.click();
+    await flush();
+    expect(toggleBtn.classList.contains('is-hidden')).toBe(true);
+
+    const closeBtn = bar!.querySelector('.viewer-mask-close-btn') as HTMLButtonElement;
+    closeBtn.click();
+    await flush();
+    expect(shadow.querySelector('.viewer-mask-overlay-bar')).toBeNull();
+  });
 });

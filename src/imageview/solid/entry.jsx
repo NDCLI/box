@@ -172,6 +172,13 @@ export function mountViewer(host, source, translate) {
     .viewer-job-lock-select.is-active { border-color: var(--accent-border, rgba(59,130,246,0.55)); background: var(--accent-subtle, rgba(59,130,246,0.14)); color: var(--accent-text, #93c5fd); }
     .viewer-job-lock-select option { background: var(--bg-surface, #121824); color: var(--text-primary, #f1f5f9); }
     .viewer-job-locked-badge { display: inline-flex; align-items: center; height: 24px; padding: 0 8px; border-radius: 999px; border: 1px solid var(--status-warning-border, rgba(245,158,11,0.45)); background: var(--status-warning-subtle, rgba(245,158,11,0.16)); color: var(--status-warning-text, #fcd34d); font-size: 11px; font-weight: 600; white-space: nowrap; }
+    .viewer-mask-overlay-bar { position: absolute; top: 10px; left: 12px; z-index: 38; display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 5px 8px; border-radius: 9px; border: 1px solid var(--border-strong, #33415c); background: var(--bg-surface-elevated, rgba(23,31,46,0.92)); box-shadow: var(--shadow-popover, 0 8px 24px rgba(0,0,0,0.4)); font-size: 11px; color: var(--text-primary, #f1f5f9); }
+    .viewer-mask-overlay-summary { font-family: var(--font-mono, monospace); font-size: 10.5px; font-weight: 600; color: var(--status-warning-text, #fcd34d); padding: 1px 6px; border-radius: 5px; background: var(--status-warning-subtle, rgba(245,158,11,0.16)); border: 1px solid var(--status-warning-border, rgba(245,158,11,0.36)); }
+    .viewer-mask-toggle-btn { display: inline-flex; align-items: center; gap: 5px; height: 22px; padding: 0 7px; border-radius: 5px; border: 1px solid var(--border-strong, #33415c); background: var(--bg-surface, #121824); color: var(--text-primary, #f1f5f9); font-size: 11px; font-weight: 500; cursor: pointer; }
+    .viewer-mask-toggle-btn.is-hidden { opacity: 0.5; text-decoration: line-through; }
+    .viewer-mask-swatch { display: inline-block; width: 9px; height: 9px; border-radius: 2px; border: 1px solid rgba(255,255,255,0.45); flex-shrink: 0; }
+    .viewer-mask-close-btn { width: 20px; height: 20px; display: inline-flex; align-items: center; justify-content: center; border-radius: 4px; border: none; background: transparent; color: var(--text-secondary, #94a3b8); font-size: 15px; line-height: 1; cursor: pointer; }
+    .viewer-mask-close-btn:hover { background: var(--bg-surface-hover, rgba(255,255,255,0.1)); color: var(--text-primary, #ffffff); }
   `
   const element = document.createElement('div')
   element.style.height = '100%'

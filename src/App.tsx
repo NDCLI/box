@@ -27,7 +27,8 @@ import { buildGroupIssueMap } from './utils/issueMatching';
 import type { CVATBox, DuplicateGroup, IssueFilterMode } from './types';
 import { useLocale } from './i18n/LocaleProvider';
 import { AnprProject } from './components/AnprProject';
-import { DpmSsegProject } from './components/DpmSsegProject';
+import { DpmSsegProject, type DpmPreviewRequest } from './components/DpmSsegProject';
+import { getLabelColor } from './constants/colors';
 import { LayoutDashboard, CarFront, Settings, Images, House, ChevronsLeft, ChevronsRight, ScanSearch, Download } from 'lucide-react';
 import SettingsPanel from './components/SettingsPanel';
 import DriveUploadModal from './components/DriveUploadModal';
@@ -692,6 +693,45 @@ export default function App() {
     setProject('imageview');
   }, [detection]);
 
+  const handleOpenDpmPreview = useCallback(({ pair, frame, maskA, maskB }: DpmPreviewRequest) => {
+    const xtl = Math.min(maskA.xtl, maskB.xtl);
+    const ytl = Math.min(maskA.ytl, maskB.ytl);
+    const xbr = Math.max(maskA.xbr, maskB.xbr);
+    const ybr = Math.max(maskA.ybr, maskB.ybr);
+    setViewerFocusTarget({
+      frameId: frame.id,
+      frameName: frame.name,
+      bounds: { xtl, ytl, xbr, ybr },
+      summaryLabel: `${pair.intersectionPixels.toLocaleString()} px · ${pair.overlapOfSmaller.toFixed(1)}%`,
+      maskOverlay: [
+        {
+          id: maskA.id,
+          label: maskA.label,
+          color: getLabelColor(maskA.label, fp.dataset),
+          xtl: maskA.xtl,
+          ytl: maskA.ytl,
+          xbr: maskA.xbr,
+          ybr: maskA.ybr,
+          maskRle: maskA.maskRle,
+          hatched: true,
+        },
+        {
+          id: maskB.id,
+          label: maskB.label,
+          color: getLabelColor(maskB.label, fp.dataset),
+          xtl: maskB.xtl,
+          ytl: maskB.ytl,
+          xbr: maskB.xbr,
+          ybr: maskB.ybr,
+          maskRle: maskB.maskRle,
+          hatched: false,
+        },
+      ],
+    });
+    setImageViewVisited(true);
+    setProject('imageview');
+  }, [fp.dataset]);
+
   const duplicateBadge = detection.duplicateGroups.length > 0
     ? (detection.duplicateGroups.length > 999 ? '999+' : String(detection.duplicateGroups.length))
     : undefined;
@@ -905,6 +945,7 @@ export default function App() {
               manualImages={manualImages}
               cvatFrameSource={cvatFrameSource}
               onDeleteShape={isDesktopJob ? handleDeleteSingleMask : undefined}
+              onOpenPreview={handleOpenDpmPreview}
             />
           ) : (
             fp.dataset && project === 'count' && (
