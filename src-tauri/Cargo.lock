@@ -528,7 +528,7 @@ dependencies = [
 
 [[package]]
 name = "cvat-tools"
-version = "1.2.66"
+version = "1.2.78"
 dependencies = [
  "bytes",
  "hex",

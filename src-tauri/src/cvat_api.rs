@@ -514,6 +514,13 @@ pub fn cvat_path(request: &Value) -> Result<String, String> {
     let task_id = parse_positive_int(request.get("taskId"));
     let job_id = parse_positive_int(request.get("jobId"));
     let frame_id = parse_digits_frame_id(request.get("frameId"));
+    let issue_id = parse_positive_int(request.get("issueId"));
+    let page_num = parse_positive_int(request.get("page")).unwrap_or(1);
+    let page_query = if page_num > 1 {
+        format!("&page={page_num}")
+    } else {
+        String::new()
+    };
 
     if resource == "tasks" {
         return Ok("/tasks?page_size=1000".to_string());
@@ -528,11 +535,24 @@ pub fn cvat_path(request: &Value) -> Result<String, String> {
             return Ok(format!("/labels?task_id={id}&page_size=1000"));
         }
     }
+    if resource == "issues" {
+        if let Some(id) = task_id {
+            return Ok(format!("/issues?task_id={id}&page_size=1000{page_query}"));
+        }
+    }
+    if resource == "issueComments" {
+        if let Some(iss_id) = issue_id {
+            return Ok(format!(
+                "/comments?issue_id={iss_id}&page_size=1000{page_query}"
+            ));
+        }
+    }
 
     if let Some(job) = job_id {
         match resource {
             "job" => return Ok(format!("/jobs/{job}")),
             "jobMeta" => return Ok(format!("/jobs/{job}/data/meta")),
+            "jobIssues" => return Ok(format!("/issues?job_id={job}&page_size=1000{page_query}")),
             "jobAnnotations" => return Ok(format!("/jobs/{job}/annotations")),
             "jobAnnotationsCreate" => return Ok(format!("/jobs/{job}/annotations?action=create")),
             "jobAnnotationsUpdate" => return Ok(format!("/jobs/{job}/annotations?action=update")),
