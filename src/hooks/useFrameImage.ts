@@ -34,6 +34,25 @@ async function getImageDimensions(blob: Blob): Promise<{ width: number; height: 
   }
 }
 
+function preloadDirectImageUrl(url: string): Promise<{ width: number; height: number } | null> {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => {
+      const dims =
+        img.naturalWidth > 0 && img.naturalHeight > 0
+          ? { width: img.naturalWidth, height: img.naturalHeight }
+          : null;
+      if (typeof img.decode === 'function') {
+        img.decode().then(() => resolve(dims), () => resolve(dims));
+      } else {
+        resolve(dims);
+      }
+    };
+    img.onerror = () => reject(new Error('Không thể tải ảnh từ CVAT.'));
+    img.src = url;
+  });
+}
+
 /**
  * Find an image entry in a ZIP archive by matching frame name.
  */
@@ -98,17 +117,15 @@ export function useFrameImage({
       if (cvatFrameSource) {
         setImageLoading(true);
         try {
-          const blob = await loadCvatFrameImage(cvatFrameSource.connection, cvatFrameSource.taskId, selectedFrameData.id, cvatFrameSource.jobId);
-          if (active) {
-            localUrl = URL.createObjectURL(blob);
-            setImageDimensions(await getImageDimensions(blob));
-            setCurrentImageSrc(localUrl);
+          const triggerPrefetch = () => {
             if (cvatFrameSource.connection.mode === 'electron' && window.cvatDesktop?.viewerPrefetchWindow) {
               const currentNum = Number(selectedFrameData.id);
               if (Number.isSafeInteger(currentNum) && currentNum >= 0) {
                 const nearby: number[] = [];
-                for (let offset = 1; offset <= 10; offset++) nearby.push(currentNum + offset);
-                for (let offset = 1; offset <= 5; offset++) {
+                const forwardLimit = window.cvatDesktop.directFrameUrl ? 16 : 10;
+                const backwardLimit = window.cvatDesktop.directFrameUrl ? 6 : 5;
+                for (let offset = 1; offset <= forwardLimit; offset++) nearby.push(currentNum + offset);
+                for (let offset = 1; offset <= backwardLimit; offset++) {
                   if (currentNum - offset >= 0) nearby.push(currentNum - offset);
                 }
                 void window.cvatDesktop.viewerPrefetchWindow({
@@ -119,6 +136,35 @@ export function useFrameImage({
                   frameIds: nearby,
                 }).catch(() => {});
               }
+            }
+          };
+
+          if (cvatFrameSource.connection.mode === 'electron' && window.cvatDesktop?.directFrameUrl) {
+            const directUrl = window.cvatDesktop.directFrameUrl({
+              serverUrl: cvatFrameSource.connection.serverUrl,
+              token: cvatFrameSource.connection.token,
+              taskId: cvatFrameSource.taskId,
+              frameId: selectedFrameData.id,
+              jobId: cvatFrameSource.jobId,
+            });
+            const dims = await preloadDirectImageUrl(directUrl);
+            if (active) {
+              setImageDimensions(
+                dims ??
+                  (selectedFrameData.width > 0 && selectedFrameData.height > 0
+                    ? { width: selectedFrameData.width, height: selectedFrameData.height }
+                    : null),
+              );
+              setCurrentImageSrc(directUrl);
+              triggerPrefetch();
+            }
+          } else {
+            const blob = await loadCvatFrameImage(cvatFrameSource.connection, cvatFrameSource.taskId, selectedFrameData.id, cvatFrameSource.jobId);
+            if (active) {
+              localUrl = URL.createObjectURL(blob);
+              setImageDimensions(await getImageDimensions(blob));
+              setCurrentImageSrc(localUrl);
+              triggerPrefetch();
             }
           }
         } catch (err) {

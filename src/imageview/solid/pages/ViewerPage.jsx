@@ -32,8 +32,8 @@ import {
   saveImageViewAutoSaveMinutes,
 } from '../../autosave'
 
-// Keep a compact sliding window so large archives do not allocate dozens of
-// decoded previews before the user needs them.
+// Keep a compact sliding window for blob/archive mode, and a wider window for
+// zero-IPC custom protocol URLs backed by Rust's 512MB RAM LRU cache.
 const PREFETCH_FORWARD_COUNT = 8
 const PREFETCH_BACKWARD_COUNT = 2
 const PREFETCH_OFFSETS = [
@@ -41,6 +41,16 @@ const PREFETCH_OFFSETS = [
   ...Array.from({ length: PREFETCH_FORWARD_COUNT }, (_, index) => index + 1),
   ...Array.from({ length: PREFETCH_BACKWARD_COUNT }, (_, index) => -(index + 1)),
 ]
+const URL_PREFETCH_FORWARD_COUNT = 16
+const URL_PREFETCH_BACKWARD_COUNT = 6
+const URL_PREFETCH_OFFSETS = [
+  0,
+  ...Array.from({ length: URL_PREFETCH_FORWARD_COUNT }, (_, index) => index + 1),
+  ...Array.from({ length: URL_PREFETCH_BACKWARD_COUNT }, (_, index) => -(index + 1)),
+]
+const BLOB_PREFETCH_MAX_BYTES = 256 * 1024 * 1024
+const URL_PREFETCH_MAX_BYTES = 768 * 1024 * 1024
+const URL_PREFETCH_MAX_FRAMES = 24
 const LAST_DRAW_LABEL_STORAGE_KEY = 'imageview-last-draw-label'
 const COLOR_SETTINGS_STORAGE_KEY = 'imageview-color-settings'
 const MAX_HISTORY_SIZE = 50
@@ -252,8 +262,13 @@ export default function ViewerPage(props) {
     }
     if (paintPromises.has(url)) return
 
+    const alreadyDecoded = decodedUrls.has(url)
     const paintPromise = new Promise((resolve) => {
-      requestAnimationFrame(() => requestAnimationFrame(resolve))
+      if (alreadyDecoded) {
+        requestAnimationFrame(resolve)
+      } else {
+        requestAnimationFrame(() => requestAnimationFrame(resolve))
+      }
     })
       .then(() => {
         paintedUrls.add(url)
@@ -390,7 +405,9 @@ export default function ViewerPage(props) {
     decodedUrls.delete(url)
     decodedImages.delete(url)
     paintedUrls.delete(url)
-    URL.revokeObjectURL(url)
+    if (typeof url === 'string' && url.startsWith('blob:')) {
+      URL.revokeObjectURL(url)
+    }
   }
 
   onCleanup(() => {
@@ -414,15 +431,19 @@ export default function ViewerPage(props) {
     if (index !== lastIndex) direction = index > lastIndex ? 1 : -1
     lastIndex = index
     setImageError('')
-    const offsets = PREFETCH_OFFSETS.map(offset => offset * direction)
+    const useDirectUrl = typeof props.source.getImageUrl === 'function'
+    const baseOffsets = useDirectUrl ? URL_PREFETCH_OFFSETS : PREFETCH_OFFSETS
+    const maxBytes = useDirectUrl ? URL_PREFETCH_MAX_BYTES : BLOB_PREFETCH_MAX_BYTES
+    const offsets = baseOffsets.map(offset => offset * direction)
     const wanted = new Set([index])
     let bytes = records[index] ? records[index].width * records[index].height * 4 : 0
     for (const offset of offsets.slice(1)) {
+      if (useDirectUrl && wanted.size >= URL_PREFETCH_MAX_FRAMES) break
       const next = index + offset
       const record = records[next]
       if (!record) continue
       const cost = record.width * record.height * 4 || 16 * 1024 * 1024
-      if (bytes + cost > 256 * 1024 * 1024) continue
+      if (bytes + cost > maxBytes) continue
       bytes += cost
       wanted.add(next)
     }
@@ -450,31 +471,57 @@ export default function ViewerPage(props) {
         const controller = new AbortController()
         const request = { controller, priority }
         requests.set(idx, request)
-        props.source.getImage(records[idx].key, { priority, signal: controller.signal })
-          .then(async blob => {
-            if (disposed || controller.signal.aborted) return
-            const url = URL.createObjectURL(blob)
-            try {
-              await preDecodeUrl(url)
-              if (disposed || controller.signal.aborted) { releaseUrl(url); return }
-              setExtractedUrls(current => {
-                if (current[idx]) { releaseUrl(url); return current }
-                return { ...current, [idx]: url }
+        const loadPromise = useDirectUrl
+          ? Promise.resolve().then(async () => {
+              const url = props.source.getImageUrl(records[idx].key, { priority, signal: controller.signal })
+              if (disposed || controller.signal.aborted) return
+              try {
+                await preDecodeUrl(url)
+                if (disposed || controller.signal.aborted) { releaseUrl(url); return }
+                setExtractedUrls(current => {
+                  if (current[idx]) { releaseUrl(url); return current }
+                  return { ...current, [idx]: url }
+                })
+              } catch (error) { releaseUrl(url); throw error }
+            })
+          : props.source.getImage(records[idx].key, { priority, signal: controller.signal })
+              .then(async blob => {
+                if (disposed || controller.signal.aborted) return
+                const url = URL.createObjectURL(blob)
+                try {
+                  await preDecodeUrl(url)
+                  if (disposed || controller.signal.aborted) { releaseUrl(url); return }
+                  setExtractedUrls(current => {
+                    if (current[idx]) { releaseUrl(url); return current }
+                    return { ...current, [idx]: url }
+                  })
+                } catch (error) { releaseUrl(url); throw error }
               })
-            } catch (error) { releaseUrl(url); throw error }
-          })
+
+        loadPromise
           .catch(error => {
             if (!disposed && !controller.signal.aborted && idx === viewerIndex()) {
-              setImageError(error.message || 'Không tải được ảnh.')
+              setImageError(error?.message || 'Không tải được ảnh.')
             }
           })
           .finally(() => { if (requests.get(idx) === request) requests.delete(idx) })
       }
       fetchImage(index, true)
-      const timer = setTimeout(() => {
-        for (const offset of offsets.slice(1)) if (wanted.has(index + offset)) fetchImage(index + offset, false)
-      }, 30)
-      onCleanup(() => clearTimeout(timer))
+      if (useDirectUrl) {
+        let cancelled = false
+        queueMicrotask(() => {
+          if (cancelled || disposed) return
+          for (const offset of offsets.slice(1)) {
+            if (wanted.has(index + offset)) fetchImage(index + offset, false)
+          }
+        })
+        onCleanup(() => { cancelled = true })
+      } else {
+        const timer = setTimeout(() => {
+          for (const offset of offsets.slice(1)) if (wanted.has(index + offset)) fetchImage(index + offset, false)
+        }, 30)
+        onCleanup(() => clearTimeout(timer))
+      }
     })
   })
 

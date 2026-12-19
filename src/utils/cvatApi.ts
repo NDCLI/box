@@ -82,6 +82,8 @@ declare global {
       openBackupFolder?: () => Promise<void>;
       viewerOpen?: (request: { serverUrl: string; token: string; taskId: number; taskName?: string; jobId?: number; revision: string; frames: number[] }) => Promise<{ sessionId: string }>;
       viewerFrame?: (request: { sessionId: string; requestId: string; frameId: number; priority: boolean }) => Promise<{ data: Uint8Array; contentType: string }>;
+      viewerFrameUrl?: (sessionId: string, frameId: number, priority: boolean, requestId: string) => string;
+      directFrameUrl?: (request: { serverUrl: string; token: string; taskId: number; frameId: string | number; jobId?: number }) => string;
       viewerCancel?: (request: { sessionId: string; requestId: string }) => Promise<void>;
       viewerClose?: (sessionId: string) => Promise<void>;
       viewerCache?: (request: { action: 'info' | 'clear' | 'clear-task' | 'configure'; limitGB?: number; taskId?: number | null }) => Promise<{ bytes: number; entries: number; limitGB: number; tasks?: { taskId: number | null; taskName: string; bytes: number; entries: number }[] }>;
