@@ -903,9 +903,9 @@ fn save_backup_sync(user_data_dir: &Path, payload: &Value) -> Result<PathBuf, St
 // ── App Info & Updater ──────────────────────────────────────────────────────
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-struct UpdaterSettings {
+pub(crate) struct UpdaterSettings {
     #[serde(rename = "autoUpdate")]
-    auto_update: bool,
+    pub(crate) auto_update: bool,
 }
 
 impl Default for UpdaterSettings {
@@ -914,7 +914,10 @@ impl Default for UpdaterSettings {
     }
 }
 
-fn read_updater_settings(user_data_dir: &Path, legacy_dir: Option<&Path>) -> UpdaterSettings {
+pub(crate) fn read_updater_settings(
+    user_data_dir: &Path,
+    legacy_dir: Option<&Path>,
+) -> UpdaterSettings {
     let mut candidates = vec![
         user_data_dir.join(UPDATER_SETTINGS_FILENAME),
         user_data_dir.join(LEGACY_APP_SETTINGS_FILENAME),
@@ -1171,7 +1174,48 @@ struct GitHubAsset {
     browser_download_url: String,
 }
 
-async fn check_or_install_github_update(
+pub(crate) fn parse_expected_sha256(
+    hash_text: &str,
+    asset_name: &str,
+    is_checksum_manifest: bool,
+) -> Option<String> {
+    let is_valid_sha256 = |s: &str| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit());
+
+    for line in hash_text.lines() {
+        let trimmed = line.trim().trim_start_matches('\u{feff}');
+        if trimmed.is_empty() {
+            continue;
+        }
+        let mut parts = trimmed.split_whitespace();
+        let Some(hash) = parts.next() else {
+            continue;
+        };
+        if !is_valid_sha256(hash) {
+            continue;
+        }
+        if let Some(name) = parts.next() {
+            let normalized = name.trim_start_matches('*').trim_start_matches("./");
+            if normalized.eq_ignore_ascii_case(asset_name) {
+                return Some(hash.to_lowercase());
+            }
+        }
+    }
+
+    if !is_checksum_manifest {
+        let first = hash_text
+            .trim_start_matches('\u{feff}')
+            .split_whitespace()
+            .next()
+            .unwrap_or_default();
+        if is_valid_sha256(first) {
+            return Some(first.to_lowercase());
+        }
+    }
+
+    None
+}
+
+pub(crate) async fn check_or_install_github_update(
     app: &AppHandle,
     http_client: &reqwest::Client,
     cvat: &CvatApiState,
@@ -1253,17 +1297,16 @@ async fn check_or_install_github_update(
     let portable_exe = std::env::var("PORTABLE_EXECUTABLE_FILE")
         .ok()
         .filter(|s| !s.trim().is_empty());
-    let is_portable = portable_exe.is_some();
-    let asset_name = if is_portable {
-        format!("CVAT-Tools-{latest_version}-portable-win-x64.exe")
-    } else {
-        format!("CVAT-Tools-{latest_version}-win-x64.zip")
-    };
+    // Standalone Tauri Windows builds are always single-file portable executables.
+    let is_portable = true;
+    let asset_name = format!("CVAT-Tools-{latest_version}-portable-win-x64.exe");
     let assets = release.assets.unwrap_or_default();
     let asset = assets.iter().find(|a| a.name == asset_name);
+    let checksum_name = format!("{asset_name}.sha256");
     let checksum = assets
         .iter()
-        .find(|a| a.name == format!("{asset_name}.sha256"));
+        .find(|a| a.name == checksum_name)
+        .or_else(|| assets.iter().find(|a| a.name.eq_ignore_ascii_case("SHA256SUMS.txt")));
 
     let (Some(asset), Some(checksum)) = (asset, checksum) else {
         if !install_mode {
@@ -1296,11 +1339,9 @@ async fn check_or_install_github_update(
         .text()
         .await
         .map_err(|e| format!("Không đọc được checksum cập nhật: {e}"))?;
-    let expected_hash = hash_text
-        .split_whitespace()
-        .next()
-        .unwrap_or_default()
-        .to_lowercase();
+    let is_manifest = checksum.name.eq_ignore_ascii_case("SHA256SUMS.txt");
+    let expected_hash = parse_expected_sha256(&hash_text, &asset_name, is_manifest)
+        .ok_or_else(|| "Checksum bản cập nhật không hợp lệ.".to_string())?;
 
     let mut bin_resp = http_client
         .get(&asset.browser_download_url)
@@ -1350,14 +1391,10 @@ async fn check_or_install_github_update(
 
     let current_exe = std::env::current_exe()
         .map_err(|e| format!("Không xác định được đường dẫn thực thi: {e}"))?;
-    let target_path = if let Some(ref portable) = portable_exe {
-        PathBuf::from(portable)
-    } else {
-        current_exe
-            .parent()
-            .ok_or_else(|| "Thư mục app không hợp lệ.".to_string())?
-            .to_path_buf()
-    };
+    let target_path = portable_exe
+        .as_deref()
+        .map(PathBuf::from)
+        .unwrap_or_else(|| current_exe.clone());
     if !target_path.is_absolute() || target_path.parent().is_none() {
         return Err("Thư mục app không hợp lệ.".to_string());
     }
@@ -2069,5 +2106,39 @@ mod tests {
         );
 
         server.await.unwrap();
+    }
+
+    #[test]
+    fn parse_expected_sha256_supports_sidecar_and_manifest() {
+        let hash = "a".repeat(64);
+        let other = "b".repeat(64);
+        let asset = "CVAT-Tools-1.2.79-portable-win-x64.exe";
+
+        // Sidecar .sha256 with filename
+        assert_eq!(
+            parse_expected_sha256(&format!("{}  {}\n", hash.to_uppercase(), asset), asset, false),
+            Some(hash.clone())
+        );
+
+        // Sidecar .sha256 with bare hash
+        assert_eq!(
+            parse_expected_sha256(&format!("{hash}\r\n"), asset, false),
+            Some(hash.clone())
+        );
+
+        // Multi-line SHA256SUMS.txt manifest
+        let manifest = format!(
+            "{other}  CVAT-Tools-1.2.79-win-x64.zip\n{hash} *{asset}\n"
+        );
+        assert_eq!(
+            parse_expected_sha256(&manifest, asset, true),
+            Some(hash.clone())
+        );
+
+        // Manifest missing target asset returns None
+        assert_eq!(
+            parse_expected_sha256(&format!("{other}  other.exe\n"), asset, true),
+            None
+        );
     }
 }

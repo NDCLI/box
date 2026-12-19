@@ -15,6 +15,7 @@
     "tauri:dev": "concurrently -k \"npm:dev\" \"npm:tauri:cargo-dev\"",
     "tauri:cargo-dev": "wait-on tcp:127.0.0.1:3000 && cargo run --manifest-path src-tauri/Cargo.toml",
     "tauri:build": "node desktop/prepare-default-tokens.cjs && npm run desktop:build && cargo build --release --manifest-path src-tauri/Cargo.toml --features custom-protocol",
+    "tauri:release": "powershell -ExecutionPolicy Bypass -File src-tauri/release-portable.ps1",
     "desktop:dist": "node desktop/clean-release.cjs && node desktop/prepare-default-tokens.cjs && npm run desktop:build && electron-builder --win portable --x64",
     "desktop:setup": "node desktop/clean-release.cjs && node desktop/prepare-default-tokens.cjs && npm run desktop:build && electron-builder --win nsis --x64",
     "desktop:store": "node desktop/build-store.cjs",

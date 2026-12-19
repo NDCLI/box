@@ -45,6 +45,33 @@ pub fn run() {
                 .unwrap_or_else(|_| std::env::temp_dir().join("com.ndcli.cvatboxcounter"));
             let _ = std::fs::create_dir_all(&user_data_dir);
             app.manage(AppState::new(user_data_dir));
+
+            #[cfg(not(debug_assertions))]
+            {
+                let app_handle = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+                    let state = app_handle.state::<AppState>();
+                    let user_data_dir = state.cvat.user_data_dir.clone();
+                    let legacy_dir = state.cvat.legacy_electron_dir.clone();
+                    let auto_update = tokio::task::spawn_blocking(move || {
+                        cvat_api::read_updater_settings(&user_data_dir, legacy_dir.as_deref())
+                            .auto_update
+                    })
+                    .await
+                    .unwrap_or(false);
+                    if auto_update {
+                        let _ = cvat_api::check_or_install_github_update(
+                            &app_handle,
+                            &state.http_client,
+                            &state.cvat,
+                            false,
+                        )
+                        .await;
+                    }
+                });
+            }
+
             Ok(())
         })
         .register_asynchronous_uri_scheme_protocol(
