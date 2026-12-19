@@ -68,7 +68,7 @@ interface DuplicateListProps {
   quickReviewImageLoading: boolean;
   quickReviewImageError: string | null;
   quickReviewImageDimensions: { width: number; height: number } | null;
-  onOpenPreview: () => void;
+  onOpenPreview: (group?: DuplicateGroup) => void;
   issuesEnabled?: boolean;
   groupIssueMap?: Map<string, DuplicateGroupIssueSummary>;
   issuesLoading?: boolean;
@@ -294,7 +294,7 @@ export default function DuplicateList({
   const handleRowKeyDown = (event: React.KeyboardEvent, index: number, group: DuplicateGroup) => {
     if (event.key === 'Enter') {
       event.preventDefault();
-      if (selectedGroupId === group.id) onOpenPreview();
+      if (selectedGroupId === group.id) onOpenPreview(group);
       else onSelectGroup(group.id);
     } else if (event.key === ' ') {
       event.preventDefault();
@@ -555,7 +555,7 @@ export default function DuplicateList({
                         tabIndex={0}
                         aria-selected={isSelected}
                         onClick={() => onSelectGroup(group.id)}
-                        onDoubleClick={() => { onSelectGroup(group.id); onOpenPreview(); }}
+                        onDoubleClick={() => { onSelectGroup(group.id); onOpenPreview(group); }}
                         onKeyDown={(e) => handleRowKeyDown(e, index, group)}
                         className={`cursor-pointer ${isSelected ? 'is-selected' : ''}`}
                       >
@@ -784,7 +784,7 @@ export default function DuplicateList({
                 )}
                 <button
                   type="button"
-                  onClick={onOpenPreview}
+                  onClick={() => onOpenPreview(quickReviewGroup)}
                   className="dt-btn dt-btn-primary dt-btn-sm"
                 >
                   <Eye className="h-3.5 w-3.5" /> Mở kiểm tra chi tiết

@@ -18,7 +18,6 @@ import StatsGrid from './components/StatsGrid';
 import DuplicateList from './components/DuplicateList';
 import ConfirmDialog, { type DeleteConfirmationState } from './components/ui/ConfirmDialog';
 
-const PreviewModal = lazy(() => import('./components/PreviewModal'));
 const ImageViewProject = lazy(() => import('./components/ImageViewProject'));
 
 // Utils
@@ -33,7 +32,7 @@ import { LayoutDashboard, CarFront, Settings, Images, House, ChevronsLeft, Chevr
 import SettingsPanel from './components/SettingsPanel';
 import DriveUploadModal from './components/DriveUploadModal';
 import { createCvatSource, createZipSource } from './imageview/sources';
-import type { ViewerHandle } from './imageview/types';
+import type { ViewerFocusTarget, ViewerHandle } from './imageview/types';
 import UnsavedChangesDialog from './components/ui/UnsavedChangesDialog';
 
 type ViewerAction = 'close' | 'refresh';
@@ -76,8 +75,8 @@ export default function App() {
   // ── Manual images mapping & active CVAT session ──
   const [manualImages, setManualImages] = useState<Record<string, string>>({});
   const [cvatFrameSource, setCvatFrameSource] = useState<CvatFrameSource | null>(null);
+  const [viewerFocusTarget, setViewerFocusTarget] = useState<ViewerFocusTarget | null>(null);
   const [issueFilter, setIssueFilter] = useState<IssueFilterMode>('all');
-  const [isPreviewOpen, setIsPreviewOpen] = useState(false);
   const [isDriveUploadOpen, setIsDriveUploadOpen] = useState(false);
   const [isRefreshingJob, setIsRefreshingJob] = useState(false);
   const [refreshProgressLabel, setRefreshProgressLabel] = useState('');
@@ -119,7 +118,6 @@ export default function App() {
   };
 
   // ── Visualizer settings ──
-  const [customZoomPadding, setCustomZoomPadding] = useState<number>(60);
 
   // ── File processing hook ──
   const fp = useFileProcessor({
@@ -446,8 +444,8 @@ export default function App() {
     setPendingDelete(null);
     fp.resetState();
     setCvatFrameSource(null);
+    setViewerFocusTarget(null);
     setIssueFilter('all');
-    setIsPreviewOpen(false);
     setIsDriveUploadOpen(false);
     setManualImages((prev) => {
       Object.values(prev).forEach((url) => {
@@ -670,17 +668,29 @@ export default function App() {
     throw new Error(locale === 'vi' ? 'File XML chỉ có annotation, không chứa ảnh. Hãy chọn nguồn CVAT hoặc ZIP có ảnh tại Trang chính.' : 'XML contains annotations only. Choose CVAT or a ZIP with images on Home.');
   }, [cvatFrameSource, sourceRevision, locale, flushPendingDatasetSync]);
 
-  // Preview modal prev/next navigation across filtered duplicate groups
-  const selectedGroupIndex = detection.selectedGroup
-    ? issueFilteredGroups.findIndex((g) => g.id === detection.selectedGroup!.id)
-    : -1;
+  const handleOpenDetailedReview = useCallback((group?: DuplicateGroup) => {
+    const targetGroup = group ?? detection.selectedGroup;
+    if (!targetGroup || targetGroup.boxes.length === 0) return;
+    if (detection.selectedGroupId !== targetGroup.id) {
+      detection.setSelectedGroupId(targetGroup.id);
+    }
+    const xtl = Math.min(...targetGroup.boxes.map((box) => box.xtl));
+    const ytl = Math.min(...targetGroup.boxes.map((box) => box.ytl));
+    const xbr = Math.max(...targetGroup.boxes.map((box) => box.xbr));
+    const ybr = Math.max(...targetGroup.boxes.map((box) => box.ybr));
+    const boxIds = targetGroup.boxes
+      .map((box) => box.serverShapeId)
+      .filter((id): id is number => Number.isInteger(id));
 
-  const handleNavigatePreview = useCallback((direction: -1 | 1) => {
-    if (selectedGroupIndex < 0) return;
-    const nextIndex = selectedGroupIndex + direction;
-    const target = issueFilteredGroups[nextIndex];
-    if (target) detection.setSelectedGroupId(target.id);
-  }, [detection, issueFilteredGroups, selectedGroupIndex]);
+    setViewerFocusTarget({
+      frameId: targetGroup.frameId,
+      frameName: targetGroup.frameName,
+      bounds: { xtl, ytl, xbr, ybr },
+      boxIds,
+    });
+    setImageViewVisited(true);
+    setProject('imageview');
+  }, [detection]);
 
   const duplicateBadge = detection.duplicateGroups.length > 0
     ? (detection.duplicateGroups.length > 999 ? '999+' : String(detection.duplicateGroups.length))
@@ -872,7 +882,13 @@ export default function App() {
           {fp.dataset && imageViewVisited && (
             <div className="imageview-pane" hidden={project !== 'imageview'}>
               <Suspense fallback={<p className="text-xs text-[var(--text-secondary)]">Đang mở ImageView…</p>}>
-                <ImageViewProject createSource={createSharedViewerSource} viewerPayload={fp.dataset?.viewerPayload} viewerRef={imageViewerRef} />
+                <ImageViewProject
+                  createSource={createSharedViewerSource}
+                  viewerPayload={fp.dataset?.viewerPayload}
+                  viewerRef={imageViewerRef}
+                  focusTarget={viewerFocusTarget}
+                  onFocusHandled={() => setViewerFocusTarget(null)}
+                />
               </Suspense>
             </div>
           )}
@@ -921,7 +937,7 @@ export default function App() {
                   onLabelToggle={handleLabelToggle}
                   onSelectAllLabels={handleSelectAllLabels}
                   selectedGroupId={detection.selectedGroupId}
-                  onSelectGroup={(id) => { setIsPreviewOpen(false); detection.setSelectedGroupId(id); }}
+                  onSelectGroup={(id) => detection.setSelectedGroupId(id)}
                   selectedGroupIds={detection.selectedGroupIds}
                   onToggleGroup={(id) => detection.setSelectedGroupIds(ids => ids.includes(id) ? ids.filter(value => value !== id) : [...ids, id])}
                   selectionByBoxId={detection.selectionByBoxId}
@@ -943,7 +959,7 @@ export default function App() {
                   quickReviewImageLoading={frameImage.imageLoading}
                   quickReviewImageError={frameImage.imageError}
                   quickReviewImageDimensions={frameImage.imageDimensions}
-                  onOpenPreview={() => setIsPreviewOpen(true)}
+                  onOpenPreview={handleOpenDetailedReview}
                   issuesEnabled={issuesEnabled}
                   groupIssueMap={groupIssueMap}
                   issuesLoading={cvatIssues.loading}
@@ -961,42 +977,6 @@ export default function App() {
           )}
         </main>
       </div>
-
-      {/* Preview Modal */}
-      {isPreviewOpen && detection.selectedGroup && detection.selectedFrameData && (
-        <Suspense
-          fallback={
-            <div className="dt-modal-backdrop fixed inset-0 z-[100] grid place-items-center text-xs font-semibold text-[var(--text-primary)]">
-              Đang mở trình xem ảnh…
-            </div>
-          }
-        >
-          <PreviewModal
-            selectedGroup={detection.selectedGroup}
-            selectedFrameData={detection.selectedFrameData}
-            dataset={fp.dataset!}
-            duplicateGroups={detection.duplicateGroups}
-            currentImageSrc={frameImage.currentImageSrc}
-            imageLoading={frameImage.imageLoading}
-            imageError={frameImage.imageError}
-            imageDimensions={frameImage.imageDimensions}
-            customZoomPadding={customZoomPadding}
-            onCustomZoomPaddingChange={setCustomZoomPadding}
-            selectionByBoxId={detection.selectionByBoxId}
-            onBoxSelection={detection.setBoxSelection}
-            canDelete={isDesktopJob}
-            onDelete={() => handleDeleteGroups([detection.selectedGroup!], 'preview')}
-            onPrevGroup={selectedGroupIndex > 0 ? () => handleNavigatePreview(-1) : undefined}
-            onNextGroup={
-              selectedGroupIndex >= 0 && selectedGroupIndex < issueFilteredGroups.length - 1
-                ? () => handleNavigatePreview(1)
-                : undefined
-            }
-            groupPosition={selectedGroupIndex >= 0 ? { index: selectedGroupIndex + 1, total: issueFilteredGroups.length } : undefined}
-            onClose={() => { setIsPreviewOpen(false); detection.setSelectedGroupId(null); }}
-          />
-        </Suspense>
-      )}
 
       {/* Desktop Destructive Confirmation Dialog */}
       {pendingViewerAction && (

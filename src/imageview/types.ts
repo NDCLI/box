@@ -139,9 +139,18 @@ export interface ViewerEditState {
   revision: object;
 }
 
+export interface ViewerFocusTarget {
+  frameId: number | string;
+  frameName?: string;
+  bounds: { xtl: number; ytl: number; xbr: number; ybr: number };
+  boxIds?: number[];
+  paddingPx?: number;
+}
+
 export interface ViewerHandle {
   getEditState?: () => ViewerEditState | undefined;
   savePendingChanges?: () => Promise<boolean>;
+  focusTarget?: (target: ViewerFocusTarget) => boolean;
   setTranslate?: (translate?: ((text: string) => string) | null) => void;
   dispose(): void;
   updateAnnotations?: (annotations: ViewerSource['annotations']) => void;

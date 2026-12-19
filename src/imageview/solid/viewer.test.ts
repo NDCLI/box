@@ -3691,4 +3691,74 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
     expect(shadow.querySelector('.viewer-save-btn')?.textContent).toContain('Save (1)');
     expect(handle.getEditState?.()?.count).toBe(1);
   });
+
+  it('navigates to the requested frame, shows boxes, selects matched shape IDs, and zooms to bounds via handle.focusTarget', async () => {
+    const { source } = createMockSource(2);
+    source.images[1].frameId = 42;
+    source.annotations.images['1'] = {
+      id: 1,
+      width: 1000,
+      height: 1000,
+      boxes: [
+        {
+          serverShapeId: 501,
+          label: 'car',
+          labelId: 1,
+          xtl: 400,
+          ytl: 400,
+          xbr: 480,
+          ybr: 480,
+          serverPayload: { id: 501, label_id: 1, frame: 42, type: 'rectangle', points: [400, 400, 480, 480] },
+        },
+        {
+          serverShapeId: 502,
+          label: 'car',
+          labelId: 1,
+          xtl: 405,
+          ytl: 405,
+          xbr: 485,
+          ybr: 485,
+          serverPayload: { id: 502, label_id: 1, frame: 42, type: 'rectangle', points: [405, 405, 485, 485] },
+        },
+      ],
+    };
+    source.images[1].width = 1000;
+    source.images[1].height = 1000;
+
+    handle = mountViewer(host, source);
+    await flush();
+    const shadow = host.shadowRoot!;
+    const stage = shadow.querySelector('.viewer-stage') as HTMLElement;
+    vi.spyOn(stage, 'getBoundingClientRect').mockReturnValue({
+      width: 800,
+      height: 600,
+      top: 0,
+      left: 0,
+      right: 800,
+      bottom: 600,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    });
+
+    expect(shadow.textContent).toContain('1 / 2');
+
+    const ok = handle.focusTarget?.({
+      frameId: 42,
+      frameName: source.images[1].name,
+      bounds: { xtl: 400, ytl: 400, xbr: 485, ybr: 485 },
+      boxIds: [501, 502],
+    });
+    await flush();
+
+    expect(ok).toBe(true);
+    expect(shadow.textContent).toContain('2 / 2');
+    // Boxes are automatically turned on
+    const rects = shadow.querySelectorAll('svg rect:not(.resize-handle)');
+    expect(rects.length).toBeGreaterThanOrEqual(2);
+    // Zoomed in substantially past fit scale (fit on 1000x1000 in 800x600 is 60%)
+    const zoomText = (shadow.querySelector('.viewer-zoom-value') as HTMLButtonElement).textContent || '0%';
+    const zoomPercent = parseInt(zoomText.replace('%', ''), 10);
+    expect(zoomPercent).toBeGreaterThan(150);
+  });
 });

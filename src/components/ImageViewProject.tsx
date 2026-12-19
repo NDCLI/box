@@ -1,15 +1,17 @@
 import { useEffect, useRef, useState, type RefObject } from 'react';
 import { Loader2 } from 'lucide-react';
-import type { ViewerHandle, ViewerSource } from '../imageview/types';
+import type { ViewerFocusTarget, ViewerHandle, ViewerSource } from '../imageview/types';
 import type { ViewerPayload } from '../imageview/metadata';
 import { translate, useLocale } from '../i18n/LocaleProvider';
 
 type ViewerRef = RefObject<ViewerHandle | undefined>;
 
-function Viewer({ source, viewerPayload, viewerRef }: {
+function Viewer({ source, viewerPayload, viewerRef, focusTarget, onFocusHandled }: {
   source: ViewerSource;
   viewerPayload?: ViewerPayload;
   viewerRef: ViewerRef;
+  focusTarget?: ViewerFocusTarget | null;
+  onFocusHandled?: () => void;
 }) {
   const { locale } = useLocale();
   const localeRef = useRef(locale);
@@ -18,6 +20,10 @@ function Viewer({ source, viewerPayload, viewerRef }: {
   const latestPayloadRef = useRef<ViewerPayload | undefined>(viewerPayload);
   latestPayloadRef.current = viewerPayload;
   const appliedPayloadRef = useRef<ViewerPayload | undefined>(viewerPayload);
+  const latestFocusRef = useRef<ViewerFocusTarget | null | undefined>(focusTarget);
+  latestFocusRef.current = focusTarget;
+  const onFocusHandledRef = useRef(onFocusHandled);
+  onFocusHandledRef.current = onFocusHandled;
   const [error, setError] = useState('');
 
   useEffect(() => {
@@ -40,6 +46,11 @@ function Viewer({ source, viewerPayload, viewerRef }: {
           const nextAnnotations = source.updatePayload(latest);
           if (nextAnnotations) viewer.updateAnnotations(nextAnnotations);
         }
+        const pendingFocus = latestFocusRef.current;
+        if (pendingFocus && viewer.focusTarget) {
+          viewer.focusTarget(pendingFocus);
+          onFocusHandledRef.current?.();
+        }
       })
       .catch((err) => setError(err.message));
     return () => {
@@ -48,6 +59,12 @@ function Viewer({ source, viewerPayload, viewerRef }: {
       viewer?.dispose();
     };
   }, [source]);
+
+  useEffect(() => {
+    if (!focusTarget || !viewerRef.current?.focusTarget) return;
+    viewerRef.current.focusTarget(focusTarget);
+    onFocusHandledRef.current?.();
+  }, [focusTarget, viewerRef]);
 
   useEffect(() => {
     viewerRef.current?.setTranslate?.(
@@ -85,10 +102,14 @@ export default function ImageViewProject({
   createSource,
   viewerPayload,
   viewerRef,
+  focusTarget,
+  onFocusHandled,
 }: {
   createSource: () => Promise<ViewerSource>;
   viewerPayload?: ViewerPayload;
   viewerRef: ViewerRef;
+  focusTarget?: ViewerFocusTarget | null;
+  onFocusHandled?: () => void;
 }) {
   const { locale } = useLocale();
   const [source, setSource] = useState<ViewerSource | null>(null);
@@ -131,7 +152,13 @@ export default function ImageViewProject({
         </p>
       )}
       {source ? (
-        <Viewer source={source} viewerPayload={viewerPayload} viewerRef={viewerRef} />
+        <Viewer
+          source={source}
+          viewerPayload={viewerPayload}
+          viewerRef={viewerRef}
+          focusTarget={focusTarget}
+          onFocusHandled={onFocusHandled}
+        />
       ) : (
         !error && (
           <div

@@ -233,8 +233,140 @@ export default function ViewerPage(props) {
       })
     })
   }
+  let pendingFocusZoom = null
+  let focusRetryToken = 0
+
+  function getAnnotationForImage(targetImage, anns = viewerAnnotations()) {
+    if (!targetImage) return null
+    if (anns.images[targetImage.key]) return anns.images[targetImage.key]
+    const foundKey = findAnnotationKey(targetImage, anns.images, anns.lookupById, anns.lookupByName)
+    return foundKey ? anns.images[foundKey] : null
+  }
+
+  function applyFocusZoomForTarget(target, targetImage) {
+    if (disposed || !viewerStage || !target || !targetImage) return false
+    const boundsRect = refreshStageRect()
+    if (!boundsRect || boundsRect.width <= 0 || boundsRect.height <= 0) return false
+    const b = target.bounds
+    if (!b) return true
+
+    const ann = getAnnotationForImage(targetImage)
+    const viewW = ann && ann.width ? ann.width : (targetImage.width || 0)
+    const viewH = ann && ann.height ? ann.height : (targetImage.height || 0)
+    const imgW = targetImage.width || viewW
+    const imgH = targetImage.height || viewH
+    if (imgW <= 0 || imgH <= 0) return false
+
+    const ratioX = viewW > 0 ? imgW / viewW : 1
+    const ratioY = viewH > 0 ? imgH / viewH : 1
+
+    const boxW = Math.max(1, (b.xbr - b.xtl) * ratioX)
+    const boxH = Math.max(1, (b.ybr - b.ytl) * ratioY)
+    const maxDim = Math.max(boxW, boxH)
+    const defaultPad = Math.max(24, Math.min(120, maxDim * 0.45))
+    const pad = target.paddingPx != null ? Math.max(0, target.paddingPx) : defaultPad
+    const regionW = Math.max(1, boxW + pad * 2)
+    const regionH = Math.max(1, boxH + pad * 2)
+
+    const fitScale = getFitState(imgW, imgH, viewerStage).scale
+    lastFitScale = fitScale
+
+    const targetScale = clamp(
+      Math.min(boundsRect.width / regionW, boundsRect.height / regionH),
+      Math.max(fitScale, MIN_ZOOM),
+      Math.min(MAX_ZOOM, 12),
+    )
+    const centerX = ((b.xtl + b.xbr) / 2) * ratioX
+    const centerY = ((b.ytl + b.ybr) / 2) * ratioY
+    const panX = boundsRect.width / 2 - centerX * targetScale
+    const panY = boundsRect.height / 2 - centerY * targetScale
+    setViewerTx({ scale: targetScale, panX, panY })
+    return true
+  }
+
+  function focusTarget(target) {
+    if (!target) return false
+    const list = viewerImages()
+    if (!list.length) return false
+
+    const frameIdNum = Number(target.frameId)
+    const frameIdStr = String(target.frameId ?? '')
+    let foundIndex = -1
+    if (Number.isFinite(frameIdNum)) {
+      foundIndex = list.findIndex((img) => Number(img.frameId) === frameIdNum)
+    }
+    if (foundIndex < 0 && frameIdStr) {
+      foundIndex = list.findIndex((img) => String(img.id) === frameIdStr || String(img.key) === frameIdStr)
+    }
+    if (foundIndex < 0 && target.frameName) {
+      const lowerName = String(target.frameName).toLowerCase()
+      const baseName = lowerName.replace(/\\/g, '/').split('/').pop()
+      foundIndex = list.findIndex((img) => {
+        const candidate = String(img.name || '').toLowerCase()
+        return candidate === lowerName || candidate.replace(/\\/g, '/').split('/').pop() === baseName
+      })
+    }
+    if (foundIndex < 0) return false
+
+    const targetImage = list[foundIndex]
+    const ann = getAnnotationForImage(targetImage)
+    const wantedIds = new Set((target.boxIds || []).filter((id) => Number.isInteger(id)))
+    const matchedIndices = []
+    if (ann && Array.isArray(ann.boxes) && wantedIds.size > 0) {
+      ann.boxes.forEach((box, idx) => {
+        if (Number.isInteger(box.serverShapeId) && wantedIds.has(box.serverShapeId)) {
+          matchedIndices.push(idx)
+        }
+      })
+    }
+
+    const token = ++focusRetryToken
+    pendingFocusZoom = { target, imageId: targetImage.id, token }
+
+    batch(() => {
+      cancelActiveResize()
+      cancelActiveMarquee()
+      setShowBoxes(true)
+      setDrawMode(false)
+      setMarqueeMode(false)
+      setHoveredBoxIndex(null)
+      setViewerIndex(foundIndex)
+      setDisplayedViewerIndex(foundIndex)
+      setSelectedBoxIndices(matchedIndices)
+    })
+
+    const runApply = () => {
+      if (disposed || token !== focusRetryToken) return false
+      const currentList = viewerImages()
+      const latestImg = currentList[foundIndex] || targetImage
+      const applied = applyFocusZoomForTarget(target, latestImg)
+      if (applied) {
+        pendingFocusZoom = null
+      }
+      return applied
+    }
+
+    const appliedNow = runApply()
+    if (!appliedNow) {
+      let attempts = 0
+      const retry = () => {
+        if (disposed || token !== focusRetryToken || attempts++ > 30) return
+        if (!runApply()) requestAnimationFrame(retry)
+      }
+      requestAnimationFrame(retry)
+    } else {
+      // Re-apply once layout finishes settling after switching from hidden tab
+      requestAnimationFrame(() => {
+        if (disposed || token !== focusRetryToken) return
+        applyFocusZoomForTarget(target, viewerImages()[foundIndex] || targetImage)
+      })
+    }
+    return true
+  }
+
   props.onRegisterApi?.({
     updateAnnotations: updateAnnotationsInPlace,
+    focusTarget,
     getEditState: () => ({
       count: dirtySummary().total,
       saving: syncBusy(),
@@ -552,10 +684,14 @@ export default function ViewerPage(props) {
   })
 
   function goToPreviousImage() {
+    pendingFocusZoom = null
+    focusRetryToken += 1
     setViewerIndex((current) => Math.max(0, current - 1))
   }
 
   function goToNextImage() {
+    pendingFocusZoom = null
+    focusRetryToken += 1
     const displayImages = viewerImages()
     setViewerIndex((current) => Math.min(displayImages.length - 1, current + 1))
   }
@@ -640,6 +776,8 @@ export default function ViewerPage(props) {
   }
 
   function resetViewerZoom() {
+    pendingFocusZoom = null
+    focusRetryToken += 1
     const stage = viewerStage
     const img = displayedImage()
 
@@ -677,6 +815,8 @@ export default function ViewerPage(props) {
   // Keep zoom controls centered around the middle of the viewport. This gives
   // keyboard and touch users the same predictable result as wheel zooming.
   function zoomViewerBy(factor) {
+    pendingFocusZoom = null
+    focusRetryToken += 1
     if (!viewerStage) return
 
     const { scale, panX, panY } = viewerTx()
@@ -705,6 +845,7 @@ export default function ViewerPage(props) {
     const dispIdx = displayedViewerIndex()
 
     untrack(() => {
+      if (pendingFocusZoom) return
       const currentScale = viewerTx().scale
       const isAtFitScale = Math.abs(currentScale - lastFitScale) < 0.01
       const stage = viewerStage
@@ -779,6 +920,8 @@ export default function ViewerPage(props) {
 
   // Wheel zoom effect
   function onWheel(event) {
+    pendingFocusZoom = null
+    focusRetryToken += 1
     event.preventDefault()
     if (!viewerStage) return
 
@@ -1765,6 +1908,11 @@ export default function ViewerPage(props) {
 
     if (wasZero) {
       setTimeout(() => {
+        if (pendingFocusZoom && pendingFocusZoom.imageId === img.id) {
+          const applied = applyFocusZoomForTarget(pendingFocusZoom.target, { ...img, width: naturalWidth, height: naturalHeight })
+          if (applied) pendingFocusZoom = null
+          return
+        }
         const currentScale = viewerTx().scale
         const isAtFitScale = Math.abs(currentScale - lastFitScale) < 0.01
         if (isAtFitScale) {
