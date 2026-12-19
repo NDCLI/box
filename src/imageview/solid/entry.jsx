@@ -2,7 +2,12 @@ import { render } from 'solid-js/web'
 import ViewerPage from './pages/ViewerPage'
 import css from './styles.css?inline'
 
-export function mountViewer(host, source, translate = text => text) {
+/**
+ * @param {HTMLElement} host
+ * @param {any} source
+ * @param {((text: string) => string) | null} [translate]
+ */
+export function mountViewer(host, source, translate) {
   const shadow = host.shadowRoot || host.attachShadow({ mode: 'open' })
   shadow.replaceChildren()
   const style = document.createElement('style')
@@ -167,6 +172,43 @@ export function mountViewer(host, source, translate = text => text) {
     .viewer-job-lock-select.is-active { border-color: var(--accent-border, rgba(59,130,246,0.55)); background: var(--accent-subtle, rgba(59,130,246,0.14)); color: var(--accent-text, #93c5fd); }
     .viewer-job-lock-select option { background: var(--bg-surface, #121824); color: var(--text-primary, #f1f5f9); }
     .viewer-job-locked-badge { display: inline-flex; align-items: center; height: 24px; padding: 0 8px; border-radius: 999px; border: 1px solid var(--status-warning-border, rgba(245,158,11,0.45)); background: var(--status-warning-subtle, rgba(245,158,11,0.16)); color: var(--status-warning-text, #fcd34d); font-size: 11px; font-weight: 600; white-space: nowrap; }
+    .viewer-mask-overlay-bar { position: absolute; top: 10px; left: 12px; z-index: 38; display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 5px 8px; border-radius: 9px; border: 1px solid var(--border-strong, #33415c); background: var(--bg-surface-elevated, rgba(23,31,46,0.92)); box-shadow: var(--shadow-popover, 0 8px 24px rgba(0,0,0,0.4)); font-size: 11px; color: var(--text-primary, #f1f5f9); }
+    .viewer-mask-overlay-summary { font-family: var(--font-mono, monospace); font-size: 10.5px; font-weight: 600; color: var(--status-warning-text, #fcd34d); padding: 1px 6px; border-radius: 5px; background: var(--status-warning-subtle, rgba(245,158,11,0.16)); border: 1px solid var(--status-warning-border, rgba(245,158,11,0.36)); }
+    .viewer-mask-toggle-btn { display: inline-flex; align-items: center; gap: 5px; height: 22px; padding: 0 7px; border-radius: 5px; border: 1px solid var(--border-strong, #33415c); background: var(--bg-surface, #121824); color: var(--text-primary, #f1f5f9); font-size: 11px; font-weight: 500; cursor: pointer; }
+    .viewer-mask-toggle-btn.is-hidden { opacity: 0.5; text-decoration: line-through; }
+    .viewer-mask-swatch { display: inline-block; width: 9px; height: 9px; border-radius: 2px; border: 1px solid rgba(255,255,255,0.45); flex-shrink: 0; }
+    .viewer-mask-close-btn { width: 20px; height: 20px; display: inline-flex; align-items: center; justify-content: center; border-radius: 4px; border: none; background: transparent; color: var(--text-secondary, #94a3b8); font-size: 15px; line-height: 1; cursor: pointer; }
+    .viewer-mask-close-btn:hover { background: var(--bg-surface-hover, rgba(255,255,255,0.1)); color: var(--text-primary, #ffffff); }
+    .viewer-brush-controls { display: inline-flex; align-items: center; gap: 5px; height: 26px; padding: 0 7px; border-radius: 6px; border: 1px solid var(--accent-border, rgba(59,130,246,0.4)); background: var(--bg-surface-elevated, #171f2e); font-size: 11px; color: var(--text-secondary, #94a3b8); }
+    .viewer-brush-slider { width: 68px; height: 4px; accent-color: var(--accent-primary, #3b82f6); cursor: pointer; }
+    .viewer-brush-size { min-width: 30px; font-family: var(--font-mono, monospace); font-size: 10.5px; color: var(--text-primary, #f1f5f9); text-align: right; font-variant-numeric: tabular-nums; }
+    .viewer-brush-shape-btn { width: 20px; height: 20px; display: inline-flex; align-items: center; justify-content: center; border-radius: 4px; border: 1px solid transparent; background: transparent; color: var(--text-secondary, #94a3b8); cursor: pointer; font-size: 10px; line-height: 1; }
+    .viewer-brush-shape-btn.active { border-color: var(--accent-border, rgba(59,130,246,0.5)); background: var(--accent-subtle, rgba(59,130,246,0.18)); color: var(--accent-text, #93c5fd); }
+    .color-settings-section { margin-top: 2px; padding-top: 9px; border-top: 1px solid var(--border-subtle, #222c3f); display: flex; flex-direction: column; gap: 8px; }
+    .color-settings-section-title { font-size: 10.5px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; color: var(--text-muted, #64748b); }
+    .appearance-color-by { display: grid; grid-template-columns: repeat(3, 1fr); border-radius: 6px; border: 1px solid var(--border-strong, #33415c); overflow: hidden; background: var(--bg-surface, #121824); }
+    .appearance-color-by button { height: 24px; border: none; border-right: 1px solid var(--border-subtle, #222c3f); background: transparent; color: var(--text-secondary, #94a3b8); font-size: 11px; font-weight: 600; cursor: pointer; }
+    .appearance-color-by button:last-child { border-right: none; }
+    .appearance-color-by button:hover { color: var(--text-primary, #f1f5f9); background: var(--bg-surface-hover, rgba(255,255,255,0.06)); }
+    .appearance-color-by button.active { color: var(--accent-text, #93c5fd); background: var(--accent-subtle, rgba(59,130,246,0.2)); }
+    .viewer-overlap-mode-group { display: inline-flex; align-items: center; padding: 1px; border-radius: 5px; border: 1px solid var(--border-subtle, #222c3f); background: var(--bg-surface, #121824); }
+    .viewer-overlap-mode-btn { height: 20px; padding: 0 6px; border: none; border-radius: 4px; background: transparent; color: var(--text-secondary, #94a3b8); font-size: 10.5px; font-weight: 600; cursor: pointer; white-space: nowrap; }
+    .viewer-overlap-mode-btn.active { background: var(--accent-primary, #3b82f6); color: #ffffff; }
+    .viewer-overlap-mode-btn.is-cut.active { background: var(--status-warning, #f59e0b); color: #0b0f17; }
+    .mask-rules-popover { position: absolute; top: 10px; left: 12px; z-index: 42; width: 320px; padding: 12px; border-radius: 10px; border: 1px solid var(--border-strong, #33415c); background: var(--bg-surface-elevated, #171f2e); box-shadow: var(--shadow-popover, 0 12px 28px rgba(0,0,0,0.45)); display: flex; flex-direction: column; gap: 9px; font-size: 11.5px; color: var(--text-primary, #f1f5f9); }
+    .mask-rules-chips { display: flex; flex-wrap: wrap; gap: 5px; max-height: 110px; overflow-y: auto; }
+    .mask-rules-chip { display: inline-flex; align-items: center; gap: 4px; padding: 2px 6px; border-radius: 999px; border: 1px solid var(--accent-border, rgba(59,130,246,0.4)); background: var(--accent-subtle, rgba(59,130,246,0.14)); color: var(--accent-text, #93c5fd); font-size: 10.5px; font-family: var(--font-mono, monospace); }
+    .mask-rules-chip button { border: none; background: transparent; color: inherit; cursor: pointer; font-size: 12px; line-height: 1; padding: 0 1px; }
+    .mask-rules-add-row { display: flex; align-items: center; gap: 5px; }
+    .mask-rules-add-row input { flex: 1; min-width: 0; height: 24px; padding: 2px 6px; border-radius: 5px; border: 1px solid var(--border-strong, #33415c); background: var(--bg-input, #0d131f); color: var(--text-primary, #f1f5f9); font-size: 11px; }
+    .mask-rules-add-row button { height: 24px; padding: 0 8px; border-radius: 5px; border: 1px solid var(--accent-border, rgba(59,130,246,0.5)); background: var(--accent-primary, #3b82f6); color: #ffffff; font-size: 11px; font-weight: 600; cursor: pointer; }
+    .viewer-mask-floating-toolbar { position: absolute; top: 12px; left: 50%; transform: translateX(-50%); z-index: 40; display: inline-flex; align-items: center; gap: 3px; padding: 4px 6px; border-radius: 12px; border: 1px solid var(--border-strong, #33415c); background: var(--bg-surface-elevated, rgba(23,31,46,0.96)); box-shadow: var(--shadow-popover, 0 10px 28px rgba(0,0,0,0.45)); }
+    .viewer-mask-ft-btn { width: 32px; height: 30px; display: inline-flex; align-items: center; justify-content: center; border-radius: 8px; border: 1px solid transparent; background: transparent; color: var(--text-primary, #f1f5f9); cursor: pointer; transition: background 120ms ease, color 120ms ease; }
+    .viewer-mask-ft-btn:hover { background: var(--bg-surface-hover, rgba(255,255,255,0.08)); }
+    .viewer-mask-ft-btn.active { background: var(--accent-subtle, rgba(59,130,246,0.22)); border-color: var(--accent-border, rgba(59,130,246,0.5)); color: var(--accent-text, #93c5fd); }
+    .viewer-mask-ft-btn.is-done { color: var(--status-success-text, #6ee7b7); }
+    .viewer-mask-ft-btn.is-done:hover { background: var(--status-success-subtle, rgba(16,185,129,0.2)); }
+    .viewer-mask-ft-divider { width: 1px; height: 18px; margin: 0 2px; background: var(--border-subtle, #222c3f); }
   `
   const element = document.createElement('div')
   element.style.height = '100%'
@@ -175,36 +217,108 @@ export function mountViewer(host, source, translate = text => text) {
   const dispose = render(() => <ViewerPage source={source} initialRouteState={{ index: source.initialIndex || 0 }} onRegisterApi={(api) => { viewerApi = api }} />, element)
   const originals = new WeakMap()
   const attrOriginals = new WeakMap()
-  const localize = () => {
-    const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT)
-    while (walker.nextNode()) {
-      const node = walker.currentNode
-      const previous = originals.get(node)
-      const original = previous && node.textContent === previous.translated ? previous.original : node.textContent
-      const translated = translate(original)
-      originals.set(node, { original, translated })
-      if (node.textContent !== translated) node.textContent = translated
+  const TRANSLATABLE_ATTRS = ['title', 'placeholder', 'aria-label']
+  let activeTranslate = typeof translate === 'function' ? translate : null
+  let observer = null
+
+  const localizeTextNode = (node) => {
+    const previous = originals.get(node)
+    const current = node.textContent
+    const original = previous && current === previous.translated ? previous.original : current
+    const translated = activeTranslate ? activeTranslate(original) : original
+    originals.set(node, { original, translated })
+    if (current !== translated) node.textContent = translated
+  }
+  const localizeElementAttrs = (el, attrs = TRANSLATABLE_ATTRS) => {
+    let saved = attrOriginals.get(el)
+    for (const attr of attrs) {
+      if (!el.hasAttribute(attr)) continue
+      if (!saved) {
+        saved = {}
+        attrOriginals.set(el, saved)
+      }
+      const current = el.getAttribute(attr) || ''
+      const prev = saved[attr]
+      const original = prev && current === prev.translated ? prev.original : current
+      const translated = activeTranslate ? activeTranslate(original) : original
+      saved[attr] = { original, translated }
+      if (current !== translated) el.setAttribute(attr, translated)
     }
-    element.querySelectorAll('[title], [placeholder], [aria-label]').forEach((el) => {
-      const saved = attrOriginals.get(el) || {}
-      attrOriginals.set(el, saved)
-      for (const attr of ['title', 'placeholder', 'aria-label']) {
-        if (!el.hasAttribute(attr)) continue
-        const current = el.getAttribute(attr) || ''
-        const prev = saved[attr]
-        const original = prev && current === prev.translated ? prev.original : current
-        const translated = translate(original)
-        saved[attr] = { original, translated }
-        if (current !== translated) el.setAttribute(attr, translated)
+  }
+  const localizeSubtree = (root) => {
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT)
+    while (walker.nextNode()) {
+      localizeTextNode(walker.currentNode)
+    }
+    if (root.nodeType === 1) {
+      localizeElementAttrs(root)
+      root.querySelectorAll('[title], [placeholder], [aria-label]').forEach((el) => {
+        localizeElementAttrs(el)
+      })
+    }
+  }
+
+  const attachObserver = () => {
+    if (observer) return
+    observer = new MutationObserver((records) => {
+      if (!activeTranslate) return
+      try {
+        for (const record of records) {
+          if (record.type === 'characterData') {
+            if (record.target.nodeType === 3 && record.target.isConnected) {
+              localizeTextNode(record.target)
+            }
+          } else if (record.type === 'attributes') {
+            if (record.target.nodeType === 1 && record.attributeName && record.target.isConnected) {
+              localizeElementAttrs(record.target, [record.attributeName])
+            }
+          } else if (record.type === 'childList') {
+            for (const added of record.addedNodes) {
+              if (!added.isConnected) continue
+              if (added.nodeType === 3) localizeTextNode(added)
+              else if (added.nodeType === 1) localizeSubtree(added)
+            }
+          }
+        }
+      } finally {
+        observer?.takeRecords()
       }
     })
+    observer.observe(element, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: TRANSLATABLE_ATTRS })
   }
-  const observer = new MutationObserver(localize)
-  observer.observe(element, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['title', 'placeholder', 'aria-label'] })
-  localize()
+
+  const detachObserver = () => {
+    if (!observer) return
+    observer.disconnect()
+    observer = null
+  }
+
+  const applyTranslate = (nextTranslate) => {
+    const nextFn = typeof nextTranslate === 'function' ? nextTranslate : null
+    const wasActive = Boolean(activeTranslate)
+    activeTranslate = nextFn
+    if (activeTranslate) {
+      localizeSubtree(element)
+      observer?.takeRecords()
+      attachObserver()
+    } else {
+      detachObserver()
+      if (wasActive) {
+        localizeSubtree(element)
+      }
+    }
+  }
+
+  if (activeTranslate) {
+    applyTranslate(activeTranslate)
+  }
+
   return {
-    dispose: () => { observer.disconnect(); dispose(); shadow.replaceChildren() },
+    dispose: () => { detachObserver(); dispose(); shadow.replaceChildren() },
+    setTranslate: (nextTranslate) => applyTranslate(nextTranslate),
     updateAnnotations: (nextAnnotations) => viewerApi?.updateAnnotations?.(nextAnnotations),
+    focusTarget: (target) => viewerApi?.focusTarget?.(target) === true,
+    setIssues: (nextIssues) => viewerApi?.setIssues?.(nextIssues),
     getEditState: () => viewerApi?.getEditState(),
     savePendingChanges: async () => (await viewerApi?.savePendingChanges()) === true,
   }

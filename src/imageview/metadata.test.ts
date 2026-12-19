@@ -58,11 +58,32 @@ describe('ImageView filename order and CVAT frame identity', () => {
     expect(result.warning).toContain('Track');
     expect(result.annotations.images['1'].boxes).toEqual([]);
   });
-  it('reports missing names and ignores non-rectangle and outside annotations', () => {
+  it('reports missing names, maps valid masks with pixel bounds, and ignores malformed, unsupported, and outside annotations', () => {
     const payload = fixture(); delete payload.meta.frames[0].name;
-    payload.annotations.shapes!.push({ frame: 3, type: 'mask', label_id: 3, points: [0, 1, 2, 3, 4] }, { frame: 3, type: 'rectangle', outside: true, label_id: 3, points: [1, 2, 3, 4] });
+    payload.annotations.shapes!.push(
+      { id: 91, frame: 3, type: 'mask', label_id: 3, points: [0, 4, 2, 3, 5, 6] },
+      { frame: 3, type: 'mask', label_id: 3, points: [10, 20, 10, 20] },
+      { frame: 3, type: 'polygon', label_id: 3, points: [0, 0, 5, 5] },
+      { frame: 3, type: 'rectangle', outside: true, label_id: 3, points: [1, 2, 3, 4] },
+    );
     const result = mapViewerPayload(payload);
     expect(result.warning).toContain('tên');
-    expect(result.annotations.images['3'].boxes).toHaveLength(1);
+    expect(result.supportsMask).toBe(true);
+    expect(result.annotations.images['3'].boxes).toHaveLength(2);
+    expect(result.annotations.images['3'].boxes[1]).toMatchObject({
+      serverShapeId: 91,
+      shapeType: 'mask',
+      maskRle: [0, 4],
+      label: 'car',
+      xtl: 2,
+      ytl: 3,
+      xbr: 6,
+      ybr: 7,
+    });
+  });
+
+  it('sets supportsMask false for rectangle-only tasks', () => {
+    const result = mapViewerPayload(fixture());
+    expect(result.supportsMask).toBe(false);
   });
 });

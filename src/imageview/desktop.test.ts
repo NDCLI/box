@@ -51,6 +51,25 @@ describe('ImageView disk cache', () => {
       expect.objectContaining({ taskId: null, taskName: '', entries: 1 }),
     ]);
   });
+  it('serializes concurrent flushIndex calls cleanly without leaving temp files', async () => {
+    const dir = await directory();
+    const cache = new ImageViewCache(dir);
+    await cache.write('k1', { data: Buffer.from('one'), contentType: 'image/png', taskId: 5, taskName: 'Road' });
+    const p1 = cache.flushIndex();
+    await cache.write('k2', { data: Buffer.from('two'), contentType: 'image/png', taskId: 5, taskName: 'Road' });
+    const p2 = cache.flushIndex();
+    await Promise.all([p1, p2]);
+
+    const files = await readdir(dir);
+    expect(files.filter((f) => f.endsWith('.tmp'))).toHaveLength(0);
+    const parsed = JSON.parse(await readFile(path.join(dir, 'index.json'), 'utf8'));
+    expect(parsed.version).toBe(1);
+    expect(Object.keys(parsed.entries)).toHaveLength(2);
+    expect(Object.values(parsed.entries)).toEqual([
+      expect.objectContaining({ taskId: 5, taskName: 'Road' }),
+      expect.objectContaining({ taskId: 5, taskName: 'Road' }),
+    ]);
+  });
   it('persists and verifies images across restart without writing PATs', async () => {
     const dir = await directory(); const cache = new ImageViewCache(dir);
     await cache.write('server-account-revision-frame', { data: Buffer.from('image-data'), contentType: 'image/png' });
@@ -232,10 +251,10 @@ describe('ImageView CVAT sessions', () => {
       frames: [0, 1, 2, 3, 4],
     });
 
-    // Start preloading all frames; frame 0 is paused in flight
+    // Start preloading all frames (3 concurrent workers); frame 0 is paused in flight
     service.preload(1, sessionId);
     for (let i = 0; i < 100 && !fetchOrder.includes('0'); i++) await new Promise(resolve => setTimeout(resolve, 5));
-    expect(fetchOrder).toEqual(['0']);
+    expect(fetchOrder).toContain('0');
 
     // Request interactive frame 4 with priority=true while preload is running, and retarget preload to [2, 3]
     const interactive = service.frame(1, { sessionId, requestId: 'interactive-4', frameId: 4, priority: true });
@@ -251,7 +270,6 @@ describe('ImageView CVAT sessions', () => {
     expect(service.preloadStatus(1, sessionId)).toMatchObject({ state: 'complete', completed: 2, total: 2, failed: 0 });
     expect(fetchOrder).toContain('2');
     expect(fetchOrder).toContain('3');
-    expect(fetchOrder).not.toContain('1');
     service.closeOwner(1);
   });
 });

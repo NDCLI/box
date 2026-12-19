@@ -257,6 +257,7 @@ const english: Record<string, string> = {
   'Nhấn phím…': 'Press a key…',
   'Nhấn phím mới (Esc để hủy)': 'Press a key (Esc to cancel)',
   'Ctrl+Z Hoàn tác · Ctrl+Y Làm lại · Ctrl+V Dán · Ctrl+A Chọn tất cả · Esc Hủy': 'Ctrl+Z Undo · Ctrl+Y Redo · Ctrl+V Paste · Ctrl+A Select all · Esc Cancel',
+  'Ctrl+S Lưu CVAT · Ctrl+Z Hoàn tác · Ctrl+Y Làm lại · Ctrl+V Dán · Ctrl+A Chọn tất cả · Esc Hủy': 'Ctrl+S Save CVAT · Ctrl+Z Undo · Ctrl+Y Redo · Ctrl+V Paste · Ctrl+A Select all · Esc Cancel',
   'Thanh công cụ xem ảnh': 'Image viewer toolbar',
   'Điều hướng ảnh': 'Image navigation',
   'Thu phóng': 'Zoom controls',
@@ -271,6 +272,94 @@ const english: Record<string, string> = {
   'Không tải được ảnh.': 'Unable to load image.',
   'Khóa Job: Không chọn': 'Lock Job: None',
   'Khóa chỉnh sửa theo Job': 'Lock editing to Job',
+  'Lưu': 'Save',
+  'Đang lưu…': 'Saving…',
+  'Đang lưu lên CVAT': 'Saving to CVAT',
+  'Đang đồng bộ lên CVAT…': 'Syncing to CVAT…',
+  'Lưu thay đổi lên CVAT (Ctrl+S)': 'Save changes to CVAT (Ctrl+S)',
+  'Không có thay đổi chưa lưu.': 'No unsaved changes.',
+  'Đã cập nhật annotation mới từ CVAT.': 'Updated latest annotations from CVAT.',
+  'Tự động lưu (phút)': 'Auto-save (minutes)',
+  'Khoảng thời gian tự động đồng bộ lên CVAT (0 = chỉ lưu khi nhấn Ctrl+S)': 'Auto-sync interval to CVAT (0 = manual Ctrl+S only)',
+  'Lọc ẩn nhanh theo nhãn': 'Quick label visibility filter',
+  'Nhãn:': 'Labels:',
+  'Hiện hết': 'Show all',
+  'Hiện lại tất cả nhãn đang ẩn': 'Show all hidden labels',
+  'Hiện tất cả nhãn': 'Show all labels',
+  'Frame này đang bị khóa, không thể đặt điểm vẽ tại đây.': 'This frame is locked; cannot place draw point here.',
+  'Mở rộng thanh bên (Ctrl+B)': 'Expand sidebar (Ctrl+B)',
+  'Thu gọn thanh bên (Ctrl+B)': 'Collapse sidebar (Ctrl+B)',
+  'Box & Trùng lặp (Ctrl+1)': 'Box & Duplicates (Ctrl+1)',
+  'ANPR biển số (Ctrl+2)': 'ANPR Plates (Ctrl+2)',
+  'ImageView (Ctrl+4)': 'ImageView (Ctrl+4)',
+  'Đang mở ImageView…': 'Opening ImageView…',
+  'Không cài được bản cập nhật.': 'Unable to install the update.',
+  'Nhập nhanh Task ID': 'Quick Task ID input',
+  'ID / link Task': 'Task ID / URL',
+  'Chọn Task từ danh sách': 'Choose Task from list',
+  'Nhập nhanh Job ID': 'Quick Job ID input',
+  'ID hoặc link Job': 'Job ID or URL',
+  'Chọn Job từ danh sách': 'Choose Job from list',
+  'Nhập hoặc chọn Task ID hợp lệ.': 'Enter or choose a valid Task ID.',
+  'Nhập hoặc chọn Job ID hợp lệ.': 'Enter or choose a valid Job ID.',
+  'Đang lấy thông tin Task...': 'Fetching Task info...',
+  'Đang tải Job...': 'Loading Job...',
+  'Cấu hình Loại trừ Box': 'Box exclusion settings',
+  'Các Nhãn loại trừ khỏi tổng số đếm': 'Labels excluded from total count',
+  'Cuộn để zoom · Kéo để di chuyển · Chưa chọn = giữ · Đỏ = xóa': 'Scroll to zoom · Drag to pan · Unselected = keep · Red = delete',
+  'Cuộn chuột để zoom, kéo để di chuyển khi đang zoom': 'Scroll to zoom, drag to pan while zoomed',
+  'Xóa mask chỉ dùng được khi mở Job hoặc Task CVAT trên bản desktop.': 'Mask deletion is available only for an open CVAT Job or Task in the desktop app.',
+  'Xóa box chỉ dùng được khi mở một Job hoặc Task CVAT trên bản desktop.': 'Box deletion is available only for an open CVAT Job or Task in the desktop app.',
+  'Chỉ hỗ trợ xóa Shape có ID server từ CVAT (không hỗ trợ Track hoặc ZIP).': 'Only Shapes with CVAT server IDs can be deleted (Tracks and ZIP are not supported).',
+  'Chỉ được xóa Shape có ID server từ một CVAT Job hoặc Task; Track và dữ liệu ZIP không được hỗ trợ.': 'Only Shapes with server IDs from a CVAT Job or Task can be deleted; Tracks and ZIP data are not supported.',
+  'Tạo annotation CVAT chỉ được phép trên bản desktop.': 'Creating CVAT annotations is allowed only in the desktop app.',
+  'Cập nhật annotation CVAT chỉ được phép trên bản desktop.': 'Updating CVAT annotations is allowed only in the desktop app.',
+  'Job không có Task ID hợp lệ.': 'Job does not have a valid Task ID.',
+  'Job không thuộc Task đã chọn.': 'Job does not belong to the selected Task.',
+  'Hãy mở bản desktop CVAT Tools có ImageView.': 'Open the CVAT Tools desktop app with ImageView.',
+  'Box chưa có Shape ID CVAT hợp lệ để cập nhật.': 'Box does not have a valid CVAT Shape ID to update.',
+  'Tọa độ box cập nhật không hợp lệ.': 'Updated box coordinates are invalid.',
+  'ZIP không có XML hoặc ảnh được hỗ trợ.': 'The ZIP archive contains no supported XML or image files.',
+  'ZIP không có annotation XML; có thể xem ảnh trong ImageView.': 'The ZIP archive has no XML annotations; you can view images in ImageView.',
+  'Phiên ImageView đã đóng. Hãy mở lại Job.': 'ImageView session is closed. Reopen the Job.',
+  'Thiếu PAT CVAT.': 'Missing CVAT PAT.',
+  'Task/Job ID không hợp lệ.': 'Invalid Task/Job ID.',
+  'Danh sách frame không hợp lệ.': 'Invalid frame list.',
+  'Revision không hợp lệ.': 'Invalid revision.',
+  'Request ID không hợp lệ.': 'Invalid request ID.',
+  'Frame không thuộc phiên đang xem.': 'Frame does not belong to the active session.',
+  'Frame ngoài phạm vi Job.': 'Frame is outside the Job range.',
+  'CVAT không trả về dữ liệu ảnh hợp lệ.': 'CVAT did not return valid image data.',
+  'CVAT trả ảnh rỗng.': 'CVAT returned an empty image.',
+  'Cache đầy. Tăng giới hạn cache trong Cài đặt để lưu đủ Job.': 'Cache is full. Increase the cache limit in Settings to store the entire Job.',
+  'Cache phải từ 0.1 đến 150 GB.': 'Cache limit must be between 0.1 and 150 GB.',
+  'Thao tác cache không hợp lệ.': 'Invalid cache action.',
+  'Yêu cầu CVAT không hợp lệ.': 'Invalid CVAT request.',
+  'Chỉ cho phép PATCH tạo, cập nhật hoặc xóa Shape trong Job hoặc Task.': 'Only PATCH create, update, or delete of Shapes in a Job or Task is allowed.',
+  'Endpoint tạo/cập nhật/xóa Shape chỉ nhận PATCH.': 'The Shape create/update/delete endpoint accepts only PATCH.',
+  'Đang kiểm tra cập nhật…': 'Checking for updates…',
+  'Kiểm tra cập nhật chỉ dùng trong bản Windows chạy độc lập.': 'Update checks are available only in the standalone Windows app.',
+  'Tag phiên bản trên GitHub không hợp lệ.': 'Invalid version tag on GitHub.',
+  'Bản phát hành chưa có đủ gói cập nhật và checksum.': 'The release is missing update packages or checksums.',
+  'Không tải được bản cập nhật.': 'Unable to download the update.',
+  'Gói cập nhật không hợp lệ.': 'Invalid update package.',
+  'Gói cập nhật vượt kích thước dự kiến.': 'Update package exceeds expected size.',
+  'Checksum bản cập nhật không khớp.': 'Update checksum mismatch.',
+  'Thư mục app không hợp lệ.': 'Invalid application directory.',
+  'Đã tải bản vá; đang khởi động trình cập nhật.': 'Update downloaded; starting updater.',
+  'Không thể giải mã mask.': 'Unable to decode mask.',
+  'Chưa cấu hình Google OAuth Client ID.': 'Google OAuth Client ID is not configured.',
+  'Chưa đăng nhập Google Drive hoặc phiên đăng nhập đã hết hạn.': 'Not signed in to Google Drive or session expired.',
+  'Google OAuth không trả về access token hợp lệ.': 'Google OAuth did not return a valid access token.',
+  'Google OAuth không trả về access token.': 'Google OAuth did not return an access token.',
+  'Đang có một phiên đăng nhập Google Drive khác đang chờ xác nhận.': 'Another Google Drive sign-in is already waiting for confirmation.',
+  'Xác thực OAuth không hợp lệ (state hoặc code không khớp).': 'Invalid OAuth response (state or code mismatch).',
+  'Hết thời gian chờ đăng nhập Google Drive (3 phút).': 'Google Drive sign-in timed out (3 minutes).',
+  'Link hoặc ID thư mục Google Drive mặc định không hợp lệ.': 'Invalid default Google Drive folder URL or ID.',
+  'Link hoặc ID thư mục Google Drive không hợp lệ.': 'Invalid Google Drive folder URL or ID.',
+  'Tên file upload phải hợp lệ và kết thúc bằng .zip.': 'Upload filename must be valid and end with .zip.',
+  'Dữ liệu file .zip không hợp lệ hoặc trống.': 'ZIP file data is invalid or empty.',
+  'Windows không hỗ trợ mã hóa thông tin Google Drive trên thiết bị này.': 'Windows does not support Google Drive credential encryption on this device.',
 };
 
 const vietnamese: Record<string, string> = {
@@ -287,6 +376,17 @@ const vietnamese: Record<string, string> = {
   'Fast, visual, and secure annotation checks': 'Kiểm tra annotation nhanh, trực quan và bảo mật',
   'Language': 'Ngôn ngữ',
   'Built using React 19 + TypeScript + zip.js + Tailwind CSS': 'Xây dựng bằng React 19 + TypeScript + zip.js + Tailwind CSS',
+  'Desktop only': 'Chỉ bản Desktop',
+  'Default PAT': 'PAT mặc định',
+  'No PAT': 'Chưa có PAT',
+  'Offline ZIP': 'ZIP ngoại tuyến',
+  'Offline XML': 'XML ngoại tuyến',
+  '50% Overlap': '50% trùng nhau',
+  'SYSTEM / PREFERENCES': 'HỆ THỐNG / TÙY CHỌN',
+  'CVAT ANNOTATION QA': 'KIỂM TRA ANNOTATION CVAT',
+  'PROJECT / ANPR': 'DỰ ÁN / ANPR',
+  'PROJECT / DPM · SSEG': 'DỰ ÁN / DPM · SSEG',
+  'Projects': 'Danh mục công cụ',
 };
 
 function translateHistoryActionLabel(label: string): string {
@@ -361,6 +461,63 @@ const DYNAMIC_PATTERN_RULES: Array<[RegExp, (...args: string[]) => string]> = [
   [/^Đang tải Frame (.+)…$/, (_, f) => `Loading Frame ${f}…`],
   [/^Xem ảnh (.*)\. Dùng mũi tên trái và phải để chuyển ảnh\.$/, (_, name) => `Viewing image ${name}. Use left and right arrows to switch images.`],
   [/^Khóa · Ngoài Job #(\d+)$/, (_, id) => `Locked · Outside Job #${id}`],
+  [/^Lưu \((\d+)\)$/, (_, n) => `Save (${n})`],
+  [/^Lưu (\d+) thay đổi lên CVAT \(Ctrl\+S\)$/, (_, n) => `Save ${n} ${n === '1' ? 'change' : 'changes'} to CVAT (Ctrl+S)`],
+  [/^Có (\d+) thay đổi chưa lưu lên CVAT · Nhấn Ctrl\+S để lưu(?: \(tự động lưu mỗi (\d+) phút\))?$/, (_, n, mins) =>
+    `You have ${n} unsaved ${n === '1' ? 'change' : 'changes'} · Press Ctrl+S to save${mins ? ` (auto-save every ${mins} min)` : ''}`],
+  [/^Đã đồng bộ · Nhấn Ctrl\+S để lưu thủ công(?: \(tự động lưu mỗi (\d+) phút\))?$/, (_, mins) =>
+    `All changes synced · Press Ctrl+S to save manually${mins ? ` (auto-save every ${mins} min)` : ''}`],
+  [/^Đã đồng bộ (\d+) thay đổi lên CVAT\.$/, (_, n) => `Synced ${n} ${n === '1' ? 'change' : 'changes'} to CVAT.`],
+  [/^Tự động lưu: đã đồng bộ (\d+) thay đổi lên CVAT\.$/, (_, n) => `Auto-save: synced ${n} ${n === '1' ? 'change' : 'changes'} to CVAT.`],
+  [/^Đã vẽ box "(.+)" trên Frame (.+) \(nhấn Ctrl\+S để lưu\)\.$/, (_, label, f) => `Drew "${label}" box on Frame ${f} (press Ctrl+S to save).`],
+  [/^Frame này nằm ngoài Job #(\d+), không thể đặt điểm vẽ tại đây\.$/, (_, id) => `This frame is outside Job #${id}; cannot place draw point here.`],
+  [/^(Hiện|Ẩn) nhãn (.+)$/, (_, action, name) => `${action === 'Hiện' ? 'Show' : 'Hide'} label ${name}`],
+  [/^Bấm để (hiện lại|ẩn nhanh) nhãn "(.+)"$/, (_, action, name) => `Click to ${action === 'hiện lại' ? 'show' : 'hide'} label "${name}"`],
+  [/^-- Chọn từ danh sách \((\d+)\) --$/, (_, n) => `-- Select from list (${n}) --`],
+  [/^Đang tải metadata Task \((\d+)\/(\d+)\)\.\.\.$/, (_, a, b) => `Loading Task metadata (${a}/${b})...`],
+  [/^Đang tải Job (\d+)\/(\d+) \(#(\d+)\)( \(từ cache\))?\.\.\.$/, (_, a, b, id, cached) => `Loading Job ${a}/${b} (#${id})${cached ? ' (cached)' : ''}...`],
+  [/^Lọc theo vùng Frame \(Giới hạn: (.+) - (.+)\)$/, (_, a, b) => `Filter by frame range (limits: ${a}–${b})`],
+  [/^Danh sách trùng lặp \((\d+)\)$/, (_, n) => `Duplicate list (${n})`],
+  [/^Lọc từ (\d+)$/, (_, n) => `Filtered from ${n}`],
+  [/^Xóa box đã chọn \((\d+)\)$/, (_, n) => `Delete selected boxes (${n})`],
+  [/^(\d+) box trùng$/, (_, n) => `${n} duplicate ${n === '1' ? 'box' : 'boxes'}`],
+  [/^Trang (\d+) \/ (\d+)$/, (_, a, b) => `Page ${a} / ${b}`],
+  [/^Preview: Frame (.+)$/, (_, f) => `Preview: Frame ${f}`],
+  [/^Preview Frame (.+)$/, (_, f) => `Preview Frame ${f}`],
+  [/^Kích thước: (.+) × (.+) px$/, (_, w, h) => `Resolution: ${w} × ${h} px`],
+  [/^Đã xóa (\d+) Shape trên CVAT\. Bản sao đã lưu tại (.+?)( \(nhóm đang xem\))?\.$/, (_, n, p, grp) =>
+    `Deleted ${n} ${n === '1' ? 'Shape' : 'Shapes'} in CVAT. Backup saved at ${p}${grp ? ' (current group)' : ''}.`],
+  [/^Đã xóa (\d+) Shape trên CVAT nhưng chưa cập nhật được giao diện: (.+)\. Hãy bấm Tải lại Job\.$/, (_, n, err) =>
+    `Deleted ${n} ${n === '1' ? 'Shape' : 'Shapes'} in CVAT, but failed to refresh UI: ${translate(err, 'en')}. Click Refresh Job.`],
+  [/^Đã xóa Mask #(\d+) \((.+)\) trên CVAT\. Bản sao đã lưu tại (.+)\.$/, (_, id, lbl, p) =>
+    `Deleted Mask #${id} (${lbl}) in CVAT. Backup saved at ${p}.`],
+  [/^Dữ liệu Shape #(\d+) đã thay đổi trên CVAT\. Hãy tải lại trước khi xóa\.$/, (_, id) =>
+    `Shape #${id} changed on CVAT. Reload before deleting.`],
+  [/^CVAT chỉ tạo được (\d+)\/(\d+) box\. Hãy tải lại để kiểm tra\.$/, (_, a, b) =>
+    `CVAT created only ${a}/${b} boxes. Reload to verify.`],
+  [/^CVAT chỉ cập nhật được (\d+)\/(\d+) box\. Hãy tải lại để kiểm tra\.$/, (_, a, b) =>
+    `CVAT updated only ${a}/${b} boxes. Reload to verify.`],
+  [/^Frame "(.+)" không có Frame ID CVAT hợp lệ\.$/, (_, name) => `Frame "${name}" does not have a valid CVAT Frame ID.`],
+  [/^File XML không hợp lệ hoặc bị lỗi cú pháp: ([\s\S]+)$/, (_, err) => `Invalid XML file or syntax error: ${err}`],
+  [/^Không thể đọc tệp ZIP \(Lỗi: ([\s\S]+)\)\.\s*💡 Mẹo: Tệp tin ZIP có thể bị hỏng\.$/, (_, err) =>
+    `Unable to read ZIP archive (Error: ${err}).\n💡 Tip: The ZIP file may be corrupted.`],
+  [/^Không xác thực được quyền đọc CVAT \((\d+)\)\.$/, (_, code) => `Unable to verify CVAT read permission (${code}).`],
+  [/^Không tải được ảnh CVAT \((\d+)\)\.$/, (_, code) => `Unable to load CVAT image (${code}).`],
+  [/^Không kiểm tra được cập nhật \(HTTP (\d+)\)\.$/, (_, code) => `Unable to check for updates (HTTP ${code}).`],
+  [/^Bạn đang dùng phiên bản mới nhất \((.+)\)\.$/, (_, v) => `You are on the latest version (${v}).`],
+  [/^Bạn đang dùng phiên bản mới nhất\.$/, () => 'You are on the latest version.'],
+  [/^Đang tải và cài đặt phiên bản (.+), ứng dụng sẽ tự khởi động lại…$/, (_, v) =>
+    `Downloading and installing version ${v}, the app will restart automatically…`],
+  [/^Không khởi động được trình cập nhật\. Nhật ký: (.+)$/, (_, p) => `Unable to launch updater. Log: ${p}`],
+  [/^Đăng nhập Google Drive thất bại: (.+)$/, (_, d) => `Google Drive sign-in failed: ${d}`],
+  [/^Không thể làm mới token Google Drive(?:: (.+)| \(HTTP (\d+)\)\.)?$/, (_, d, c) =>
+    d ? `Unable to refresh Google Drive token: ${d}` : c ? `Unable to refresh Google Drive token (HTTP ${c}).` : 'Unable to refresh Google Drive token.'],
+  [/^Không thể đổi mã xác thực Google(?:: (.+)| \(HTTP (\d+)\)\.)?$/, (_, d, c) =>
+    d ? `Unable to exchange Google auth code: ${d}` : c ? `Unable to exchange Google auth code (HTTP ${c}).` : 'Unable to exchange Google auth code.'],
+  [/^Không thể kiểm tra file trùng trên Google Drive(?:: (.+)| \(HTTP (\d+)\)\.)?$/, (_, d, c) =>
+    d ? `Unable to check existing file on Google Drive: ${d}` : c ? `Unable to check existing file on Google Drive (HTTP ${c}).` : 'Unable to check existing file on Google Drive.'],
+  [/^Không thể tải file lên Google Drive(?:: (.+)| \(HTTP (\d+)\)\.)?$/, (_, d, c) =>
+    d ? `Unable to upload file to Google Drive: ${d}` : c ? `Unable to upload file to Google Drive (HTTP ${c}).` : 'Unable to upload file to Google Drive.'],
 ];
 
 function translateDynamic(source: string): string {
@@ -434,11 +591,20 @@ function translateDynamic(source: string): string {
     .replace(/^Không thể xác minh thao tác xóa \((.+)\)\. Hãy tải lại Job; không tự gửi lại lệnh\.$/, 'Unable to verify the deletion ($1). Reload the Job; the request was not retried.');
 }
 
+function translateVietnamese(source: string): string {
+  if (vietnamese[source]) return vietnamese[source];
+  const excludeMatch = source.match(/^Exclude: (\d+)$/);
+  if (excludeMatch) return `Loại trừ: ${excludeMatch[1]}`;
+  const removeMatch = source.match(/^Remove (.+)$/);
+  if (removeMatch) return `Xóa ${removeMatch[1]}`;
+  return source;
+}
+
 export function translate(source: string, locale: Locale): string {
   const cache = translateCaches[locale];
   const cached = cache.get(source);
   if (cached !== undefined) return cached;
-  const result = locale === 'en' ? translateDynamic(source) : (vietnamese[source] ?? source);
+  const result = locale === 'en' ? translateDynamic(source) : translateVietnamese(source);
   if (cache.size >= TRANSLATE_CACHE_MAX_SIZE) {
     const oldestKey = cache.keys().next().value;
     if (oldestKey !== undefined) cache.delete(oldestKey);

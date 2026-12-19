@@ -10,6 +10,7 @@ import {
   type CvatUpdateShapeInput,
 } from '../utils/cvatApi';
 import { mapViewerPayload, sortByImageName, type ViewerPayload } from './metadata';
+import { buildCvatMaskPoints } from '../utils/maskRle';
 import type { CVATBox, CVATDataset } from '../types';
 import { createImageQueue } from './queue';
 import type {
@@ -114,10 +115,15 @@ export function cvatSessionRequest(connection: Extract<CvatConnection, { mode: '
 }
 
 function shapeToViewerBox(shape: CvatShape, labelName: string): ViewerBox {
-  const [xtl = 0, ytl = 0, xbr = 0, ybr = 0] = shape.points ?? [];
+  const isMask = shape.type === 'mask' && Array.isArray(shape.points) && shape.points.length >= 5;
+  const [xtl = 0, ytl = 0, right = 0, bottom = 0] = isMask ? shape.points.slice(-4) : (shape.points ?? []);
+  const xbr = isMask ? right + 1 : right;
+  const ybr = isMask ? bottom + 1 : bottom;
   const id = Number.isInteger(shape.id) ? shape.id : undefined;
   return {
     serverShapeId: id,
+    shapeType: isMask ? 'mask' : 'rectangle',
+    maskRle: isMask ? shape.points.slice(0, -4) : undefined,
     label: labelName,
     labelId: shape.label_id,
     xtl,
@@ -139,11 +145,38 @@ function shapeToViewerBox(shape: CvatShape, labelName: string): ViewerBox {
   };
 }
 
+function buildShapeTypeAndPoints(input: {
+  shapeType?: string;
+  maskRle?: number[];
+  xtl: number;
+  ytl: number;
+  xbr: number;
+  ybr: number;
+}): { type: string; points: number[] } {
+  if (input.shapeType === 'mask' && Array.isArray(input.maskRle) && input.maskRle.length > 0) {
+    return {
+      type: 'mask',
+      points: buildCvatMaskPoints({
+        xtl: input.xtl,
+        ytl: input.ytl,
+        xbr: input.xbr,
+        ybr: input.ybr,
+        maskRle: input.maskRle,
+      }),
+    };
+  }
+  return {
+    type: 'rectangle',
+    points: [input.xtl, input.ytl, input.xbr, input.ybr],
+  };
+}
+
 function viewerBoxToCvatBox(box: ViewerBox, index = 0): CVATBox {
   return {
     id: String(box.serverShapeId ?? `viewer-${index}`),
     label: box.label,
-    shapeType: 'rectangle',
+    shapeType: box.shapeType ?? 'rectangle',
+    maskRle: box.maskRle,
     labelId: box.labelId,
     serverShapeId: box.serverShapeId,
     annotationKind: 'shape',
@@ -201,11 +234,12 @@ export async function createCvatSource(
     if (validTargets.length === 0) {
       return { createdCount: 0, createdBoxesByKey: {} };
     }
+    const shapeGeom = buildShapeTypeAndPoints(box);
     const shapes: CvatCreateShapeInput[] = validTargets.map(target => ({
       label_id: labelId!,
       frame: target.frameId!,
-      type: 'rectangle',
-      points: [box.xtl, box.ytl, box.xbr, box.ybr],
+      type: shapeGeom.type,
+      points: [...shapeGeom.points],
       occluded: box.occluded ?? false,
       z_order: box.zOrder ?? 0,
       group: box.group ?? 0,
@@ -225,7 +259,7 @@ export async function createCvatSource(
     return { createdCount: created.length, createdBoxesByKey };
   };
 
-  const createBox = async ({ targetImage, label, labelId, xtl, ytl, xbr, ybr }: CreateBoxRequest): Promise<CreateBoxResult> => {
+  const createBox = async ({ targetImage, label, labelId, shapeType, maskRle, xtl, ytl, xbr, ybr }: CreateBoxRequest): Promise<CreateBoxResult> => {
     if (!Number.isInteger(targetImage.frameId) || targetImage.frameId! < 0) {
       throw new Error('Frame hiện tại không có Frame ID CVAT hợp lệ.');
     }
@@ -235,11 +269,12 @@ export async function createCvatSource(
     if (![xtl, ytl, xbr, ybr].every(Number.isFinite) || xbr <= xtl || ybr <= ytl) {
       throw new Error('Tọa độ box vừa vẽ không hợp lệ.');
     }
+    const shapeGeom = buildShapeTypeAndPoints({ shapeType, maskRle, xtl, ytl, xbr, ybr });
     const shapes: CvatCreateShapeInput[] = [{
       label_id: labelId,
       frame: targetImage.frameId!,
-      type: 'rectangle',
-      points: [xtl, ytl, xbr, ybr],
+      type: shapeGeom.type,
+      points: shapeGeom.points,
       occluded: false,
       z_order: 0,
       group: 0,
@@ -252,7 +287,7 @@ export async function createCvatSource(
     return { box: shapeToViewerBox(created[0], label) };
   };
 
-  const updateBox = async ({ image, box, label, labelId, xtl, ytl, xbr, ybr }: UpdateBoxRequest): Promise<UpdateBoxResult> => {
+  const updateBox = async ({ image, box, label, labelId, shapeType, maskRle, xtl, ytl, xbr, ybr }: UpdateBoxRequest): Promise<UpdateBoxResult> => {
     if (!Number.isInteger(image.frameId) || image.frameId! < 0) {
       throw new Error(`Frame "${image.name}" không có Frame ID CVAT hợp lệ.`);
     }
@@ -273,12 +308,20 @@ export async function createCvatSource(
     if (![xtl, ytl, xbr, ybr].every(Number.isFinite) || xbr <= xtl || ybr <= ytl) {
       throw new Error('Tọa độ box cập nhật không hợp lệ.');
     }
+    const shapeGeom = buildShapeTypeAndPoints({
+      shapeType: shapeType ?? box.shapeType,
+      maskRle: maskRle ?? box.maskRle,
+      xtl,
+      ytl,
+      xbr,
+      ybr,
+    });
     const shapeInput: CvatUpdateShapeInput = {
       id: shapeId!,
       label_id: nextLabelId!,
       frame: image.frameId!,
-      type: 'rectangle',
-      points: [xtl, ytl, xbr, ybr],
+      type: shapeGeom.type,
+      points: shapeGeom.points,
       occluded: box.occluded ?? box.serverPayload?.occluded ?? false,
       z_order: box.zOrder ?? box.serverPayload?.z_order ?? 0,
       group: box.group ?? box.serverPayload?.group ?? 0,
@@ -297,7 +340,7 @@ export async function createCvatSource(
   const updateBoxes = async ({ items }: UpdateBoxesRequest): Promise<UpdateBoxesResult> => {
     if (items.length === 0) return { updated: [] };
     const resolvedLabels: string[] = [];
-    const shapeInputs: CvatUpdateShapeInput[] = items.map(({ image, box, label, labelId, xtl, ytl, xbr, ybr }) => {
+    const shapeInputs: CvatUpdateShapeInput[] = items.map(({ image, box, label, labelId, shapeType, maskRle, xtl, ytl, xbr, ybr }) => {
       if (!Number.isInteger(image.frameId) || image.frameId! < 0) {
         throw new Error(`Frame "${image.name}" không có Frame ID CVAT hợp lệ.`);
       }
@@ -319,12 +362,20 @@ export async function createCvatSource(
         throw new Error('Tọa độ box cập nhật không hợp lệ.');
       }
       resolvedLabels.push(nextLabel);
+      const shapeGeom = buildShapeTypeAndPoints({
+        shapeType: shapeType ?? box.shapeType,
+        maskRle: maskRle ?? box.maskRle,
+        xtl,
+        ytl,
+        xbr,
+        ybr,
+      });
       return {
         id: shapeId!,
         label_id: nextLabelId!,
         frame: image.frameId!,
-        type: 'rectangle',
-        points: [xtl, ytl, xbr, ybr],
+        type: shapeGeom.type,
+        points: shapeGeom.points,
         occluded: box.occluded ?? box.serverPayload?.occluded ?? false,
         z_order: box.zOrder ?? box.serverPayload?.z_order ?? 0,
         group: box.group ?? box.serverPayload?.group ?? 0,
@@ -365,11 +416,12 @@ export async function createCvatSource(
       if (!Number.isInteger(labelId)) {
         throw new Error(`Không tìm thấy Label ID cho nhãn "${box.label}".`);
       }
+      const shapeGeom = buildShapeTypeAndPoints(box);
       return {
         label_id: labelId!,
         frame: image.frameId!,
-        type: 'rectangle',
-        points: [box.xtl, box.ytl, box.xbr, box.ybr],
+        type: shapeGeom.type,
+        points: shapeGeom.points,
         occluded: box.occluded ?? box.serverPayload?.occluded ?? false,
         z_order: box.zOrder ?? box.serverPayload?.z_order ?? 0,
         group: box.group ?? box.serverPayload?.group ?? 0,

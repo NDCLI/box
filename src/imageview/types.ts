@@ -14,6 +14,7 @@ export interface ViewerLabelOption {
   id: number;
   name: string;
   color?: string;
+  type?: string;
 }
 
 export interface ViewerJobRange {
@@ -26,6 +27,8 @@ export interface ViewerJobRange {
 export interface ViewerBox {
   localId?: string;
   serverShapeId?: number;
+  shapeType?: string;
+  maskRle?: number[];
   label: string;
   labelId?: number;
   xtl: number;
@@ -61,6 +64,8 @@ export interface CreateBoxRequest {
   targetImage: ViewerImage;
   label: string;
   labelId: number;
+  shapeType?: string;
+  maskRle?: number[];
   xtl: number;
   ytl: number;
   xbr: number;
@@ -76,6 +81,8 @@ export interface UpdateBoxRequest {
   box: ViewerBox;
   label?: string;
   labelId?: number;
+  shapeType?: string;
+  maskRle?: number[];
   xtl: number;
   ytl: number;
   xbr: number;
@@ -118,6 +125,7 @@ export interface ViewerSource {
   annotations: { labels: Record<string, string>; images: Record<string, ViewerAnnotation>; jobId?: number };
   labelOptions?: ViewerLabelOption[];
   jobs?: ViewerJobRange[];
+  supportsMask?: boolean;
   warning?: string;
   initialIndex?: number;
   onIndexChange?: (index: number) => void;
@@ -139,9 +147,33 @@ export interface ViewerEditState {
   revision: object;
 }
 
+export interface ViewerFocusMaskOverlayItem {
+  id: string;
+  label: string;
+  color: string;
+  xtl: number;
+  ytl: number;
+  xbr: number;
+  ybr: number;
+  maskRle?: number[];
+  hatched?: boolean;
+}
+
+export interface ViewerFocusTarget {
+  frameId: number | string;
+  frameName?: string;
+  bounds: { xtl: number; ytl: number; xbr: number; ybr: number };
+  boxIds?: number[];
+  paddingPx?: number;
+  maskOverlay?: ViewerFocusMaskOverlayItem[];
+  summaryLabel?: string;
+}
+
 export interface ViewerHandle {
   getEditState?: () => ViewerEditState | undefined;
   savePendingChanges?: () => Promise<boolean>;
+  focusTarget?: (target: ViewerFocusTarget) => boolean;
+  setTranslate?: (translate?: ((text: string) => string) | null) => void;
   dispose(): void;
   updateAnnotations?: (annotations: ViewerSource['annotations']) => void;
 }

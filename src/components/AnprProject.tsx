@@ -12,6 +12,33 @@ function splitRows(boxes:Box[]){if(boxes.length<6)return{rows:[byX(boxes)],two:f
 const platePattern=/^\d{2,3}[가거고구나너노누다더도두라러로루마머모무버보부서소수어오우저조주아바사자배하허]\d{4}$/;
 function inspect(frames:CVATFrameData[]){let boxes=0,two=0,gt=0;const issues:Issue[]=[];for(const frame of frames){const name=frame.name||'',stem=name.split('/').pop()!.replace(/\.[A-Za-z0-9]+$/,'').replace(/-\d+$/,''),hasGt=platePattern.test(stem);if(hasGt)gt++;const bs=frame.boxes.filter(b=>b.annotationKind!=='track'&&!b.outside).map(b=>({l:b.label,x1:b.xtl,y1:b.ytl,x2:b.xbr,y2:b.ybr}));boxes+=bs.length;const flags:string[]=[];if(!bs.length)flags.push('Ảnh chưa có box');const good=(b:Box)=>!!b.l&&[b.x1,b.y1,b.x2,b.y2].every(Number.isFinite)&&b.x1>=0&&b.y1>=0&&b.x2>b.x1&&b.y2>b.y1&&(!frame.width||b.x2<=frame.width)&&(!frame.height||b.y2<=frame.height);if(bs.some(b=>!good(b)))flags.push('Box thiếu nhãn hoặc tọa độ không hợp lệ');const seen=new Set<string>(),dups=new Set<string>();for(const b of bs){const k=JSON.stringify([b.l,b.x1,b.y1,b.x2,b.y2]);if(seen.has(k))dups.add(b.l);seen.add(k)}if(dups.size)flags.push(`Box trùng vị trí: ${[...dups].join(', ')}`);const plates=bs.filter(b=>b.l==='_lp_kor');if(bs.length&&!plates.length)flags.push('Thiếu khung biển số _lp_kor');if(plates.length>1)flags.push('Có nhiều khung biển số _lp_kor');const unknown=bs.filter(b=>!b.l.startsWith('_')&&!(b.l in chars));if(unknown.length)flags.push(`Nhãn chưa ánh xạ: ${[...new Set(unknown.map(b=>b.l))].join(', ')}`);let ch=bs.filter(b=>b.l in chars&&good(b));if(plates.length===1&&good(plates[0])){const p=plates[0],outside=ch.filter(b=>b.x1<p.x1-1||b.y1<p.y1-1||b.x2>p.x2+1||b.y2>p.y2+1);if(outside.length)flags.push('Box ký tự vượt khung biển số');ch=ch.filter(b=>{const x=(b.x1+b.x2)/2,y=(b.y1+b.y2)/2;return x>=p.x1-1&&x<=p.x2+1&&y>=p.y1-1&&y<=p.y2+1})}if(plates.length&&!ch.length)flags.push('Có khung biển số nhưng thiếu box ký tự');const digits=ch.filter(b=>!isHangul(b)),hangulCount=ch.length-digits.length;if(ch.length&&(digits.length<6||digits.length>7))flags.push(`Số box chữ số là ${digits.length}, cần 6 hoặc 7`);outer:for(let i=0;i<ch.length;i++)for(let j=i+1;j<ch.length;j++){const a=ch[i],b=ch[j],iw=Math.min(a.x2,b.x2)-Math.max(a.x1,b.x1),ih=Math.min(a.y2,b.y2)-Math.max(a.y1,b.y1);if(iw>0&&ih>0&&iw*ih/((a.x2-a.x1)*(a.y2-a.y1)+(b.x2-b.x1)*(b.y2-b.y1)-iw*ih)>.5){flags.push('Box ký tự chồng lấn');break outer}}const{rows,two:twoRows}=splitRows(ch);if(twoRows)two++;const flat=rows.flat();if(hangulCount&&(hangulCount!==1||flat.findIndex(isHangul)!==digits.length-4))flags.push('Số lượng/vị trí chữ Hàn bất thường');let text=flat.map(b=>chars[b.l]).join('');if(!hangulCount&&(digits.length===6||digits.length===7)){if(twoRows&&!(rows[0].length===digits.length-4&&rows[1].length===4))flags.push('Cần kiểm tra cách chia biển số hai dòng');if(!twoRows){const ordered=byX(digits),gaps=ordered.slice(1).map((b,i)=>b.x1-ordered[i].x2);let widest=0;gaps.forEach((v,i)=>{if(v>gaps[widest])widest=i});if(widest!==digits.length-5)flags.push('Khoảng cách vị trí chữ Hàn bất thường')}text=text.slice(0,digits.length-4)+'_'+text.slice(digits.length-4)}if(hasGt){const expected=hangulCount?stem:stem.replace(/\D/g,''),actual=hangulCount?text:text.replace('_','');if(actual!==expected)flags.push([...actual].sort().join('')===[...expected].sort().join('')?'Thứ tự ký tự khác tên file':'Chuỗi đọc được khác tên file')}if(flags.length)issues.push({id:frame.id,name,text,flags})}return{images:frames.length,boxes,issues,two,gt}}
 
+const ANPR_FLAG_EN: Record<string, string> = {
+  'Ảnh chưa có box': 'No boxes on image',
+  'Box thiếu nhãn hoặc tọa độ không hợp lệ': 'Missing label or invalid box coordinates',
+  'Thiếu khung biển số _lp_kor': 'Missing _lp_kor plate box',
+  'Có nhiều khung biển số _lp_kor': 'Multiple _lp_kor plate boxes',
+  'Box ký tự vượt khung biển số': 'Character box outside plate box',
+  'Có khung biển số nhưng thiếu box ký tự': 'Plate box present without character boxes',
+  'Box ký tự chồng lấn': 'Overlapping character boxes',
+  'Số lượng/vị trí chữ Hàn bất thường': 'Unusual Hangul character count or position',
+  'Cần kiểm tra cách chia biển số hai dòng': 'Check two-line plate row split',
+  'Khoảng cách vị trí chữ Hàn bất thường': 'Unusual Hangul gap position',
+  'Thứ tự ký tự khác tên file': 'Character order differs from filename',
+  'Chuỗi đọc được khác tên file': 'Reconstructed text differs from filename',
+};
+
+function formatAnprFlag(flag: string, en: boolean): string {
+  if (!en) return flag;
+  if (ANPR_FLAG_EN[flag]) return ANPR_FLAG_EN[flag];
+  const dupMatch = flag.match(/^Box trùng vị trí: (.+)$/);
+  if (dupMatch) return `Duplicate box position: ${dupMatch[1]}`;
+  const unmappedMatch = flag.match(/^Nhãn chưa ánh xạ: (.+)$/);
+  if (unmappedMatch) return `Unmapped label: ${unmappedMatch[1]}`;
+  const digitMatch = flag.match(/^Số box chữ số là (\d+), cần 6 hoặc 7$/);
+  if (digitMatch) return `Digit box count is ${digitMatch[1]}, expected 6 or 7`;
+  return flag;
+}
+
 export function AnprProject({ locale, dataset }: { locale: Locale; dataset: CVATDataset | null }) {
   const [data, setData] = useState<ReturnType<typeof inspect> | null>(null);
   const [error, setError] = useState('');
@@ -59,7 +86,7 @@ export function AnprProject({ locale, dataset }: { locale: Locale; dataset: CVAT
       setQuery('');
       setFilter('');
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Không thể kiểm tra dataset');
+      setError(e instanceof Error ? e.message : (en ? 'Unable to inspect dataset.' : 'Không thể kiểm tra dataset'));
     }
   }, [dataset, start, end, bounds, en]);
 
@@ -75,8 +102,9 @@ export function AnprProject({ locale, dataset }: { locale: Locale; dataset: CVAT
   ) || [];
 
   const copy = () => {
+    const header = en ? 'Frame\tFilename\tReconstructed\tReview reason' : 'Frame\tTên file\tChuỗi đọc\tLý do';
     void navigator.clipboard
-      .writeText(['Frame\tTên file\tChuỗi đọc\tLý do', ...rows.map((r) => [r.id, r.name, r.text, r.flags.join('; ')].join('\t'))].join('\n'))
+      .writeText([header, ...rows.map((r) => [r.id, r.name, r.text, r.flags.map((f) => formatAnprFlag(f, en)).join('; ')].join('\t'))].join('\n'))
       .then(() => {
         setCopied(true);
         window.setTimeout(() => setCopied(false), 1800);
@@ -231,7 +259,7 @@ export function AnprProject({ locale, dataset }: { locale: Locale; dataset: CVAT
               >
                 <option value="">{en ? 'All issues' : 'Tất cả lý do'}</option>
                 {[...new Set(data.issues.flatMap((r) => r.flags))].map((f) => (
-                  <option key={f}>{f}</option>
+                  <option key={f} value={f}>{formatAnprFlag(f, en)}</option>
                 ))}
               </select>
 
@@ -272,7 +300,7 @@ export function AnprProject({ locale, dataset }: { locale: Locale; dataset: CVAT
                               key={f}
                               className="rounded border border-[var(--status-warning-border)] bg-[var(--status-warning-subtle)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--status-warning-text)]"
                             >
-                              {f}
+                              {formatAnprFlag(f, en)}
                             </span>
                           ))}
                         </div>
@@ -291,7 +319,7 @@ export function AnprProject({ locale, dataset }: { locale: Locale; dataset: CVAT
             <div className="border-t border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] px-4 py-2 text-[11px] text-[var(--text-secondary)]">
               <span className="dt-mono font-semibold text-[var(--text-primary)]">{rows.length.toLocaleString()}</span>{' '}
               {en
-                ? 'flagged images; TSV copies all filtered rows.'
+                ? `flagged images${rows.length > 500 ? ' (showing first 500)' : ''}; TSV copies all filtered rows.`
                 : `ảnh cần xem lại${rows.length > 500 ? ' (bảng hiển thị 500 ảnh đầu)' : ''}; TSV sao chép toàn bộ kết quả đã lọc.`}
             </div>
           </article>

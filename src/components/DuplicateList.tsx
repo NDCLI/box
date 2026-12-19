@@ -11,11 +11,29 @@ import {
   TableProperties,
   RotateCcw,
   Layers,
+  AlertCircle,
+  CheckCircle2,
+  MapPin,
+  Hash,
+  RefreshCw,
+  Loader2,
+  ShieldAlert,
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
-import { type CVATDataset, type CVATFrameData, type DuplicateGroup, type DetectionSettings, type DuplicateSelection } from '../types';
+import {
+  type CVATDataset,
+  type CVATFrameData,
+  type DuplicateGroup,
+  type DetectionSettings,
+  type DuplicateSelection,
+  type DuplicateGroupIssueSummary,
+  type IssueFilterMode,
+  type MatchedIssueItem,
+} from '../types';
 import { getLabelColor } from '../constants/colors';
 import { useLocale } from '../i18n/LocaleProvider';
+import IssueBadgePopover from './IssueBadgePopover';
+import { formatIssueTimestamp } from '../utils/issueMatching';
 
 type QuickViewBox = { x: number; y: number; width: number; height: number };
 
@@ -50,7 +68,18 @@ interface DuplicateListProps {
   quickReviewImageLoading: boolean;
   quickReviewImageError: string | null;
   quickReviewImageDimensions: { width: number; height: number } | null;
-  onOpenPreview: () => void;
+  onOpenPreview: (group?: DuplicateGroup) => void;
+  issuesEnabled?: boolean;
+  groupIssueMap?: Map<string, DuplicateGroupIssueSummary>;
+  issuesLoading?: boolean;
+  issuesError?: string | null;
+  issueFilter?: IssueFilterMode;
+  onIssueFilterChange?: (mode: IssueFilterMode) => void;
+  issueCounts?: { all: number; none: number; hasIssue: number };
+  loadingCommentIds?: Set<number>;
+  onRequestIssueComments?: (issueIds: number[]) => void;
+  onSelectGroupsWithoutIssue?: () => void;
+  onReloadIssues?: () => void;
 }
 
 export default function DuplicateList({
@@ -85,6 +114,17 @@ export default function DuplicateList({
   quickReviewImageError,
   quickReviewImageDimensions,
   onOpenPreview,
+  issuesEnabled = false,
+  groupIssueMap,
+  issuesLoading = false,
+  issuesError = null,
+  issueFilter = 'all',
+  onIssueFilterChange,
+  issueCounts,
+  loadingCommentIds,
+  onRequestIssueComments,
+  onSelectGroupsWithoutIssue,
+  onReloadIssues,
 }: DuplicateListProps) {
   const { locale } = useLocale();
   const vi = locale === 'vi';
@@ -105,6 +145,32 @@ export default function DuplicateList({
       .filter((box) => selectionByBoxId[box.id] === 'delete')
       .map((box) => box.id),
   ).size;
+
+  const selectedOpenIssueGroupsCount = issuesEnabled && groupIssueMap
+    ? duplicateGroups.filter((group) => {
+        const isTargeted = selectedGroupIds.includes(group.id) || group.boxes.some((b) => selectionByBoxId[b.id] === 'delete');
+        if (!isTargeted) return false;
+        const summary = groupIssueMap.get(group.id);
+        return Boolean(summary && (summary.openDirectCount > 0 || summary.openFrameCount > 0));
+      }).length
+    : 0;
+
+  const quickReviewIssueSummary = quickReviewGroup && groupIssueMap
+    ? groupIssueMap.get(quickReviewGroup.id)
+    : undefined;
+
+  useEffect(() => {
+    if (!quickReviewIssueSummary || !onRequestIssueComments) return;
+    const missing = [...quickReviewIssueSummary.directIssues, ...quickReviewIssueSummary.frameIssues]
+      .filter((item) => !item.issue.commentsLoaded)
+      .map((item) => item.issue.id);
+    if (missing.length > 0) onRequestIssueComments(missing);
+  }, [quickReviewGroup?.id, quickReviewIssueSummary, onRequestIssueComments]);
+
+  const showIssueColumn = issuesEnabled || Boolean(groupIssueMap && groupIssueMap.size > 0);
+  const selectableWithoutIssueCount = showIssueColumn && groupIssueMap
+    ? filteredDuplicateGroups.filter((g) => !groupIssueMap.get(g.id) || groupIssueMap.get(g.id)!.status === 'none').length
+    : 0;
 
   const quickReviewDeleteCount = quickReviewGroup
     ? quickReviewGroup.boxes.filter((box) => selectionByBoxId[box.id] === 'delete').length
@@ -228,7 +294,7 @@ export default function DuplicateList({
   const handleRowKeyDown = (event: React.KeyboardEvent, index: number, group: DuplicateGroup) => {
     if (event.key === 'Enter') {
       event.preventDefault();
-      if (selectedGroupId === group.id) onOpenPreview();
+      if (selectedGroupId === group.id) onOpenPreview(group);
       else onSelectGroup(group.id);
     } else if (event.key === ' ') {
       event.preventDefault();
@@ -302,14 +368,41 @@ export default function DuplicateList({
                 </button>
               </div>
 
+              {canDelete && showIssueColumn && onSelectGroupsWithoutIssue && (
+                <button
+                  type="button"
+                  onClick={onSelectGroupsWithoutIssue}
+                  disabled={selectableWithoutIssueCount === 0}
+                  className="dt-btn dt-btn-secondary dt-btn-sm"
+                  title={
+                    vi
+                      ? `Chọn nhanh ${selectableWithoutIssueCount} cặp đang lọc chưa có issue`
+                      : `Quick-select ${selectableWithoutIssueCount} filtered groups without issues`
+                  }
+                >
+                  {vi ? `Chọn chưa có issue (${selectableWithoutIssueCount})` : `Select unmarked (${selectableWithoutIssueCount})`}
+                </button>
+              )}
+
               {canDelete && (
                 <button
                   type="button"
                   onClick={onDeleteSelected}
                   disabled={deleteBoxCount === 0}
-                  className="dt-btn dt-btn-danger dt-btn-sm"
+                  className={`dt-btn dt-btn-danger dt-btn-sm ${selectedOpenIssueGroupsCount > 0 ? 'ring-1 ring-[var(--status-warning)]' : ''}`}
+                  title={
+                    selectedOpenIssueGroupsCount > 0
+                      ? (vi
+                          ? `Cảnh báo: ${selectedOpenIssueGroupsCount} nhóm đã chọn đang có issue mở`
+                          : `Warning: ${selectedOpenIssueGroupsCount} selected group(s) have open issues`)
+                      : undefined
+                  }
                 >
-                  <Trash2 className="h-3.5 w-3.5" />
+                  {selectedOpenIssueGroupsCount > 0 ? (
+                    <ShieldAlert className="h-3.5 w-3.5 text-[var(--status-warning-text)]" />
+                  ) : (
+                    <Trash2 className="h-3.5 w-3.5" />
+                  )}
                   Xóa box đã chọn ({deleteBoxCount})
                 </button>
               )}
@@ -328,41 +421,106 @@ export default function DuplicateList({
             />
           </div>
 
-          {/* Label filter chips */}
-          {labelBadges.length > 0 && (
-            <div className="space-y-1">
-              <div className="flex items-center justify-between text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                <span>LỌC THEO NHÃN (LABELS)</span>
-                <button
-                  type="button"
-                  onClick={onSelectAllLabels}
-                  className="text-[var(--accent-text)] hover:underline"
-                >
-                  Chọn tất cả
-                </button>
-              </div>
-              <div className="flex max-h-[64px] flex-wrap gap-1 overflow-y-auto pr-1">
-                {labelBadges.map(({ label, countInDuplicates }) => {
-                  const isSelected = selectedLabels.includes(label);
-                  const dotColor = getLabelColor(label, dataset);
-                  return (
-                    <button
-                      key={label}
-                      type="button"
-                      onClick={() => onLabelToggle(label)}
-                      className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-[11px] font-medium transition-colors ${
-                        isSelected
-                          ? 'border-[var(--accent-border)] bg-[var(--accent-subtle)] text-[var(--text-primary)]'
-                          : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-muted)] hover:text-[var(--text-primary)]'
-                      }`}
+          {/* Label filter chips + Quick ISSUE filter */}
+          {(labelBadges.length > 0 || showIssueColumn) && (
+            <div className="space-y-1.5">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                <div className="flex flex-wrap items-center gap-2">
+                  {labelBadges.length > 0 && <span>LỌC THEO NHÃN (LABELS)</span>}
+                  {showIssueColumn && onIssueFilterChange && issueCounts && (
+                    <div
+                      className="inline-flex items-center rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-0.5 font-medium normal-case tracking-normal"
+                      role="group"
+                      aria-label={vi ? 'Lọc nhanh theo issue' : 'Quick filter by issue'}
                     >
-                      <span className="h-2 w-2 rounded-full shrink-0" style={{ backgroundColor: dotColor }} />
-                      <span>{label}</span>
-                      <span className="dt-mono text-[10px] opacity-75">{countInDuplicates}</span>
-                    </button>
-                  );
-                })}
+                      {(
+                        [
+                          { id: 'all', label: vi ? 'Tất cả' : 'All', count: issueCounts.all },
+                          { id: 'none', label: vi ? 'Chưa có issue' : 'No issue', count: issueCounts.none },
+                          { id: 'has_issue', label: vi ? 'Đã có issue' : 'Has issue', count: issueCounts.hasIssue },
+                        ] as const
+                      ).map((opt) => {
+                        const active = issueFilter === opt.id;
+                        return (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onClick={() => onIssueFilterChange(opt.id)}
+                            className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-[10px] transition-colors ${
+                              active
+                                ? 'bg-[var(--accent-primary)] text-white font-semibold'
+                                : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                            }`}
+                          >
+                            <span>{opt.label}</span>
+                            <span className="dt-mono opacity-80">{opt.count}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                  {issuesLoading && (
+                    <span className="inline-flex items-center gap-1 normal-case tracking-normal text-[10px] font-normal text-[var(--text-muted)]">
+                      <Loader2 className="h-3 w-3 animate-spin" />
+                      {vi ? 'Đang tải issue…' : 'Loading issues…'}
+                    </span>
+                  )}
+                  {issuesError && !issuesLoading && (
+                    <span
+                      className="inline-flex items-center gap-1 normal-case tracking-normal text-[10px] font-medium text-[var(--status-warning-text)]"
+                      title={issuesError}
+                    >
+                      <AlertCircle className="h-3 w-3" />
+                      {vi ? 'Không tải được issue' : 'Issue load failed'}
+                      {onReloadIssues && (
+                        <button
+                          type="button"
+                          onClick={onReloadIssues}
+                          className="ml-0.5 rounded p-0.5 hover:bg-[var(--bg-surface-hover)]"
+                          title={vi ? 'Thử tải lại issue' : 'Retry loading issues'}
+                        >
+                          <RefreshCw className="h-2.5 w-2.5" />
+                        </button>
+                      )}
+                    </span>
+                  )}
+                </div>
+
+                {labelBadges.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={onSelectAllLabels}
+                    className="text-[var(--accent-text)] hover:underline"
+                  >
+                    Chọn tất cả
+                  </button>
+                )}
               </div>
+
+              {labelBadges.length > 0 && (
+                <div className="flex max-h-[64px] flex-wrap gap-1 overflow-y-auto pr-1">
+                  {labelBadges.map(({ label, countInDuplicates }) => {
+                    const isSelected = selectedLabels.includes(label);
+                    const dotColor = getLabelColor(label, dataset);
+                    return (
+                      <button
+                        key={label}
+                        type="button"
+                        onClick={() => onLabelToggle(label)}
+                        className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-[11px] font-medium transition-colors ${
+                          isSelected
+                            ? 'border-[var(--accent-border)] bg-[var(--accent-subtle)] text-[var(--text-primary)]'
+                            : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                        }`}
+                      >
+                        <span className="h-2 w-2 rounded-full shrink-0" style={{ backgroundColor: dotColor }} />
+                        <span>{label}</span>
+                        <span className="dt-mono text-[10px] opacity-75">{countInDuplicates}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
             </div>
           )}
         </div>
@@ -377,10 +535,11 @@ export default function DuplicateList({
                     {canDelete && <th className="w-8"></th>}
                     <th className="w-10">#</th>
                     <th>Frame</th>
-                    <th className="hidden xl:table-cell">{vi ? 'Tên ảnh' : 'Image'}</th>
+                    <th className="hidden 2xl:table-cell">{vi ? 'Tên ảnh' : 'Image'}</th>
                     <th>{vi ? 'Nhãn' : 'Labels'}</th>
                     <th className="text-right">Box</th>
                     <th className="text-right">IoU</th>
+                    {showIssueColumn && <th className="text-right">Issue</th>}
                   </tr>
                 </thead>
                 <tbody>
@@ -396,7 +555,7 @@ export default function DuplicateList({
                         tabIndex={0}
                         aria-selected={isSelected}
                         onClick={() => onSelectGroup(group.id)}
-                        onDoubleClick={() => { onSelectGroup(group.id); onOpenPreview(); }}
+                        onDoubleClick={() => { onSelectGroup(group.id); onOpenPreview(group); }}
                         onKeyDown={(e) => handleRowKeyDown(e, index, group)}
                         className={`cursor-pointer ${isSelected ? 'is-selected' : ''}`}
                       >
@@ -425,7 +584,7 @@ export default function DuplicateList({
                             </span>
                           )}
                         </td>
-                        <td className="hidden max-w-[160px] truncate text-xs text-[var(--text-secondary)] xl:table-cell" title={group.frameName}>
+                        <td className="hidden max-w-[140px] truncate text-xs text-[var(--text-secondary)] 2xl:table-cell" title={group.frameName}>
                           {group.frameName}
                         </td>
                         <td>
@@ -450,6 +609,17 @@ export default function DuplicateList({
                         <td className="dt-mono text-right text-xs text-[var(--text-secondary)]">
                           {group.overlapPercentage}%
                         </td>
+                        {showIssueColumn && (
+                          <td className="text-right whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
+                            <IssueBadgePopover
+                              summary={groupIssueMap?.get(group.id)}
+                              loading={issuesLoading}
+                              loadingCommentIds={loadingCommentIds}
+                              onRequestComments={onRequestIssueComments}
+                              vi={vi}
+                            />
+                          </td>
+                        )}
                       </tr>
                     );
                   })}
@@ -474,13 +644,13 @@ export default function DuplicateList({
                       }`}
                     >
                       <div className="flex items-center justify-between gap-2">
-                        <div className="flex items-center gap-1.5">
+                        <div className="flex items-center gap-1.5 min-w-0">
                           {canDelete && (
                             <button
                               type="button"
                               aria-label={`Chọn nhóm Frame ${group.frameId}`}
                               onClick={(e) => { e.stopPropagation(); onToggleGroup(group.id); }}
-                              className="text-[var(--text-muted)] hover:text-[var(--status-danger)]"
+                              className="text-[var(--text-muted)] hover:text-[var(--status-danger)] shrink-0"
                             >
                               {selectedGroupIds.includes(group.id) ? (
                                 <Check className="h-3.5 w-3.5 text-[var(--status-danger)]" />
@@ -489,12 +659,26 @@ export default function DuplicateList({
                               )}
                             </button>
                           )}
-                          <span className="dt-mono text-[11px] text-[var(--text-muted)]">#{absoluteIndex}</span>
-                          <span className="text-xs font-bold text-[var(--text-primary)]">Frame {group.frameId}</span>
+                          <span className="dt-mono text-[11px] text-[var(--text-muted)] shrink-0">#{absoluteIndex}</span>
+                          <span className="text-xs font-bold text-[var(--text-primary)] truncate">Frame {group.frameId}</span>
                         </div>
-                        <span className="dt-mono rounded bg-[var(--status-danger-subtle)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--status-danger-text)]">
-                          {group.boxes.length} box trùng
-                        </span>
+                        <div className="flex items-center gap-1 shrink-0">
+                          {showIssueColumn && (
+                            <span onClick={(e) => e.stopPropagation()}>
+                              <IssueBadgePopover
+                                summary={groupIssueMap?.get(group.id)}
+                                loading={issuesLoading}
+                                loadingCommentIds={loadingCommentIds}
+                                onRequestComments={onRequestIssueComments}
+                                vi={vi}
+                                compact
+                              />
+                            </span>
+                          )}
+                          <span className="dt-mono rounded bg-[var(--status-danger-subtle)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--status-danger-text)]">
+                            {group.boxes.length} box trùng
+                          </span>
+                        </div>
                       </div>
 
                       <div className="mt-1.5 flex items-center justify-between gap-2 text-[11px] text-[var(--text-secondary)]">
@@ -573,6 +757,15 @@ export default function DuplicateList({
                   <span className="dt-mono rounded border border-[var(--status-danger-border)] bg-[var(--status-danger-subtle)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--status-danger-text)]">
                     IoU {quickReviewGroup.overlapPercentage}%
                   </span>
+                  {showIssueColumn && quickReviewIssueSummary && (
+                    <IssueBadgePopover
+                      summary={quickReviewIssueSummary}
+                      loading={issuesLoading}
+                      loadingCommentIds={loadingCommentIds}
+                      onRequestComments={onRequestIssueComments}
+                      vi={vi}
+                    />
+                  )}
                 </div>
                 <p className="mt-0.5 truncate text-[11px] text-[var(--text-secondary)]" title={quickReviewGroup.frameName}>
                   {quickReviewGroup.frameName}
@@ -591,7 +784,7 @@ export default function DuplicateList({
                 )}
                 <button
                   type="button"
-                  onClick={onOpenPreview}
+                  onClick={() => onOpenPreview(quickReviewGroup)}
                   className="dt-btn dt-btn-primary dt-btn-sm"
                 >
                   <Eye className="h-3.5 w-3.5" /> Mở kiểm tra chi tiết
@@ -713,6 +906,44 @@ export default function DuplicateList({
                       </g>
                     );
                   })}
+                  {/* CVAT issue pin markers */}
+                  {quickReviewIssueSummary &&
+                    [...quickReviewIssueSummary.directIssues, ...quickReviewIssueSummary.frameIssues]
+                      .filter((item) => item.issue.position && item.issue.position.length === 2)
+                      .map((item) => {
+                        const [px, py] = item.issue.position!;
+                        const isDirect = item.matchType !== 'frame';
+                        const pinColor = item.issue.resolved ? '#10b981' : '#f59e0b';
+                        const r = Math.max(2, 5.5 * quickOverlayScale);
+                        return (
+                          <g key={`issue-pin-${item.issue.id}`} pointerEvents="none">
+                            <circle
+                              cx={px}
+                              cy={py}
+                              r={r}
+                              fill={pinColor}
+                              fillOpacity={isDirect ? 0.9 : 0.65}
+                              stroke="#ffffff"
+                              strokeWidth="1.5"
+                              strokeDasharray={isDirect ? undefined : '2,2'}
+                              vectorEffect="non-scaling-stroke"
+                            />
+                            <text
+                              x={px}
+                              y={py - r * 1.4}
+                              fill={pinColor}
+                              stroke="#0b0f17"
+                              strokeWidth={Math.max(0.4, 0.8 * quickOverlayScale)}
+                              paintOrder="stroke"
+                              fontSize={Math.max(2.5, 4.5 * quickOverlayScale)}
+                              fontWeight="700"
+                              textAnchor="middle"
+                            >
+                              #{item.issue.id}
+                            </text>
+                          </g>
+                        );
+                      })}
                 </svg>
               ) : (
                 <div className="absolute inset-0 grid place-items-center px-4 text-center text-xs text-slate-400">
@@ -792,6 +1023,104 @@ export default function DuplicateList({
                 </tbody>
               </table>
             </div>
+
+            {/* Frame Issues Panel */}
+            {quickReviewIssueSummary && quickReviewIssueSummary.totalCount > 0 && (
+              <div className="border-t border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] px-3.5 py-2.5">
+                <div className="mb-2 flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                    {vi ? `Issue trên Frame ${quickReviewGroup.frameId} (${quickReviewIssueSummary.totalCount})` : `Issues on Frame ${quickReviewGroup.frameId} (${quickReviewIssueSummary.totalCount})`}
+                  </span>
+                  <div className="flex items-center gap-1.5 text-[10px]">
+                    {quickReviewIssueSummary.openDirectCount + quickReviewIssueSummary.openFrameCount > 0 && (
+                      <span className="rounded bg-[var(--status-warning-subtle)] px-1.5 py-0.5 font-semibold text-[var(--status-warning-text)]">
+                        {quickReviewIssueSummary.openDirectCount + quickReviewIssueSummary.openFrameCount} Open
+                      </span>
+                    )}
+                    {quickReviewIssueSummary.resolvedDirectCount + quickReviewIssueSummary.resolvedFrameCount > 0 && (
+                      <span className="rounded bg-[var(--status-success-subtle)] px-1.5 py-0.5 font-semibold text-[var(--status-success-text)]">
+                        {quickReviewIssueSummary.resolvedDirectCount + quickReviewIssueSummary.resolvedFrameCount} Resolved
+                      </span>
+                    )}
+                  </div>
+                </div>
+                <div className="max-h-[180px] space-y-1.5 overflow-y-auto pr-1">
+                  {[...quickReviewIssueSummary.directIssues, ...quickReviewIssueSummary.frameIssues].map((item: MatchedIssueItem) => {
+                    const { issue, matchType } = item;
+                    const isLoadingComments = loadingCommentIds?.has(issue.id) ?? false;
+                    const timeLabel = formatIssueTimestamp(issue.updatedDate || issue.createdDate, vi ? 'vi' : 'en');
+                    const isFrameOnly = matchType === 'frame';
+                    return (
+                      <div
+                        key={issue.id}
+                        className={`rounded-lg border px-2.5 py-2 text-[11px] ${
+                          isFrameOnly
+                            ? 'border-dashed border-[var(--border-strong)] bg-[var(--bg-surface)]'
+                            : 'border-[var(--border-subtle)] bg-[var(--bg-surface)]'
+                        }`}
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-1.5">
+                          <div className="flex items-center gap-1.5">
+                            <span
+                              className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                                issue.resolved
+                                  ? 'bg-[var(--status-success-subtle)] text-[var(--status-success-text)]'
+                                  : 'bg-[var(--status-warning-subtle)] text-[var(--status-warning-text)]'
+                              }`}
+                            >
+                              {issue.resolved ? <CheckCircle2 className="h-2.5 w-2.5" /> : <AlertCircle className="h-2.5 w-2.5" />}
+                              {issue.resolved ? 'Resolved' : 'Open'}
+                            </span>
+                            <span className="dt-mono text-[10px] font-semibold text-[var(--text-secondary)]">#{issue.id}</span>
+                            <span className="inline-flex items-center gap-0.5 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] px-1.5 py-0.5 text-[9px] font-medium text-[var(--text-secondary)]">
+                              {matchType === 'box_id' ? <Hash className="h-2.5 w-2.5" /> : matchType === 'position' ? <MapPin className="h-2.5 w-2.5" /> : <Layers className="h-2.5 w-2.5" />}
+                              {matchType === 'box_id'
+                                ? (vi ? 'Khớp ID box' : 'Box ID match')
+                                : matchType === 'position'
+                                  ? (vi ? 'Khớp ghim [x, y]' : 'Pin match')
+                                  : (vi ? 'Cùng frame' : 'Same frame')}
+                            </span>
+                          </div>
+                          {timeLabel && <span className="dt-mono text-[10px] text-[var(--text-muted)]">{timeLabel}</span>}
+                        </div>
+                        <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[10px] text-[var(--text-secondary)]">
+                          <span>
+                            {vi ? 'Reviewer:' : 'Reviewer:'}{' '}
+                            <strong className="font-semibold text-[var(--text-primary)]">{issue.owner || '—'}</strong>
+                          </span>
+                          {issue.position && (
+                            <span className="dt-mono text-[var(--text-muted)]">
+                              [{issue.position[0].toFixed(1)}, {issue.position[1].toFixed(1)}]
+                            </span>
+                          )}
+                        </div>
+                        {isLoadingComments ? (
+                          <div className="mt-1 flex items-center gap-1.5 text-[10px] text-[var(--text-muted)]">
+                            <Loader2 className="h-3 w-3 animate-spin" />
+                            {vi ? 'Đang tải comment…' : 'Loading comments…'}
+                          </div>
+                        ) : issue.comments.length > 0 ? (
+                          <div className="mt-1 space-y-1">
+                            {issue.comments.map((comment, idx) => (
+                              <div key={comment.id ?? idx} className="rounded bg-[var(--bg-surface-elevated)] px-2 py-1 text-[11px] text-[var(--text-primary)]">
+                                {comment.owner && comment.owner !== issue.owner && (
+                                  <span className="mr-1 font-semibold text-[var(--text-secondary)]">{comment.owner}:</span>
+                                )}
+                                <span className="whitespace-pre-wrap break-words">{comment.message}</span>
+                              </div>
+                            ))}
+                          </div>
+                        ) : (
+                          <div className="mt-1 text-[10px] italic text-[var(--text-muted)]">
+                            {vi ? 'Không có nội dung comment.' : 'No comment text.'}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
           </>
         ) : (
           <div className="flex flex-1 flex-col items-center justify-center p-8 text-center">

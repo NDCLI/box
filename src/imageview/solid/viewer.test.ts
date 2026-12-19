@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mountViewer } from './entry.jsx';
+import { translate } from '../../i18n/LocaleProvider';
 import { saveImageViewShortcuts, resetImageViewShortcuts } from '../shortcuts';
 import type { ViewerHandle, ViewerSource } from '../types';
 
@@ -317,7 +318,7 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
     expect(colorPopover).not.toBeNull();
 
     const sliders = shadow.querySelectorAll('.color-slider-input') as NodeListOf<HTMLInputElement>;
-    expect(sliders.length).toBe(4);
+    expect(sliders.length).toBe(6);
     sliders[0].value = '140';
     sliders[0].dispatchEvent(new Event('input', { bubbles: true, composed: true }));
     sliders[1].value = '175';
@@ -3646,5 +3647,395 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
     expect(updatedRect.getAttribute('width')).toBe('60');
     expect(updatedRect.getAttribute('height')).toBe('60');
     expect(shadow.querySelector('.viewer-save-btn')?.textContent).toBe('Lưu');
+  });
+
+  it('switches ImageView Shadow DOM language live via handle.setTranslate without remounting or losing unsaved edits', async () => {
+    const { source } = createMockSource(2);
+    handle = mountViewer(host, source, (text: string) => translate(text, 'en'));
+    await flush();
+
+    const shadow = host.shadowRoot!;
+    const stage = mockStageBounds(shadow);
+    const editBtn = shadow.querySelector('.box-toggle-btn') as HTMLButtonElement;
+    expect(editBtn.textContent).toBe('Edit');
+    editBtn.click();
+    await flush();
+    expect(editBtn.textContent).toBe('Editing');
+    expect(shadow.querySelector('.viewer-save-btn')?.textContent).toBe('Save');
+
+    // Draw a local unsaved box while in English
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'n', bubbles: true, composed: true }));
+    await flush();
+    stage.dispatchEvent(new MouseEvent('mousedown', { button: 0, clientX: 80, clientY: 80, bubbles: true, composed: true }));
+    stage.dispatchEvent(new MouseEvent('mouseup', { button: 0, clientX: 80, clientY: 80, bubbles: true, composed: true }));
+    window.dispatchEvent(new MouseEvent('mousemove', { clientX: 130, clientY: 130, bubbles: true, composed: true }));
+    await flush();
+    stage.dispatchEvent(new MouseEvent('mousedown', { button: 0, clientX: 130, clientY: 130, bubbles: true, composed: true }));
+    stage.dispatchEvent(new MouseEvent('mouseup', { button: 0, clientX: 130, clientY: 130, bubbles: true, composed: true }));
+    await flush();
+
+    expect(shadow.querySelector('.viewer-save-btn')?.textContent).toContain('Save (1)');
+    expect(shadow.querySelector('.copy-box-notice')?.textContent).toContain('Drew "car" box on Frame 0 (press Ctrl+S to save).');
+
+    // Switch live to Vietnamese without remounting
+    handle.setTranslate?.(undefined);
+    await flush();
+    expect(editBtn.textContent).toBe('Đang chỉnh sửa');
+    expect(shadow.querySelector('.viewer-save-btn')?.textContent).toContain('Lưu (1)');
+    expect(handle.getEditState?.()?.count).toBe(1);
+
+    // Switch back to English live
+    handle.setTranslate?.((text: string) => translate(text, 'en'));
+    await flush();
+    expect(editBtn.textContent).toBe('Editing');
+    expect(shadow.querySelector('.viewer-save-btn')?.textContent).toContain('Save (1)');
+    expect(handle.getEditState?.()?.count).toBe(1);
+  });
+
+  it('navigates to the requested frame, shows boxes, selects matched shape IDs, and zooms to bounds via handle.focusTarget', async () => {
+    const { source } = createMockSource(2);
+    source.images[1].frameId = 42;
+    source.annotations.images['1'] = {
+      id: 1,
+      width: 1000,
+      height: 1000,
+      boxes: [
+        {
+          serverShapeId: 501,
+          label: 'car',
+          labelId: 1,
+          xtl: 400,
+          ytl: 400,
+          xbr: 480,
+          ybr: 480,
+          serverPayload: { id: 501, label_id: 1, frame: 42, type: 'rectangle', points: [400, 400, 480, 480] },
+        },
+        {
+          serverShapeId: 502,
+          label: 'car',
+          labelId: 1,
+          xtl: 405,
+          ytl: 405,
+          xbr: 485,
+          ybr: 485,
+          serverPayload: { id: 502, label_id: 1, frame: 42, type: 'rectangle', points: [405, 405, 485, 485] },
+        },
+      ],
+    };
+    source.images[1].width = 1000;
+    source.images[1].height = 1000;
+
+    handle = mountViewer(host, source);
+    await flush();
+    const shadow = host.shadowRoot!;
+    const stage = shadow.querySelector('.viewer-stage') as HTMLElement;
+    vi.spyOn(stage, 'getBoundingClientRect').mockReturnValue({
+      width: 800,
+      height: 600,
+      top: 0,
+      left: 0,
+      right: 800,
+      bottom: 600,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    });
+
+    expect(shadow.textContent).toContain('1 / 2');
+
+    const ok = handle.focusTarget?.({
+      frameId: 42,
+      frameName: source.images[1].name,
+      bounds: { xtl: 400, ytl: 400, xbr: 485, ybr: 485 },
+      boxIds: [501, 502],
+    });
+    await flush();
+
+    expect(ok).toBe(true);
+    expect(shadow.textContent).toContain('2 / 2');
+    // Boxes are automatically turned on
+    const rects = shadow.querySelectorAll('svg rect:not(.resize-handle)');
+    expect(rects.length).toBeGreaterThanOrEqual(2);
+    // Zoomed in substantially past fit scale (fit on 1000x1000 in 800x600 is 60%)
+    const zoomText = (shadow.querySelector('.viewer-zoom-value') as HTMLButtonElement).textContent || '0%';
+    const zoomPercent = parseInt(zoomText.replace('%', ''), 10);
+    expect(zoomPercent).toBeGreaterThan(150);
+  });
+
+  it('renders a dismissible mask overlay bar and zooms to mask bounds when focusTarget includes maskOverlay', async () => {
+    const { source } = createMockSource(2);
+    source.images[1].frameId = 201;
+    source.images[1].width = 1000;
+    source.images[1].height = 1000;
+
+    handle = mountViewer(host, source);
+    await flush();
+    const shadow = host.shadowRoot!;
+    const stage = shadow.querySelector('.viewer-stage') as HTMLElement;
+    vi.spyOn(stage, 'getBoundingClientRect').mockReturnValue({
+      width: 800,
+      height: 600,
+      top: 0,
+      left: 0,
+      right: 800,
+      bottom: 600,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    });
+
+    const ok = handle.focusTarget?.({
+      frameId: 201,
+      bounds: { xtl: 300, ytl: 300, xbr: 360, ybr: 360 },
+      summaryLabel: '22 px · 100.0%',
+      maskOverlay: [
+        { id: '20805599', label: 'person', color: '#c06060', xtl: 300, ytl: 300, xbr: 340, ybr: 340, maskRle: [0, 1600], hatched: true },
+        { id: '20805598', label: 'person', color: '#f59e0b', xtl: 320, ytl: 320, xbr: 360, ybr: 360, maskRle: [0, 1600], hatched: false },
+      ],
+    });
+    await flush();
+
+    expect(ok).toBe(true);
+    expect(shadow.textContent).toContain('2 / 2');
+    const bar = shadow.querySelector('.viewer-mask-overlay-bar');
+    expect(bar).not.toBeNull();
+    expect(bar?.textContent).toContain('22 px · 100.0%');
+    expect(bar?.textContent).toContain('person #20805599');
+    expect(bar?.textContent).toContain('person #20805598');
+    expect(shadow.querySelector('.viewer-focus-mask-canvas')).not.toBeNull();
+
+    // Toggle mask visibility and dismiss overlay
+    const toggleBtn = bar!.querySelector('.viewer-mask-toggle-btn') as HTMLButtonElement;
+    toggleBtn.click();
+    await flush();
+    expect(toggleBtn.classList.contains('is-hidden')).toBe(true);
+
+    const closeBtn = bar!.querySelector('.viewer-mask-close-btn') as HTMLButtonElement;
+    closeBtn.click();
+    await flush();
+    expect(shadow.querySelector('.viewer-mask-overlay-bar')).toBeNull();
+  });
+
+  it('renders mask bounding boxes, labels, and pixel layer canvas when Show boxes is enabled', async () => {
+    const { source } = createMockSource(1);
+    source.images[0].width = 200;
+    source.images[0].height = 200;
+    source.annotations.images['0'] = {
+      id: 0,
+      width: 200,
+      height: 200,
+      boxes: [
+        {
+          serverShapeId: 888,
+          shapeType: 'mask',
+          maskRle: [0, 400],
+          label: 'person',
+          labelId: 1,
+          xtl: 10,
+          ytl: 20,
+          xbr: 30,
+          ybr: 40,
+          serverPayload: { id: 888, label_id: 1, frame: 0, type: 'mask', points: [0, 400, 10, 20, 29, 39] },
+        },
+      ],
+    };
+
+    handle = mountViewer(host, source);
+    await flush();
+    const shadow = host.shadowRoot!;
+    const boxToggle = shadow.querySelector('.box-toggle-btn') as HTMLButtonElement;
+    boxToggle.click();
+    await flush();
+
+    // Dashed bbox rect + label badge + read-only mask pixel canvas
+    const maskRect = shadow.querySelector('svg rect:not(.resize-handle)') as SVGRectElement;
+    expect(maskRect).not.toBeNull();
+    expect(maskRect.getAttribute('stroke-dasharray')).toBe('4 2');
+    expect((shadow.querySelector('svg text') as SVGTextElement).textContent).toBe('person');
+    expect(shadow.querySelector('.viewer-masks-canvas')).not.toBeNull();
+
+    // Clicking the mask does not show rectangle resize handles
+    maskRect.dispatchEvent(new MouseEvent('click', { bubbles: true, composed: true }));
+    await flush();
+    expect(shadow.querySelectorAll('.resize-handle')).toHaveLength(0);
+  });
+
+  it('hides Brush and Eraser on rectangle-only tasks and enables mask drawing/editing on mask tasks', async () => {
+    // 1. Rectangle-only task: mask tools are hidden
+    const rectOnly = createMockSource(1);
+    handle = mountViewer(host, rectOnly.source);
+    await flush();
+    let shadow = host.shadowRoot!;
+    expect(shadow.querySelector('.viewer-mask-brush-btn')).toBeNull();
+    expect(shadow.querySelector('.viewer-mask-eraser-btn')).toBeNull();
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'b', bubbles: true, composed: true }));
+    await flush();
+    expect(shadow.querySelector('.viewer-brush-controls')).toBeNull();
+    handle.dispose();
+
+    // 2. Mask-enabled task: Brush and Eraser are shown and painting creates a mask saved with RLE
+    const maskTask = createMockSource(1);
+    maskTask.source.supportsMask = true;
+    maskTask.source.images[0].width = 100;
+    maskTask.source.images[0].height = 100;
+    maskTask.source.annotations.images['0'] = { id: 0, width: 100, height: 100, boxes: [] };
+
+    handle = mountViewer(host, maskTask.source);
+    await flush();
+    shadow = host.shadowRoot!;
+    (shadow.querySelector('.box-toggle-btn') as HTMLButtonElement).click();
+    await flush();
+    const brushBtn = shadow.querySelector('.viewer-mask-brush-btn') as HTMLButtonElement;
+    const eraserBtn = shadow.querySelector('.viewer-mask-eraser-btn') as HTMLButtonElement;
+    expect(brushBtn).not.toBeNull();
+    expect(eraserBtn).not.toBeNull();
+
+    brushBtn.click();
+    await flush();
+    expect(shadow.querySelector('.viewer-brush-controls')).not.toBeNull();
+
+    const stage = shadow.querySelector('.viewer-stage') as HTMLElement;
+    vi.spyOn(stage, 'getBoundingClientRect').mockReturnValue({
+      width: 100,
+      height: 100,
+      top: 0,
+      left: 0,
+      right: 100,
+      bottom: 100,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    });
+
+    stage.dispatchEvent(new MouseEvent('mousedown', { button: 0, clientX: 40, clientY: 40, bubbles: true, composed: true }));
+    window.dispatchEvent(new MouseEvent('mousemove', { clientX: 55, clientY: 40, bubbles: true, composed: true }));
+    window.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, composed: true }));
+    await flush();
+
+    expect(handle.getEditState?.()?.count).toBe(1);
+    expect(shadow.querySelector('.viewer-save-btn')?.textContent).toContain('Lưu (1)');
+    expect(await handle.savePendingChanges?.()).toBe(true);
+    expect(maskTask.source.createBox).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(maskTask.source.createBox!).mock.calls[0][0]).toMatchObject({
+      shapeType: 'mask',
+      maskRle: expect.any(Array),
+    });
+  });
+
+  it('supports CVAT Appearance controls (Color by, Opacity, Selected opacity) and mask overlap rule popover', async () => {
+    const maskTask = createMockSource(1);
+    maskTask.source.supportsMask = true;
+    maskTask.source.images[0].width = 100;
+    maskTask.source.images[0].height = 100;
+    handle = mountViewer(host, maskTask.source);
+    await flush();
+    const shadow = host.shadowRoot!;
+
+    // Open Color/Appearance popover
+    (shadow.querySelector('.box-color-btn') as HTMLButtonElement).click();
+    await flush();
+    const colorByButtons = [...shadow.querySelectorAll('.appearance-color-by button')] as HTMLButtonElement[];
+    expect(colorByButtons.map((b) => b.textContent?.trim())).toEqual(['Label', 'Instance', 'Group']);
+    colorByButtons[1].click();
+    await flush();
+    expect(colorByButtons[1].classList.contains('active')).toBe(true);
+
+    const opacitySlider = shadow.querySelector('.viewer-opacity-slider') as HTMLInputElement;
+    opacitySlider.value = '65';
+    opacitySlider.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+    await flush();
+    expect(opacitySlider.value).toBe('65');
+
+    // Open Show boxes & Brush -> Overlap mode & Rules popover
+    (shadow.querySelector('.box-toggle-btn') as HTMLButtonElement).click();
+    await flush();
+    (shadow.querySelector('.viewer-mask-brush-btn') as HTMLButtonElement).click();
+    await flush();
+    const modeBtns = [...shadow.querySelectorAll('.viewer-overlap-mode-btn')] as HTMLButtonElement[];
+    expect(modeBtns.map((b) => b.textContent?.trim())).toEqual(['Tắt', 'Tách biên', 'Ghi đè']);
+    expect(modeBtns[1].classList.contains('active')).toBe(true);
+
+    modeBtns[2].click();
+    await flush();
+    expect(modeBtns[2].classList.contains('active')).toBe(true);
+
+    // Open rules popover
+    const rulesBtn = [...shadow.querySelectorAll('.viewer-brush-controls button')].find((b) => b.textContent?.trim() === 'Quy tắc') as HTMLButtonElement;
+    rulesBtn.click();
+    await flush();
+    expect(shadow.querySelector('.mask-rules-popover')).not.toBeNull();
+    expect(shadow.querySelector('.mask-rules-popover')?.textContent).toContain('head ↔ person');
+  });
+
+  it('enters mask edit mode on Shift+Double-Click with CVAT floating toolbar and supports Polygon + drawing', async () => {
+    const maskTask = createMockSource(1);
+    maskTask.source.supportsMask = true;
+    maskTask.source.images[0].width = 100;
+    maskTask.source.images[0].height = 100;
+    maskTask.source.annotations.images['0'] = {
+      id: 0,
+      width: 100,
+      height: 100,
+      boxes: [
+        {
+          serverShapeId: 777,
+          shapeType: 'mask',
+          maskRle: [0, 400],
+          label: 'car',
+          labelId: 1,
+          xtl: 10,
+          ytl: 10,
+          xbr: 30,
+          ybr: 30,
+          serverPayload: { id: 777, label_id: 1, frame: 0, type: 'mask', points: [0, 400, 10, 10, 29, 29] },
+        },
+      ],
+    };
+
+    handle = mountViewer(host, maskTask.source);
+    await flush();
+    const shadow = host.shadowRoot!;
+    const stage = shadow.querySelector('.viewer-stage') as HTMLElement;
+    vi.spyOn(stage, 'getBoundingClientRect').mockReturnValue({
+      width: 100,
+      height: 100,
+      top: 0,
+      left: 0,
+      right: 100,
+      bottom: 100,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    });
+
+    // Shift + Double-Click directly on the mask at (20, 20)
+    stage.dispatchEvent(new MouseEvent('dblclick', { shiftKey: true, clientX: 20, clientY: 20, bubbles: true, composed: true }));
+    await flush();
+
+    const floatingBar = shadow.querySelector('.viewer-mask-floating-toolbar');
+    expect(floatingBar).not.toBeNull();
+    expect(floatingBar!.querySelectorAll('.viewer-mask-ft-btn')).toHaveLength(5);
+
+    // Switch to Polygon + and click 4 corners to expand the mask
+    (floatingBar!.querySelector('[aria-label="Thêm bằng Polygon"]') as HTMLButtonElement).click();
+    await flush();
+    stage.dispatchEvent(new MouseEvent('mousedown', { button: 0, clientX: 40, clientY: 40, bubbles: true, composed: true }));
+    stage.dispatchEvent(new MouseEvent('mousedown', { button: 0, clientX: 60, clientY: 40, bubbles: true, composed: true }));
+    stage.dispatchEvent(new MouseEvent('mousedown', { button: 0, clientX: 60, clientY: 60, bubbles: true, composed: true }));
+    stage.dispatchEvent(new MouseEvent('mousedown', { button: 0, clientX: 40, clientY: 60, bubbles: true, composed: true }));
+    await flush();
+
+    expect(shadow.querySelector('.viewer-mask-poly-draft')).not.toBeNull();
+    // Commit via Done ✓ button
+    (floatingBar!.querySelector('.viewer-mask-ft-btn.is-done') as HTMLButtonElement).click();
+    await flush();
+
+    expect(handle.getEditState?.()?.count).toBe(1);
+    expect(shadow.querySelector('.viewer-mask-poly-draft')).toBeNull();
+
+    // Clicking Done ✓ again exits mask edit mode
+    (floatingBar!.querySelector('.viewer-mask-ft-btn.is-done') as HTMLButtonElement).click();
+    await flush();
+    expect(shadow.querySelector('.viewer-mask-floating-toolbar')).toBeNull();
   });
 });

@@ -1,21 +1,30 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Eye, EyeOff, Loader2, Maximize2, RotateCcw, ScanSearch } from 'lucide-react';
+import { Eye, EyeOff, Loader2, Maximize2, RotateCcw, ScanSearch, Scissors, Trash2 } from 'lucide-react';
 import type { CVATBox, CVATDataset, CVATFrameData } from '../types';
 import type { MaskFrame, MaskOverlapPair } from '../utils/maskOverlap';
 import { getMaskSpans } from '../utils/maskOverlap';
+import { subtractMaskFromMask } from '../utils/maskOverlapRules';
 import type { Locale } from '../i18n/LocaleProvider';
 import { useFrameImage, type CvatFrameSource } from '../hooks/useFrameImage';
 import type { Entry } from '@zip.js/zip.js';
 import { getLabelColor } from '../constants/colors';
-import DpmSsegPreviewModal from './DpmSsegPreviewModal';
 
-export function DpmSsegProject({ dataset, locale, zipEntries, manualImages, cvatFrameSource, onDeleteShape }: {
+export interface DpmPreviewRequest {
+  pair: MaskOverlapPair;
+  frame: CVATFrameData;
+  maskA: CVATBox;
+  maskB: CVATBox;
+}
+
+export function DpmSsegProject({ dataset, locale, zipEntries, manualImages, cvatFrameSource, onDeleteShape, onUpdateShape, onOpenPreview }: {
   dataset: CVATDataset | null;
   locale: Locale;
   zipEntries: Entry[] | null;
   manualImages: Record<string, string>;
   cvatFrameSource: CvatFrameSource | null;
   onDeleteShape?: (box: CVATBox) => Promise<void>;
+  onUpdateShape?: (box: CVATBox, nextPoints: number[], note?: string) => Promise<void>;
+  onOpenPreview?: (request: DpmPreviewRequest) => void;
 }) {
   const en = locale === 'en';
   const bounds = useMemo(() => {
@@ -35,9 +44,14 @@ export function DpmSsegProject({ dataset, locale, zipEntries, manualImages, cvat
   const [scanError, setScanError] = useState('');
   const [isScanning, setIsScanning] = useState(false);
   const [selectedPairKey, setSelectedPairKey] = useState('');
-  const [isPreviewModalOpen, setIsPreviewModalOpen] = useState(false);
+  const [filtersDirty, setFiltersDirty] = useState(false);
+  const autoScannedKeyRef = useRef('');
   const [inlineHideA, setInlineHideA] = useState(false);
   const [inlineHideB, setInlineHideB] = useState(false);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [trimmingTarget, setTrimmingTarget] = useState<string | null>(null);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
   const previewViewportRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [previewZoom, setPreviewZoom] = useState({ scale: 1, x: 0, y: 0 });
@@ -68,7 +82,68 @@ export function DpmSsegProject({ dataset, locale, zipEntries, manualImages, cvat
     setPreviewZoom({ scale: 1, x: 0, y: 0 });
     setInlineHideA(false);
     setInlineHideB(false);
+    setConfirmDeleteId(null);
+    setDeleteError(null);
   }, [selectedPair?.frameId, selectedPair?.first.id, selectedPair?.second.id]);
+
+  const openPairInImageView = (pair: MaskOverlapPair) => {
+    if (!onOpenPreview || !dataset) return;
+    const frame = dataset.frames.find((item) => item.id === pair.frameId);
+    const maskA = frame?.boxes.find((box) => box.id === pair.first.id);
+    const maskB = frame?.boxes.find((box) => box.id === pair.second.id);
+    if (frame && maskA && maskB) {
+      onOpenPreview({ pair, frame, maskA, maskB });
+    }
+  };
+
+  const handleInlineDeleteMask = async (box: CVATBox) => {
+    if (!onDeleteShape) return;
+    if (confirmDeleteId !== box.id) {
+      setConfirmDeleteId(box.id);
+      setDeleteError(null);
+      return;
+    }
+    setDeletingId(box.id);
+    setDeleteError(null);
+    try {
+      await onDeleteShape(box);
+      setConfirmDeleteId(null);
+      setResults((prev) => (prev ? prev.filter((p) => p.first.id !== box.id && p.second.id !== box.id) : prev));
+    } catch (err) {
+      setDeleteError(err instanceof Error ? err.message : (en ? 'Failed to delete mask.' : 'Không thể xóa mask.'));
+    } finally {
+      setDeletingId(null);
+    }
+  };
+
+  const handleTrimOverlap = async (targetMask: CVATBox, cutterMask: CVATBox, targetTag: 'A' | 'B', cutterTag: 'A' | 'B') => {
+    if (!onUpdateShape || !previewFrame) return;
+    const width = Math.max(1, Math.round(preview.imageDimensions?.width ?? previewFrame.width));
+    const height = Math.max(1, Math.round(preview.imageDimensions?.height ?? previewFrame.height));
+    const result = subtractMaskFromMask(targetMask, cutterMask, width, height);
+    if (!result) {
+      setDeleteError(
+        en
+          ? `Cannot trim ${targetTag} (either no overlap left or it would delete the entire mask).`
+          : `Không thể cắt ${targetTag} (không còn phần giao hoặc sẽ xóa trắng toàn bộ mask).`,
+      );
+      return;
+    }
+    setTrimmingTarget(targetMask.id);
+    setDeleteError(null);
+    try {
+      const note = en
+        ? `Trimmed ${result.removedPixels.toLocaleString()} px from ${targetMask.label} #${targetMask.serverShapeId} (kept ${cutterMask.label} #${cutterMask.serverShapeId}).`
+        : `Đã trừ ${result.removedPixels.toLocaleString()} px khỏi ${targetMask.label} #${targetMask.serverShapeId} (giữ nguyên ${cutterMask.label} #${cutterMask.serverShapeId}).`;
+      await onUpdateShape(targetMask, result.points, note);
+      setResults((prev) => (prev ? prev.filter((p) => !(p.frameId === previewFrame.id && ((p.first.id === targetMask.id && p.second.id === cutterMask.id) || (p.first.id === cutterMask.id && p.second.id === targetMask.id)))) : prev));
+    } catch (err) {
+      setDeleteError(err instanceof Error ? err.message : (en ? 'Failed to trim mask.' : 'Không thể cắt phần giao mask.'));
+    } finally {
+      setTrimmingTarget(null);
+    }
+    void cutterTag;
+  };
 
   useEffect(() => {
     const viewport = previewViewportRef.current;
@@ -146,18 +221,13 @@ export function DpmSsegProject({ dataset, locale, zipEntries, manualImages, cvat
     return () => worker.terminate();
   }, [scanRequest, en]);
 
-  const invalidateResults = () => {
-    setScanRequest(null);
-    setResults(null);
-    setSelectedPairKey('');
-    setScanError('');
-    setIsScanning(false);
-    setProgress({ completed: 0, total: 0 });
+  const markFiltersDirty = () => {
+    setFiltersDirty(true);
   };
 
-  const runScan = () => {
-    if (!frames.length) return;
-    const maskFrames: MaskFrame[] = frames.map((frame) => ({
+  const runScanWithFrames = (targetFrames: CVATFrameData[]) => {
+    if (!targetFrames.length) return;
+    const maskFrames: MaskFrame[] = targetFrames.map((frame) => ({
       id: frame.id,
       name: frame.name,
       width: frame.width,
@@ -177,6 +247,7 @@ export function DpmSsegProject({ dataset, locale, zipEntries, manualImages, cvat
     setResults(null);
     setSelectedPairKey('');
     setScanError('');
+    setFiltersDirty(false);
     setProgress({ completed: 0, total: maskFrames.length });
     setScanRequest({
       frames: maskFrames,
@@ -185,6 +256,42 @@ export function DpmSsegProject({ dataset, locale, zipEntries, manualImages, cvat
       sameLabelOnly,
     });
   };
+
+  const runScan = () => {
+    runScanWithFrames(frames);
+  };
+
+  const datasetKey = dataset
+    ? `${dataset.filename}|${dataset.cvatContext?.taskId ?? ''}|${dataset.cvatContext?.jobId ?? ''}|${dataset.frames.length}`
+    : '';
+
+  // Auto-scan once when DPM/SSEG opens with a new dataset.
+  // Keep previous results alive when switching tabs or editing manual frame/filter inputs.
+  useEffect(() => {
+    if (!dataset || !datasetKey) {
+      autoScannedKeyRef.current = '';
+      setScanRequest(null);
+      setResults(null);
+      setSelectedPairKey('');
+      setScanError('');
+      setIsScanning(false);
+      setFiltersDirty(false);
+      setProgress({ completed: 0, total: 0 });
+      return;
+    }
+    if (autoScannedKeyRef.current === datasetKey) return;
+    autoScannedKeyRef.current = datasetKey;
+    setStart('');
+    setEnd('');
+    const totalMasks = dataset.frames.reduce((sum, frame) => sum + frame.boxes.filter((box) => box.shapeType === 'mask' && !box.outside).length, 0);
+    if (totalMasks > 0) {
+      runScanWithFrames(dataset.frames);
+    } else {
+      setResults([]);
+      setSelectedPairKey('');
+      setFiltersDirty(false);
+    }
+  }, [datasetKey]);
 
   const progressPct = progress.total > 0 ? Math.round((progress.completed / progress.total) * 100) : 0;
 
@@ -237,7 +344,7 @@ export function DpmSsegProject({ dataset, locale, zipEntries, manualImages, cvat
                   placeholder={String(bounds.min)}
                   onChange={(event) => {
                     setStart(event.target.value === '' ? '' : Number(event.target.value));
-                    invalidateResults();
+                    markFiltersDirty();
                   }}
                   className="dt-input dt-input-sm dt-mono w-20"
                 />
@@ -251,7 +358,7 @@ export function DpmSsegProject({ dataset, locale, zipEntries, manualImages, cvat
                   placeholder={String(bounds.max)}
                   onChange={(event) => {
                     setEnd(event.target.value === '' ? '' : Number(event.target.value));
-                    invalidateResults();
+                    markFiltersDirty();
                   }}
                   className="dt-input dt-input-sm dt-mono w-20"
                 />
@@ -265,7 +372,7 @@ export function DpmSsegProject({ dataset, locale, zipEntries, manualImages, cvat
                   value={scanMode}
                   onChange={(event) => {
                     setScanMode(event.target.value as typeof scanMode);
-                    invalidateResults();
+                    markFiltersDirty();
                   }}
                 >
                   <option value="both">{en ? 'Both conditions' : 'Cả hai điều kiện'}</option>
@@ -282,7 +389,7 @@ export function DpmSsegProject({ dataset, locale, zipEntries, manualImages, cvat
                   value={minSharedPixels}
                   onChange={(event) => {
                     setMinSharedPixels(Math.max(1, Number(event.target.value)));
-                    invalidateResults();
+                    markFiltersDirty();
                   }}
                   className="dt-input dt-input-sm dt-mono w-18"
                 />
@@ -298,7 +405,7 @@ export function DpmSsegProject({ dataset, locale, zipEntries, manualImages, cvat
                   value={threshold}
                   onChange={(event) => {
                     setThreshold(Math.max(0, Math.min(100, Number(event.target.value))));
-                    invalidateResults();
+                    markFiltersDirty();
                   }}
                   className="dt-input dt-input-sm dt-mono w-16"
                 />
@@ -311,22 +418,29 @@ export function DpmSsegProject({ dataset, locale, zipEntries, manualImages, cvat
                   checked={sameLabelOnly}
                   onChange={(event) => {
                     setSameLabelOnly(event.target.checked);
-                    invalidateResults();
+                    markFiltersDirty();
                   }}
                   className="h-4 w-4 accent-[var(--accent-primary)]"
                 />
                 <span>{en ? 'Same label only' : 'Chỉ so sánh cùng nhãn'}</span>
               </label>
 
-              <button
-                type="button"
-                onClick={runScan}
-                disabled={isScanning || !frames.length}
-                className="dt-btn dt-btn-primary dt-btn-sm ml-auto"
-              >
-                {isScanning ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <ScanSearch className="h-3.5 w-3.5" />}
-                {isScanning ? (en ? 'Scanning…' : 'Đang quét…') : en ? 'Scan' : 'Quét lỗi'}
-              </button>
+              <div className="ml-auto flex items-center gap-2">
+                {filtersDirty && !isScanning && (
+                  <span className="rounded-md border border-[var(--status-warning-border)] bg-[var(--status-warning-subtle)] px-2 py-1 text-[11px] font-medium text-[var(--status-warning-text)]">
+                    {en ? 'Filters changed — click Scan' : 'Đã đổi điều kiện — nhấn Scan lại'}
+                  </span>
+                )}
+                <button
+                  type="button"
+                  onClick={runScan}
+                  disabled={isScanning || !frames.length}
+                  className={`dt-btn dt-btn-primary dt-btn-sm ${filtersDirty && !isScanning ? 'ring-2 ring-[var(--status-warning)]' : ''}`}
+                >
+                  {isScanning ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <ScanSearch className="h-3.5 w-3.5" />}
+                  {isScanning ? (en ? 'Scanning…' : 'Đang quét…') : en ? 'Scan' : 'Quét lỗi'}
+                </button>
+              </div>
             </div>
 
             {isScanning && (
@@ -387,13 +501,13 @@ export function DpmSsegProject({ dataset, locale, zipEntries, manualImages, cvat
                         onClick={() => setSelectedPairKey(pairKey(pair))}
                         onDoubleClick={() => {
                           setSelectedPairKey(pairKey(pair));
-                          setIsPreviewModalOpen(true);
+                          openPairInImageView(pair);
                         }}
                         onKeyDown={(event) => {
                           if (event.key === 'Enter') {
                             event.preventDefault();
                             setSelectedPairKey(pairKey(pair));
-                            setIsPreviewModalOpen(true);
+                            openPairInImageView(pair);
                           } else if (event.key === ' ') {
                             event.preventDefault();
                             setSelectedPairKey(pairKey(pair));
@@ -497,9 +611,9 @@ export function DpmSsegProject({ dataset, locale, zipEntries, manualImages, cvat
                     )}
                     <button
                       type="button"
-                      onClick={() => setIsPreviewModalOpen(true)}
+                      onClick={() => openPairInImageView(selectedPair)}
                       className="dt-btn dt-btn-primary dt-btn-sm h-6 px-2"
-                      title={en ? 'Open full interactive preview' : 'Mở Preview kiểm tra chi tiết'}
+                      title={en ? 'Open in ImageView and zoom to mask overlap' : 'Mở trên ImageView và zoom đúng vị trí chồng lấn'}
                     >
                       <Maximize2 className="h-3 w-3" />
                       {en ? 'Preview' : 'Mở Preview'}
@@ -548,11 +662,81 @@ export function DpmSsegProject({ dataset, locale, zipEntries, manualImages, cvat
                   </div>
                 </div>
 
-                <p className="border-t border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] px-3.5 py-2 text-[11px] text-[var(--text-muted)]">
-                  {en
-                    ? 'Scroll to zoom; double-click to fit. Select another row to change the preview.'
-                    : 'Cuộn chuột để zoom; nhấp đúp để vừa khung. Chọn dòng khác để đổi ảnh preview.'}
-                </p>
+                <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] px-3.5 py-2 text-[11px] text-[var(--text-muted)]">
+                  <span>
+                    {en
+                      ? 'Scroll to zoom; double-click to fit. Click Preview to open and zoom in ImageView.'
+                      : 'Cuộn chuột để zoom; nhấp đúp để vừa khung. Nhấn Mở Preview để soi chi tiết trong ImageView.'}
+                  </span>
+                  {(onUpdateShape || onDeleteShape) && previewMaskA && previewMaskB && (
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {onUpdateShape &&
+                        previewMaskA.annotationKind === 'shape' &&
+                        previewMaskB.annotationKind === 'shape' &&
+                        Number.isInteger(previewMaskA.serverShapeId) &&
+                        Number.isInteger(previewMaskB.serverShapeId) && (
+                          <>
+                            <button
+                              type="button"
+                              disabled={deletingId !== null || trimmingTarget !== null}
+                              onClick={() => void handleTrimOverlap(previewMaskA, previewMaskB, 'A', 'B')}
+                              className="dt-btn dt-btn-secondary dt-btn-sm h-6 px-2 text-[10.5px]"
+                              title={en ? 'Subtract Mask B pixels from Mask A (keep B intact)' : 'Trừ phần giao của B ra khỏi Mask A (giữ nguyên B)'}
+                            >
+                              {trimmingTarget === previewMaskA.id ? <Loader2 className="h-3 w-3 animate-spin" /> : <Scissors className="h-3 w-3" />}
+                              {en ? 'Trim A' : 'Trừ khỏi A'}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={deletingId !== null || trimmingTarget !== null}
+                              onClick={() => void handleTrimOverlap(previewMaskB, previewMaskA, 'B', 'A')}
+                              className="dt-btn dt-btn-secondary dt-btn-sm h-6 px-2 text-[10.5px]"
+                              title={en ? 'Subtract Mask A pixels from Mask B (keep A intact)' : 'Trừ phần giao của A ra khỏi Mask B (giữ nguyên A)'}
+                            >
+                              {trimmingTarget === previewMaskB.id ? <Loader2 className="h-3 w-3 animate-spin" /> : <Scissors className="h-3 w-3" />}
+                              {en ? 'Trim B' : 'Trừ khỏi B'}
+                            </button>
+                          </>
+                        )}
+                      {onDeleteShape && [previewMaskA, previewMaskB].map((box, idx) => {
+                        const isConfirm = confirmDeleteId === box.id;
+                        const isDeleting = deletingId === box.id;
+                        const canDel = box.annotationKind === 'shape' && Number.isInteger(box.serverShapeId);
+                        if (!canDel) return null;
+                        const tag = idx === 0 ? 'A' : 'B';
+                        return (
+                          <button
+                            key={box.id}
+                            type="button"
+                            disabled={deletingId !== null || trimmingTarget !== null}
+                            onClick={() => void handleInlineDeleteMask(box)}
+                            className={`dt-btn dt-btn-sm h-6 px-2 text-[10.5px] ${isConfirm ? 'dt-btn-danger' : 'dt-btn-secondary'}`}
+                            title={en ? `Delete Mask ${tag} (#${box.serverShapeId})` : `Xóa Mask ${tag} (#${box.serverShapeId})`}
+                          >
+                            {isDeleting ? <Loader2 className="h-3 w-3 animate-spin" /> : <Trash2 className="h-3 w-3" />}
+                            {isConfirm
+                              ? (en ? `Confirm delete ${tag}?` : `Xác nhận xóa ${tag}?`)
+                              : (en ? `Delete ${tag} #${box.serverShapeId}` : `Xóa ${tag} #${box.serverShapeId}`)}
+                          </button>
+                        );
+                      })}
+                      {confirmDeleteId && !deletingId && (
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteId(null)}
+                          className="dt-btn dt-btn-secondary dt-btn-sm h-6 px-1.5 text-[10.5px]"
+                        >
+                          {en ? 'Cancel' : 'Hủy'}
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+                {deleteError && (
+                  <p role="alert" className="border-t border-[var(--status-danger-border)] bg-[var(--status-danger-subtle)] px-3.5 py-1.5 text-[11px] font-medium text-[var(--status-danger-text)]">
+                    {deleteError}
+                  </p>
+                )}
               </>
             ) : (
               <div className="grid min-h-[280px] place-items-center p-6 text-center text-xs text-[var(--text-muted)]">
@@ -563,31 +747,6 @@ export function DpmSsegProject({ dataset, locale, zipEntries, manualImages, cvat
             )}
           </section>
         </div>
-      )}
-      {isPreviewModalOpen && selectedPair && previewFrame && dataset && (
-        <DpmSsegPreviewModal
-          pair={selectedPair}
-          frame={previewFrame}
-          dataset={dataset}
-          locale={locale}
-          currentImageSrc={preview.currentImageSrc}
-          imageLoading={preview.imageLoading}
-          imageError={preview.imageError}
-          imageDimensions={preview.imageDimensions}
-          pairPosition={{ index: selectedPairIndex, total: visibleResults.length }}
-          onPrevPair={selectedPairIndex > 0 ? () => setSelectedPairKey(pairKey(visibleResults[selectedPairIndex - 1])) : undefined}
-          onNextPair={selectedPairIndex < visibleResults.length - 1 ? () => setSelectedPairKey(pairKey(visibleResults[selectedPairIndex + 1])) : undefined}
-          onDeleteShape={onDeleteShape ? async (box) => {
-            await onDeleteShape(box);
-            setResults((prev) => {
-              if (!prev) return prev;
-              const next = prev.filter((p) => p.first.id !== box.id && p.second.id !== box.id);
-              if (next.length === 0) setIsPreviewModalOpen(false);
-              return next;
-            });
-          } : undefined}
-          onClose={() => setIsPreviewModalOpen(false)}
-        />
       )}
     </section>
   );

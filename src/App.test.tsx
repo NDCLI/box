@@ -3,7 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import App from './App';
 import { LocaleProvider } from './i18n/LocaleProvider';
-import { listCvatJobs, listCvatTasks, loadCvatJobDataset, loadCvatTaskDataset } from './utils/cvatApi';
+import { listCvatIssueComments, listCvatIssues, listCvatJobs, listCvatTasks, loadCvatJobDataset, loadCvatTaskDataset } from './utils/cvatApi';
 import type { CVATDataset } from './types';
 import type { ViewerHandle } from './imageview/types';
 import { useEffect, type RefObject } from 'react';
@@ -29,10 +29,13 @@ vi.mock('./components/ImageViewProject', () => ({
 vi.mock('./utils/cvatApi', () => ({
   listCvatTasks: vi.fn(),
   listCvatJobs: vi.fn(),
+  listCvatIssues: vi.fn().mockResolvedValue([]),
+  listCvatIssueComments: vi.fn().mockResolvedValue([]),
   loadCvatJobDataset: vi.fn(),
   loadCvatTaskDataset: vi.fn(),
   loadCvatFrameImage: vi.fn(),
   deleteCvatJobShapes: vi.fn(),
+  updateCvatJobShapes: vi.fn(),
   rebuildCvatDatasetFromPayload: vi.fn((prev) => prev),
 }));
 
@@ -54,6 +57,8 @@ describe('CVAT Job session', () => {
     };
     vi.mocked(listCvatTasks).mockResolvedValue([{ id: 10, name: 'Task 10' }]);
     vi.mocked(listCvatJobs).mockResolvedValue([{ id: 101 }, { id: 102 }]);
+    vi.mocked(listCvatIssues).mockResolvedValue([]);
+    vi.mocked(listCvatIssueComments).mockResolvedValue([]);
     vi.mocked(loadCvatJobDataset).mockResolvedValue(dataset('job-101.json'));
     container = document.createElement('div');
     document.body.appendChild(container);

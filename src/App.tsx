@@ -1,10 +1,11 @@
-import { lazy, Suspense, useState, useCallback, useRef, useEffect } from 'react';
+import { lazy, Suspense, useState, useCallback, useRef, useEffect, useMemo } from 'react';
 
 // Hooks
 import { useFileProcessor } from './hooks/useFileProcessor';
 import { useDuplicateDetection } from './hooks/useDuplicateDetection';
 import { useFrameImage, type CvatFrameSource } from './hooks/useFrameImage';
 import { useJobImageCache } from './hooks/useJobImageCache';
+import { useCvatIssues } from './hooks/useCvatIssues';
 
 // Components
 import Header from './components/Header';
@@ -17,21 +18,22 @@ import StatsGrid from './components/StatsGrid';
 import DuplicateList from './components/DuplicateList';
 import ConfirmDialog, { type DeleteConfirmationState } from './components/ui/ConfirmDialog';
 
-const PreviewModal = lazy(() => import('./components/PreviewModal'));
 const ImageViewProject = lazy(() => import('./components/ImageViewProject'));
 
 // Utils
 import { removeDuplicatesFromXML, generateCSVReport } from './utils/parser';
-import { deleteCvatJobShapes, loadCvatJobDataset, loadCvatTaskDataset, rebuildCvatDatasetFromPayload, refreshCvatAnnotations } from './utils/cvatApi';
-import type { CVATBox, DuplicateGroup } from './types';
+import { deleteCvatJobShapes, loadCvatJobDataset, loadCvatTaskDataset, rebuildCvatDatasetFromPayload, refreshCvatAnnotations, updateCvatJobShapes } from './utils/cvatApi';
+import { buildGroupIssueMap } from './utils/issueMatching';
+import type { CVATBox, DuplicateGroup, IssueFilterMode } from './types';
 import { useLocale } from './i18n/LocaleProvider';
 import { AnprProject } from './components/AnprProject';
-import { DpmSsegProject } from './components/DpmSsegProject';
+import { DpmSsegProject, type DpmPreviewRequest } from './components/DpmSsegProject';
+import { getLabelColor } from './constants/colors';
 import { LayoutDashboard, CarFront, Settings, Images, House, ChevronsLeft, ChevronsRight, ScanSearch, Download } from 'lucide-react';
 import SettingsPanel from './components/SettingsPanel';
 import DriveUploadModal from './components/DriveUploadModal';
 import { createCvatSource, createZipSource } from './imageview/sources';
-import type { ViewerHandle } from './imageview/types';
+import type { ViewerFocusTarget, ViewerHandle } from './imageview/types';
 import UnsavedChangesDialog from './components/ui/UnsavedChangesDialog';
 
 type ViewerAction = 'close' | 'refresh';
@@ -46,6 +48,7 @@ export default function App() {
   const { locale } = useLocale();
   const [project, setProject] = useState<'count' | 'anpr' | 'dpm' | 'imageview' | 'settings'>('count');
   const [imageViewVisited, setImageViewVisited] = useState(false);
+  const [dpmVisited, setDpmVisited] = useState(false);
   const [availableUpdate, setAvailableUpdate] = useState<string | null>(null);
   const [installingUpdate, setInstallingUpdate] = useState(false);
   const [updateProgress, setUpdateProgress] = useState<{ percent: number; phase: 'download' | 'prepare' | 'restart' }>({ percent: 0, phase: 'download' });
@@ -74,7 +77,8 @@ export default function App() {
   // ── Manual images mapping & active CVAT session ──
   const [manualImages, setManualImages] = useState<Record<string, string>>({});
   const [cvatFrameSource, setCvatFrameSource] = useState<CvatFrameSource | null>(null);
-  const [isPreviewOpen, setIsPreviewOpen] = useState(false);
+  const [viewerFocusTarget, setViewerFocusTarget] = useState<ViewerFocusTarget | null>(null);
+  const [issueFilter, setIssueFilter] = useState<IssueFilterMode>('all');
   const [isDriveUploadOpen, setIsDriveUploadOpen] = useState(false);
   const [isRefreshingJob, setIsRefreshingJob] = useState(false);
   const [refreshProgressLabel, setRefreshProgressLabel] = useState('');
@@ -116,7 +120,6 @@ export default function App() {
   };
 
   // ── Visualizer settings ──
-  const [customZoomPadding, setCustomZoomPadding] = useState<number>(60);
 
   // ── File processing hook ──
   const fp = useFileProcessor({
@@ -175,6 +178,58 @@ export default function App() {
     skipFrameFilterEnabled,
   });
 
+  // ── CVAT issues (loaded once per job/task) ──
+  const cvatIssues = useCvatIssues(cvatFrameSource);
+  const issuesEnabled = Boolean(cvatFrameSource?.taskId && fp.dataset?.source === 'cvat');
+
+  const groupIssueMap = useMemo(
+    () => buildGroupIssueMap(detection.duplicateGroups, cvatIssues.issuesByFrame),
+    [detection.duplicateGroups, cvatIssues.issuesByFrame],
+  );
+
+  const issueCounts = useMemo(() => {
+    const all = detection.filteredDuplicateGroups.length;
+    if (groupIssueMap.size === 0) return { all, none: all, hasIssue: 0 };
+    let hasIssue = 0;
+    for (const group of detection.filteredDuplicateGroups) {
+      const summary = groupIssueMap.get(group.id);
+      if (summary && summary.status !== 'none') hasIssue++;
+    }
+    return { all, none: all - hasIssue, hasIssue };
+  }, [detection.filteredDuplicateGroups, groupIssueMap]);
+
+  const issueFilteredGroups = useMemo(() => {
+    if (issueFilter === 'all') return detection.filteredDuplicateGroups;
+    return detection.filteredDuplicateGroups.filter((group) => {
+      const summary = groupIssueMap.get(group.id);
+      const hasAny = Boolean(summary && summary.status !== 'none');
+      return issueFilter === 'has_issue' ? hasAny : !hasAny;
+    });
+  }, [detection.filteredDuplicateGroups, groupIssueMap, issueFilter]);
+
+  const issueTotalPages = Math.max(1, Math.ceil(issueFilteredGroups.length / detection.itemsPerPage));
+  const effectiveCurrentPage = Math.min(detection.currentPage, issueTotalPages);
+  const issuePaginatedGroups = useMemo(() => {
+    const startIndex = (effectiveCurrentPage - 1) * detection.itemsPerPage;
+    return issueFilteredGroups.slice(startIndex, startIndex + detection.itemsPerPage);
+  }, [issueFilteredGroups, effectiveCurrentPage, detection.itemsPerPage]);
+
+  const handleIssueFilterChange = useCallback((mode: IssueFilterMode) => {
+    setIssueFilter(mode);
+    detection.setCurrentPage(1);
+    detection.setSelectedGroupId(null);
+  }, [detection]);
+
+  const handleSelectGroupsWithoutIssue = useCallback(() => {
+    const unmarkedIds = issueFilteredGroups
+      .filter((group) => {
+        const summary = groupIssueMap.get(group.id);
+        return !summary || summary.status === 'none';
+      })
+      .map((group) => group.id);
+    detection.setSelectedGroupIds(unmarkedIds);
+  }, [issueFilteredGroups, groupIssueMap, detection]);
+
   // ── Frame image loading hook ──
   const frameImage = useFrameImage({
     selectedFrameData: detection.selectedFrameData,
@@ -218,7 +273,7 @@ export default function App() {
       } else if (fp.dataset) {
         if (key === '1') { event.preventDefault(); setProject('count'); }
         else if (key === '2') { event.preventDefault(); setProject('anpr'); }
-        else if (key === '3') { event.preventDefault(); setProject('dpm'); }
+        else if (key === '3') { event.preventDefault(); setDpmVisited(true); setProject('dpm'); }
         else if (key === '4') { event.preventDefault(); setImageViewVisited(true); setProject('imageview'); }
       }
     };
@@ -262,6 +317,37 @@ export default function App() {
     fp.setSuccessMsg(`Đã xóa Mask #${box.serverShapeId} (${box.label}) trên CVAT. Bản sao đã lưu tại ${result.backupPath}.`);
   }, [cvatFrameSource, fp, isDesktopJob]);
 
+  const handleUpdateSingleMask = useCallback(async (box: CVATBox, nextPoints: number[], note?: string) => {
+    if (!isDesktopJob || !cvatFrameSource?.taskId || !fp.dataset?.cvatContext) {
+      throw new Error('Chỉnh sửa mask chỉ dùng được khi mở Job hoặc Task CVAT trên bản desktop.');
+    }
+    if (box.annotationKind !== 'shape' || !Number.isInteger(box.serverShapeId) || !box.serverPayload) {
+      throw new Error('Chỉ hỗ trợ chỉnh sửa Shape có ID server từ CVAT (không hỗ trợ Track hoặc ZIP).');
+    }
+    const updated = await updateCvatJobShapes(
+      cvatFrameSource.connection,
+      cvatFrameSource.taskId,
+      cvatFrameSource.jobId,
+      [{ ...box.serverPayload, points: nextPoints }],
+    );
+    const updatedShape = updated[0];
+    if (fp.dataset.viewerPayload && updatedShape) {
+      const prevPayload = fp.dataset.viewerPayload;
+      const nextAnnotations = {
+        ...prevPayload.annotations,
+        shapes: (prevPayload.annotations.shapes ?? []).map((shape) =>
+          shape.id === box.serverShapeId ? updatedShape : shape,
+        ),
+      };
+      const rebuilt = rebuildCvatDatasetFromPayload(fp.dataset, {
+        ...prevPayload,
+        annotations: nextAnnotations,
+      });
+      fp.loadDataset(rebuilt);
+    }
+    fp.setSuccessMsg(note || `Đã cập nhật Mask #${box.serverShapeId} (${box.label}) trên CVAT.`);
+  }, [cvatFrameSource, fp, isDesktopJob]);
+
   const handleDeleteGroups = useCallback((groups: DuplicateGroup[], source: 'list' | 'preview' = 'list') => {
     if (!isDesktopJob || !cvatFrameSource?.taskId || !fp.dataset?.cvatContext) {
       fp.setError('Xóa box chỉ dùng được khi mở một Job hoặc Task CVAT trên bản desktop.');
@@ -288,6 +374,28 @@ export default function App() {
       return;
     }
     const frames = [...new Set(groups.map(group => group.frameId))].sort((a, b) => Number(a) - Number(b));
+    let openDirectCount = 0;
+    let openFrameCount = 0;
+    const openIssueFrames = new Set<string>();
+    for (const group of groups) {
+      const summary = groupIssueMap.get(group.id);
+      if (!summary) continue;
+      if (summary.openDirectCount > 0) {
+        openDirectCount += summary.openDirectCount;
+        openIssueFrames.add(group.frameId);
+      }
+      if (summary.openFrameCount > 0) {
+        openFrameCount += summary.openFrameCount;
+        openIssueFrames.add(group.frameId);
+      }
+    }
+    const openIssueWarning = openDirectCount > 0 || openFrameCount > 0
+      ? {
+          openDirectCount,
+          openFrameCount,
+          frames: [...openIssueFrames].sort((a, b) => Number(a) - Number(b)),
+        }
+      : undefined;
     setPendingDelete({
       confirmation: {
         taskId: cvatFrameSource.taskId,
@@ -296,11 +404,12 @@ export default function App() {
         deleteCount: uniqueDelete.length,
         keepCount: uniqueKeep.length,
         source,
+        openIssueWarning,
       },
       deleteBoxes: uniqueDelete,
       keepBoxes: uniqueKeep,
     });
-  }, [cvatFrameSource, detection.selectionByBoxId, fp, isDesktopJob]);
+  }, [cvatFrameSource, detection.selectionByBoxId, fp, groupIssueMap, isDesktopJob]);
 
   const executeConfirmedDelete = useCallback(async () => {
     if (!pendingDelete || !cvatFrameSource?.taskId) return;
@@ -363,12 +472,14 @@ export default function App() {
     pendingDatasetPayloadRef.current = null;
     setProject('count');
     setImageViewVisited(false);
+    setDpmVisited(false);
     setIsRefreshingJob(false);
     setRefreshProgressLabel('');
     setPendingDelete(null);
     fp.resetState();
     setCvatFrameSource(null);
-    setIsPreviewOpen(false);
+    setViewerFocusTarget(null);
+    setIssueFilter('all');
     setIsDriveUploadOpen(false);
     setManualImages((prev) => {
       Object.values(prev).forEach((url) => {
@@ -415,6 +526,7 @@ export default function App() {
       } else {
         fp.loadDataset(dataset);
       }
+      cvatIssues.reloadIssues();
     } catch (err) {
       if (refreshRequest.current === requestId) {
         fp.setError(err instanceof Error ? err.message : 'Không thể tải lại annotation từ CVAT.');
@@ -590,17 +702,68 @@ export default function App() {
     throw new Error(locale === 'vi' ? 'File XML chỉ có annotation, không chứa ảnh. Hãy chọn nguồn CVAT hoặc ZIP có ảnh tại Trang chính.' : 'XML contains annotations only. Choose CVAT or a ZIP with images on Home.');
   }, [cvatFrameSource, sourceRevision, locale, flushPendingDatasetSync]);
 
-  // Preview modal prev/next navigation across filtered duplicate groups
-  const selectedGroupIndex = detection.selectedGroup
-    ? detection.filteredDuplicateGroups.findIndex((g) => g.id === detection.selectedGroup!.id)
-    : -1;
+  const handleOpenDetailedReview = useCallback((group?: DuplicateGroup) => {
+    const targetGroup = group ?? detection.selectedGroup;
+    if (!targetGroup || targetGroup.boxes.length === 0) return;
+    if (detection.selectedGroupId !== targetGroup.id) {
+      detection.setSelectedGroupId(targetGroup.id);
+    }
+    const xtl = Math.min(...targetGroup.boxes.map((box) => box.xtl));
+    const ytl = Math.min(...targetGroup.boxes.map((box) => box.ytl));
+    const xbr = Math.max(...targetGroup.boxes.map((box) => box.xbr));
+    const ybr = Math.max(...targetGroup.boxes.map((box) => box.ybr));
+    const boxIds = targetGroup.boxes
+      .map((box) => box.serverShapeId)
+      .filter((id): id is number => Number.isInteger(id));
 
-  const handleNavigatePreview = useCallback((direction: -1 | 1) => {
-    if (selectedGroupIndex < 0) return;
-    const nextIndex = selectedGroupIndex + direction;
-    const target = detection.filteredDuplicateGroups[nextIndex];
-    if (target) detection.setSelectedGroupId(target.id);
-  }, [detection, selectedGroupIndex]);
+    setViewerFocusTarget({
+      frameId: targetGroup.frameId,
+      frameName: targetGroup.frameName,
+      bounds: { xtl, ytl, xbr, ybr },
+      boxIds,
+    });
+    setImageViewVisited(true);
+    setProject('imageview');
+  }, [detection]);
+
+  const handleOpenDpmPreview = useCallback(({ pair, frame, maskA, maskB }: DpmPreviewRequest) => {
+    const xtl = Math.min(maskA.xtl, maskB.xtl);
+    const ytl = Math.min(maskA.ytl, maskB.ytl);
+    const xbr = Math.max(maskA.xbr, maskB.xbr);
+    const ybr = Math.max(maskA.ybr, maskB.ybr);
+    setViewerFocusTarget({
+      frameId: frame.id,
+      frameName: frame.name,
+      bounds: { xtl, ytl, xbr, ybr },
+      summaryLabel: `${pair.intersectionPixels.toLocaleString()} px · ${pair.overlapOfSmaller.toFixed(1)}%`,
+      maskOverlay: [
+        {
+          id: maskA.id,
+          label: maskA.label,
+          color: getLabelColor(maskA.label, fp.dataset),
+          xtl: maskA.xtl,
+          ytl: maskA.ytl,
+          xbr: maskA.xbr,
+          ybr: maskA.ybr,
+          maskRle: maskA.maskRle,
+          hatched: true,
+        },
+        {
+          id: maskB.id,
+          label: maskB.label,
+          color: getLabelColor(maskB.label, fp.dataset),
+          xtl: maskB.xtl,
+          ytl: maskB.ytl,
+          xbr: maskB.xbr,
+          ybr: maskB.ybr,
+          maskRle: maskB.maskRle,
+          hatched: false,
+        },
+      ],
+    });
+    setImageViewVisited(true);
+    setProject('imageview');
+  }, [fp.dataset]);
 
   const duplicateBadge = detection.duplicateGroups.length > 0
     ? (detection.duplicateGroups.length > 999 ? '999+' : String(detection.duplicateGroups.length))
@@ -710,7 +873,7 @@ export default function App() {
                 type="button"
                 title="DPM / SSEG (Ctrl+3)"
                 className={project === 'dpm' ? 'active' : ''}
-                onClick={() => setProject('dpm')}
+                onClick={() => { setDpmVisited(true); setProject('dpm'); }}
               >
                 <ScanSearch />
                 <span>DPM / SSEG</span>
@@ -792,24 +955,37 @@ export default function App() {
           {fp.dataset && imageViewVisited && (
             <div className="imageview-pane" hidden={project !== 'imageview'}>
               <Suspense fallback={<p className="text-xs text-[var(--text-secondary)]">Đang mở ImageView…</p>}>
-                <ImageViewProject createSource={createSharedViewerSource} viewerPayload={fp.dataset?.viewerPayload} viewerRef={imageViewerRef} />
+                <ImageViewProject
+                  createSource={createSharedViewerSource}
+                  viewerPayload={fp.dataset?.viewerPayload}
+                  viewerRef={imageViewerRef}
+                  focusTarget={viewerFocusTarget}
+                  onFocusHandled={() => setViewerFocusTarget(null)}
+                  issuesByFrame={cvatIssues.issuesByFrame}
+                />
               </Suspense>
             </div>
           )}
 
-          {project === 'imageview' ? null : project === 'settings' ? (
+          {fp.dataset && dpmVisited && (
+            <div hidden={project !== 'dpm'}>
+              <DpmSsegProject
+                locale={locale}
+                dataset={fp.dataset}
+                zipEntries={fp.zipEntries}
+                manualImages={manualImages}
+                cvatFrameSource={cvatFrameSource}
+                onDeleteShape={isDesktopJob ? handleDeleteSingleMask : undefined}
+                onUpdateShape={isDesktopJob ? handleUpdateSingleMask : undefined}
+                onOpenPreview={handleOpenDpmPreview}
+              />
+            </div>
+          )}
+
+          {project === 'imageview' || project === 'dpm' ? null : project === 'settings' ? (
             <SettingsPanel />
           ) : project === 'anpr' ? (
             <AnprProject locale={locale} dataset={fp.dataset} />
-          ) : project === 'dpm' ? (
-            <DpmSsegProject
-              locale={locale}
-              dataset={fp.dataset}
-              zipEntries={fp.zipEntries}
-              manualImages={manualImages}
-              cvatFrameSource={cvatFrameSource}
-              onDeleteShape={isDesktopJob ? handleDeleteSingleMask : undefined}
-            />
           ) : (
             fp.dataset && project === 'count' && (
               <div className="flex flex-col gap-3">
@@ -832,16 +1008,16 @@ export default function App() {
                 <DuplicateList
                   dataset={fp.dataset}
                   duplicateGroups={detection.duplicateGroups}
-                  filteredDuplicateGroups={detection.filteredDuplicateGroups}
+                  filteredDuplicateGroups={issueFilteredGroups}
                   baseFilteredGroups={detection.baseFilteredGroups}
-                  paginatedGroups={detection.paginatedGroups}
+                  paginatedGroups={issuePaginatedGroups}
                   searchTerm={detection.searchTerm}
                   onSearchTermChange={(v) => detection.setSearchTerm(v)}
                   selectedLabels={detection.selectedLabels}
                   onLabelToggle={handleLabelToggle}
                   onSelectAllLabels={handleSelectAllLabels}
                   selectedGroupId={detection.selectedGroupId}
-                  onSelectGroup={(id) => { setIsPreviewOpen(false); detection.setSelectedGroupId(id); }}
+                  onSelectGroup={(id) => detection.setSelectedGroupId(id)}
                   selectedGroupIds={detection.selectedGroupIds}
                   onToggleGroup={(id) => detection.setSelectedGroupIds(ids => ids.includes(id) ? ids.filter(value => value !== id) : [...ids, id])}
                   selectionByBoxId={detection.selectionByBoxId}
@@ -852,8 +1028,8 @@ export default function App() {
                   ))}
                   onDeleteGroup={(group) => handleDeleteGroups([group], 'list')}
                   canDelete={isDesktopJob}
-                  currentPage={detection.currentPage}
-                  totalPages={detection.totalPages}
+                  currentPage={effectiveCurrentPage}
+                  totalPages={Math.ceil(issueFilteredGroups.length / detection.itemsPerPage)}
                   onPageChange={(p) => detection.setCurrentPage(p)}
                   itemsPerPage={detection.itemsPerPage}
                   settings={detection.settings}
@@ -863,49 +1039,24 @@ export default function App() {
                   quickReviewImageLoading={frameImage.imageLoading}
                   quickReviewImageError={frameImage.imageError}
                   quickReviewImageDimensions={frameImage.imageDimensions}
-                  onOpenPreview={() => setIsPreviewOpen(true)}
+                  onOpenPreview={handleOpenDetailedReview}
+                  issuesEnabled={issuesEnabled}
+                  groupIssueMap={groupIssueMap}
+                  issuesLoading={cvatIssues.loading}
+                  issuesError={cvatIssues.error}
+                  issueFilter={issueFilter}
+                  onIssueFilterChange={handleIssueFilterChange}
+                  issueCounts={issueCounts}
+                  loadingCommentIds={cvatIssues.loadingCommentIds}
+                  onRequestIssueComments={cvatIssues.ensureIssueComments}
+                  onSelectGroupsWithoutIssue={handleSelectGroupsWithoutIssue}
+                  onReloadIssues={cvatIssues.reloadIssues}
                 />
               </div>
             )
           )}
         </main>
       </div>
-
-      {/* Preview Modal */}
-      {isPreviewOpen && detection.selectedGroup && detection.selectedFrameData && (
-        <Suspense
-          fallback={
-            <div className="dt-modal-backdrop fixed inset-0 z-[100] grid place-items-center text-xs font-semibold text-[var(--text-primary)]">
-              Đang mở trình xem ảnh…
-            </div>
-          }
-        >
-          <PreviewModal
-            selectedGroup={detection.selectedGroup}
-            selectedFrameData={detection.selectedFrameData}
-            dataset={fp.dataset!}
-            duplicateGroups={detection.duplicateGroups}
-            currentImageSrc={frameImage.currentImageSrc}
-            imageLoading={frameImage.imageLoading}
-            imageError={frameImage.imageError}
-            imageDimensions={frameImage.imageDimensions}
-            customZoomPadding={customZoomPadding}
-            onCustomZoomPaddingChange={setCustomZoomPadding}
-            selectionByBoxId={detection.selectionByBoxId}
-            onBoxSelection={detection.setBoxSelection}
-            canDelete={isDesktopJob}
-            onDelete={() => handleDeleteGroups([detection.selectedGroup!], 'preview')}
-            onPrevGroup={selectedGroupIndex > 0 ? () => handleNavigatePreview(-1) : undefined}
-            onNextGroup={
-              selectedGroupIndex >= 0 && selectedGroupIndex < detection.filteredDuplicateGroups.length - 1
-                ? () => handleNavigatePreview(1)
-                : undefined
-            }
-            groupPosition={selectedGroupIndex >= 0 ? { index: selectedGroupIndex + 1, total: detection.filteredDuplicateGroups.length } : undefined}
-            onClose={() => { setIsPreviewOpen(false); detection.setSelectedGroupId(null); }}
-          />
-        </Suspense>
-      )}
 
       {/* Desktop Destructive Confirmation Dialog */}
       {pendingViewerAction && (

@@ -94,8 +94,8 @@ describe('SettingsPanel updates', () => {
     });
 
     const status = container.querySelector('[role="status"]');
-    expect(status?.textContent).toBe('Đang tải và cài đặt phiên bản 1.2.16, ứng dụng sẽ tự khởi động lại…');
-    expect(status?.textContent).not.toContain('Hãy mở bản Portable Windows');
+    expect(status?.textContent).toBe('Downloading and installing version 1.2.16, the app will restart automatically…');
+    expect(status?.textContent).not.toContain('Open the Windows Portable app');
 
     act(() => {
       root.unmount();

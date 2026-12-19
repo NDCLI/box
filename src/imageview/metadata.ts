@@ -30,7 +30,7 @@ export interface ViewerPayload {
   job?: { id: number; start_frame: number; stop_frame: number; updated_date?: string };
   meta: ViewerMeta;
   jobMeta?: ViewerMeta;
-  labels: { id: number; name: string; color?: string }[];
+  labels: { id: number; name: string; color?: string; type?: string }[];
   annotations: { shapes?: Shape[]; tracks?: unknown[] };
 }
 
@@ -65,24 +65,36 @@ export function mapViewerPayload(payload: ViewerPayload) {
   const byFrame = new Map(records.map(record => [record.frameId, record]));
   const images: Record<string, ViewerAnnotation> = Object.create(null);
   for (const record of records) images[record.key] = { id: record.frameId!, width: record.width, height: record.height, boxes: [] };
-  const effectiveLabels: { id: number; name: string; color?: string }[] = labels.length > 0
+  const effectiveLabels: { id: number; name: string; color?: string; type?: string }[] = labels.length > 0
     ? labels
     : Array.isArray((task as { labels?: unknown }).labels)
-      ? ((task as { labels?: { id: number; name: string; color?: string }[] }).labels ?? [])
+      ? ((task as { labels?: { id: number; name: string; color?: string; type?: string }[] }).labels ?? [])
       : [];
   const labelNames = new Map(effectiveLabels.map(label => [label.id, label.name]));
   const labelOptions: ViewerLabelOption[] = effectiveLabels.map(label => ({
     id: label.id,
     name: label.name,
     color: label.color || '#ff0000',
+    ...(label.type ? { type: label.type } : {}),
   }));
+  let supportsMask = effectiveLabels.some(label => label.type === 'mask');
   for (const shape of annotations.shapes ?? []) {
     const record = byFrame.get(shape.frame);
-    if (!record || shape.type !== 'rectangle' || shape.outside || shape.points.length < 4 || !shape.points.every(Number.isFinite)) continue;
-    const [xtl, ytl, xbr, ybr] = shape.points;
+    if (!record || shape.outside) continue;
+    const isMask = shape.type === 'mask';
+    if (!isMask && shape.type !== 'rectangle') continue;
+    if (!Array.isArray(shape.points) || shape.points.length < (isMask ? 5 : 4) || !shape.points.every(Number.isFinite)) continue;
+    const [xtl, ytl, right, bottom] = isMask ? shape.points.slice(-4) : shape.points;
+    if (isMask && (right < xtl || bottom < ytl)) continue;
+    // CVAT masks store RLE followed by inclusive pixel bounds.
+    if (isMask) supportsMask = true;
+    const xbr = isMask ? right + 1 : right;
+    const ybr = isMask ? bottom + 1 : bottom;
     const serverId = Number.isInteger(shape.id) ? shape.id : undefined;
     images[record.key].boxes.push({
       serverShapeId: serverId,
+      shapeType: isMask ? 'mask' : 'rectangle',
+      maskRle: isMask ? shape.points.slice(0, -4) : undefined,
       label: labelNames.get(shape.label_id) ?? `label_${shape.label_id}`,
       labelId: shape.label_id,
       xtl,
@@ -104,11 +116,12 @@ export function mapViewerPayload(payload: ViewerPayload) {
     });
   }
   const warnings = [missingNames ? 'Một số frame không có tên trong metadata CVAT.' : '',
-    annotations.tracks?.length ? 'Job có Track: viewer chỉ hiển thị Rectangle Shape, chưa nội suy Track.' : ''];
+    annotations.tracks?.length ? 'Job có Track: viewer chỉ hiển thị Rectangle/Mask Shape, chưa nội suy Track.' : ''];
   return {
     images: sortByImageName(records),
     annotations: { images, labels: Object.fromEntries(effectiveLabels.map(label => [label.name, label.color || '#ff0000'])), jobId: job?.id },
     labelOptions,
+    supportsMask,
     warning: warnings.filter(Boolean).join(' '),
   };
 }

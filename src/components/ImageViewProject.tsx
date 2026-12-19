@@ -1,21 +1,32 @@
 import { useEffect, useRef, useState, type RefObject } from 'react';
 import { Loader2 } from 'lucide-react';
-import type { ViewerHandle, ViewerSource } from '../imageview/types';
+import type { ViewerFocusTarget, ViewerHandle, ViewerSource } from '../imageview/types';
 import type { ViewerPayload } from '../imageview/metadata';
 import { translate, useLocale } from '../i18n/LocaleProvider';
 
 type ViewerRef = RefObject<ViewerHandle | undefined>;
 
-function Viewer({ source, viewerPayload, viewerRef }: {
+function Viewer({ source, viewerPayload, viewerRef, focusTarget, onFocusHandled, issuesByFrame }: {
   source: ViewerSource;
   viewerPayload?: ViewerPayload;
   viewerRef: ViewerRef;
+  focusTarget?: ViewerFocusTarget | null;
+  onFocusHandled?: () => void;
+  issuesByFrame?: Map<string, unknown[]>;
 }) {
   const { locale } = useLocale();
+  const localeRef = useRef(locale);
+  localeRef.current = locale;
   const host = useRef<HTMLDivElement>(null);
   const latestPayloadRef = useRef<ViewerPayload | undefined>(viewerPayload);
   latestPayloadRef.current = viewerPayload;
   const appliedPayloadRef = useRef<ViewerPayload | undefined>(viewerPayload);
+  const latestFocusRef = useRef<ViewerFocusTarget | null | undefined>(focusTarget);
+  latestFocusRef.current = focusTarget;
+  const onFocusHandledRef = useRef(onFocusHandled);
+  onFocusHandledRef.current = onFocusHandled;
+  const latestIssuesRef = useRef(issuesByFrame);
+  latestIssuesRef.current = issuesByFrame;
   const [error, setError] = useState('');
 
   useEffect(() => {
@@ -25,13 +36,26 @@ function Viewer({ source, viewerPayload, viewerRef }: {
     void import('../imageview/solid/entry.jsx')
       .then(({ mountViewer }) => {
         if (disposed || !host.current) return;
-        viewer = mountViewer(host.current, source, (text: string) => translate(text, locale));
+        const currentLocale = localeRef.current;
+        viewer = mountViewer(
+          host.current,
+          source,
+          currentLocale === 'vi' ? undefined : (text: string) => translate(text, currentLocale),
+        );
         viewerRef.current = viewer;
         const latest = latestPayloadRef.current;
         if (latest && latest !== appliedPayloadRef.current && source.updatePayload && viewer.updateAnnotations) {
           appliedPayloadRef.current = latest;
           const nextAnnotations = source.updatePayload(latest);
           if (nextAnnotations) viewer.updateAnnotations(nextAnnotations);
+        }
+        const pendingFocus = latestFocusRef.current;
+        if (pendingFocus && viewer.focusTarget) {
+          viewer.focusTarget(pendingFocus);
+          onFocusHandledRef.current?.();
+        }
+        if (latestIssuesRef.current) {
+          (viewer as ViewerHandle & { setIssues?: (m: Map<string, unknown[]>) => void }).setIssues?.(latestIssuesRef.current);
         }
       })
       .catch((err) => setError(err.message));
@@ -40,7 +64,23 @@ function Viewer({ source, viewerPayload, viewerRef }: {
       viewerRef.current = undefined;
       viewer?.dispose();
     };
-  }, [source, locale]);
+  }, [source]);
+
+  useEffect(() => {
+    if (!focusTarget || !viewerRef.current?.focusTarget) return;
+    viewerRef.current.focusTarget(focusTarget);
+    onFocusHandledRef.current?.();
+  }, [focusTarget, viewerRef]);
+
+  useEffect(() => {
+    viewerRef.current?.setTranslate?.(
+      locale === 'vi' ? undefined : (text: string) => translate(text, locale),
+    );
+  }, [locale]);
+
+  useEffect(() => {
+    (viewerRef.current as (ViewerHandle & { setIssues?: (m?: Map<string, unknown[]>) => void }) | undefined)?.setIssues?.(issuesByFrame);
+  }, [issuesByFrame, viewerRef]);
 
   useEffect(() => {
     if (!viewerPayload || viewerPayload === appliedPayloadRef.current) return;
@@ -72,10 +112,16 @@ export default function ImageViewProject({
   createSource,
   viewerPayload,
   viewerRef,
+  focusTarget,
+  onFocusHandled,
+  issuesByFrame,
 }: {
   createSource: () => Promise<ViewerSource>;
   viewerPayload?: ViewerPayload;
   viewerRef: ViewerRef;
+  focusTarget?: ViewerFocusTarget | null;
+  onFocusHandled?: () => void;
+  issuesByFrame?: Map<string, unknown[]>;
 }) {
   const { locale } = useLocale();
   const [source, setSource] = useState<ViewerSource | null>(null);
@@ -118,7 +164,14 @@ export default function ImageViewProject({
         </p>
       )}
       {source ? (
-        <Viewer source={source} viewerPayload={viewerPayload} viewerRef={viewerRef} />
+        <Viewer
+          source={source}
+          viewerPayload={viewerPayload}
+          viewerRef={viewerRef}
+          focusTarget={focusTarget}
+          onFocusHandled={onFocusHandled}
+          issuesByFrame={issuesByFrame}
+        />
       ) : (
         !error && (
           <div

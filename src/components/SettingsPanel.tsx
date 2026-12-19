@@ -26,7 +26,7 @@ import StatusPill from './ui/StatusPill';
 const AUTO_UPDATE_STORAGE_KEY = 'cvat-tools-auto-update';
 
 export default function SettingsPanel() {
-  const { locale, setLocale } = useLocale();
+  const { locale, setLocale, t } = useLocale();
   const { theme, setTheme } = useTheme();
   const vi = locale === 'vi';
   const [checking, setChecking] = useState(false);
@@ -187,7 +187,7 @@ export default function SettingsPanel() {
     } catch (error) {
       setGdriveError(
         error instanceof Error
-          ? error.message
+          ? t(error.message)
           : (vi ? 'Không thể lưu cấu hình Google Drive.' : 'Unable to save Google Drive configuration.'),
       );
     } finally {
@@ -211,7 +211,7 @@ export default function SettingsPanel() {
     } catch (error) {
       setGdriveError(
         error instanceof Error
-          ? error.message
+          ? t(error.message)
           : (vi ? 'Đăng nhập Google Drive thất bại.' : 'Google Drive sign-in failed.'),
       );
     } finally {
@@ -231,7 +231,7 @@ export default function SettingsPanel() {
     } catch (error) {
       setGdriveError(
         error instanceof Error
-          ? error.message
+          ? t(error.message)
           : (vi ? 'Không thể đăng xuất khỏi Google Drive.' : 'Unable to sign out of Google Drive.'),
       );
     } finally {
@@ -272,24 +272,26 @@ export default function SettingsPanel() {
       const updating = Boolean((result as { updating?: boolean } | undefined)?.updating);
       if (result?.available || updating) {
         setMessage(
-          result?.message ||
-            (vi
-              ? 'Đang tải và cài đặt bản cập nhật, ứng dụng sẽ tự khởi động lại…'
-              : 'Downloading and installing update, the app will restart…'),
+          result?.message
+            ? t(result.message)
+            : (vi
+                ? 'Đang tải và cài đặt bản cập nhật, ứng dụng sẽ tự khởi động lại…'
+                : 'Downloading and installing update, the app will restart…'),
         );
       } else {
         setMessage(
-          result?.message ||
-            (vi
-              ? 'Hãy mở bản Portable Windows để kiểm tra cập nhật.'
-              : 'Open the Windows Portable app to check for updates.'),
+          result?.message
+            ? t(result.message)
+            : (vi
+                ? 'Hãy mở bản Portable Windows để kiểm tra cập nhật.'
+                : 'Open the Windows Portable app to check for updates.'),
         );
       }
     } catch (error) {
       setUpdateProgress(null);
       setMessage(
         error instanceof Error
-          ? error.message
+          ? t(error.message)
           : (vi ? 'Không kiểm tra được cập nhật.' : 'Unable to check for updates.'),
       );
     } finally {
@@ -678,8 +680,8 @@ export default function SettingsPanel() {
 
           <p className="border-t border-[var(--border-subtle)] pt-2.5 text-[11px] text-[var(--text-secondary)]">
             {vi
-              ? 'Ctrl+Z Hoàn tác · Ctrl+Y Làm lại · Ctrl+V Dán · Ctrl+A Chọn tất cả · Esc Hủy'
-              : 'Ctrl+Z Undo · Ctrl+Y Redo · Ctrl+V Paste · Ctrl+A Select all · Esc Cancel'}
+              ? 'Ctrl+S Lưu CVAT · Ctrl+Z Hoàn tác · Ctrl+Y Làm lại · Ctrl+V Dán · Ctrl+A Chọn tất cả · Esc Hủy'
+              : 'Ctrl+S Save CVAT · Ctrl+Z Undo · Ctrl+Y Redo · Ctrl+V Paste · Ctrl+A Select all · Esc Cancel'}
           </p>
         </div>
       </div>
@@ -716,7 +718,7 @@ export default function SettingsPanel() {
                   : info.lastUpdate.state === 'failed'
                     ? (vi ? 'Thất bại' : 'Failed')
                     : (vi ? 'Chưa hoàn tất' : 'Not completed')}{' '}
-                — {info.lastUpdate.message}
+                — {t(info.lastUpdate.message)}
               </p>
             )}
           </div>
