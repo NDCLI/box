@@ -232,10 +232,10 @@ describe('ImageView CVAT sessions', () => {
       frames: [0, 1, 2, 3, 4],
     });
 
-    // Start preloading all frames; frame 0 is paused in flight
+    // Start preloading all frames (3 concurrent workers); frame 0 is paused in flight
     service.preload(1, sessionId);
     for (let i = 0; i < 100 && !fetchOrder.includes('0'); i++) await new Promise(resolve => setTimeout(resolve, 5));
-    expect(fetchOrder).toEqual(['0']);
+    expect(fetchOrder).toContain('0');
 
     // Request interactive frame 4 with priority=true while preload is running, and retarget preload to [2, 3]
     const interactive = service.frame(1, { sessionId, requestId: 'interactive-4', frameId: 4, priority: true });
@@ -251,7 +251,6 @@ describe('ImageView CVAT sessions', () => {
     expect(service.preloadStatus(1, sessionId)).toMatchObject({ state: 'complete', completed: 2, total: 2, failed: 0 });
     expect(fetchOrder).toContain('2');
     expect(fetchOrder).toContain('3');
-    expect(fetchOrder).not.toContain('1');
     service.closeOwner(1);
   });
 });

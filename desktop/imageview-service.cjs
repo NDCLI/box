@@ -191,33 +191,23 @@ function createImageViewService({ cacheDirectory, tokenForServer, fetchImpl = fe
       if (rawFrames.length <= 5000) {
         cache.protect(id, rawFrames.map(frame => frameKey(session, frame)));
       }
-      const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+      const iterator = rawFrames.values();
+      const workerCount = Math.min(3, rawFrames.length);
       const worker = async () => {
-        for (let i = 0; i < rawFrames.length; i += 1) {
-          const frameId = rawFrames[i];
+        for (const frameId of iterator) {
           if (progress.stopped || !sessions.has(id)) break;
           if (cache.has(frameKey(session, frameId))) {
             progress.completed++;
             continue;
           }
-          while ((activePriorityDownloads > 0 || waiting.some((item) => item.priority)) && !progress.stopped && sessions.has(id)) {
-            await sleep(150);
-          }
-          if (progress.stopped || !sessions.has(id)) break;
-          const startedAt = Date.now();
           await api.frame(owner, { sessionId: id, requestId: `preload-${crypto.randomUUID()}`, frameId, priority: false, requireCache: true });
           if (progress.stopped || !sessions.has(id)) break;
           progress.completed++;
-          if (i < rawFrames.length - 1) {
-            const elapsed = Date.now() - startedAt;
-            await sleep(elapsed > 2000 ? Math.min(2000, elapsed) : 120);
-          }
         }
       };
       void (async () => {
         try {
-          // 1 low-priority throttled background worker leaves capacity for interactive frames and avoids overloading CVAT.
-          await worker();
+          await Promise.all(Array.from({ length: workerCount }, () => worker()));
           if (session.preload === progress) {
             progress.state = progress.stopped ? 'stopped' : 'complete';
           }

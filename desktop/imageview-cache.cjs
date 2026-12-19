@@ -23,7 +23,7 @@ class ImageViewCache {
     this.indexTimer = setTimeout(() => {
       this.indexTimer = null;
       void this.flushIndex().catch(() => {});
-    }, 1000);
+    }, 30_000);
     if (typeof this.indexTimer.unref === 'function') this.indexTimer.unref();
   }
 
