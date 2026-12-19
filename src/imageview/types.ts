@@ -26,6 +26,8 @@ export interface ViewerJobRange {
 export interface ViewerBox {
   localId?: string;
   serverShapeId?: number;
+  shapeType?: string;
+  maskRle?: number[];
   label: string;
   labelId?: number;
   xtl: number;

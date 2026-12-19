@@ -78,11 +78,20 @@ export function mapViewerPayload(payload: ViewerPayload) {
   }));
   for (const shape of annotations.shapes ?? []) {
     const record = byFrame.get(shape.frame);
-    if (!record || shape.type !== 'rectangle' || shape.outside || shape.points.length < 4 || !shape.points.every(Number.isFinite)) continue;
-    const [xtl, ytl, xbr, ybr] = shape.points;
+    if (!record || shape.outside) continue;
+    const isMask = shape.type === 'mask';
+    if (!isMask && shape.type !== 'rectangle') continue;
+    if (!Array.isArray(shape.points) || shape.points.length < (isMask ? 5 : 4) || !shape.points.every(Number.isFinite)) continue;
+    const [xtl, ytl, right, bottom] = isMask ? shape.points.slice(-4) : shape.points;
+    if (isMask && (right < xtl || bottom < ytl)) continue;
+    // CVAT masks store RLE followed by inclusive pixel bounds.
+    const xbr = isMask ? right + 1 : right;
+    const ybr = isMask ? bottom + 1 : bottom;
     const serverId = Number.isInteger(shape.id) ? shape.id : undefined;
     images[record.key].boxes.push({
       serverShapeId: serverId,
+      shapeType: isMask ? 'mask' : 'rectangle',
+      maskRle: isMask ? shape.points.slice(0, -4) : undefined,
       label: labelNames.get(shape.label_id) ?? `label_${shape.label_id}`,
       labelId: shape.label_id,
       xtl,
@@ -104,7 +113,7 @@ export function mapViewerPayload(payload: ViewerPayload) {
     });
   }
   const warnings = [missingNames ? 'Một số frame không có tên trong metadata CVAT.' : '',
-    annotations.tracks?.length ? 'Job có Track: viewer chỉ hiển thị Rectangle Shape, chưa nội suy Track.' : ''];
+    annotations.tracks?.length ? 'Job có Track: viewer chỉ hiển thị Rectangle/Mask Shape, chưa nội suy Track.' : ''];
   return {
     images: sortByImageName(records),
     annotations: { images, labels: Object.fromEntries(effectiveLabels.map(label => [label.name, label.color || '#ff0000'])), jobId: job?.id },

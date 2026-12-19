@@ -3815,4 +3815,48 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
     await flush();
     expect(shadow.querySelector('.viewer-mask-overlay-bar')).toBeNull();
   });
+
+  it('renders mask bounding boxes, labels, and pixel layer canvas when Show boxes is enabled', async () => {
+    const { source } = createMockSource(1);
+    source.images[0].width = 200;
+    source.images[0].height = 200;
+    source.annotations.images['0'] = {
+      id: 0,
+      width: 200,
+      height: 200,
+      boxes: [
+        {
+          serverShapeId: 888,
+          shapeType: 'mask',
+          maskRle: [0, 400],
+          label: 'person',
+          labelId: 1,
+          xtl: 10,
+          ytl: 20,
+          xbr: 30,
+          ybr: 40,
+          serverPayload: { id: 888, label_id: 1, frame: 0, type: 'mask', points: [0, 400, 10, 20, 29, 39] },
+        },
+      ],
+    };
+
+    handle = mountViewer(host, source);
+    await flush();
+    const shadow = host.shadowRoot!;
+    const boxToggle = shadow.querySelector('.box-toggle-btn') as HTMLButtonElement;
+    boxToggle.click();
+    await flush();
+
+    // Dashed bbox rect + label badge + read-only mask pixel canvas
+    const maskRect = shadow.querySelector('svg rect:not(.resize-handle)') as SVGRectElement;
+    expect(maskRect).not.toBeNull();
+    expect(maskRect.getAttribute('stroke-dasharray')).toBe('4 2');
+    expect((shadow.querySelector('svg text') as SVGTextElement).textContent).toBe('person');
+    expect(shadow.querySelector('.viewer-masks-canvas')).not.toBeNull();
+
+    // Clicking the mask does not show rectangle resize handles
+    maskRect.dispatchEvent(new MouseEvent('click', { bubbles: true, composed: true }));
+    await flush();
+    expect(shadow.querySelectorAll('.resize-handle')).toHaveLength(0);
+  });
 });

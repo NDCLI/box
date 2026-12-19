@@ -113,6 +113,7 @@ export default function ViewerPage(props) {
   const [activeFocusMask, setActiveFocusMask] = createSignal(null)
   const [hiddenFocusMaskIds, setHiddenFocusMaskIds] = createSignal(new Set())
   let focusMaskCanvasRef = null
+  let maskLayerCanvasRef = null
   const [copyDialogOpen, setCopyDialogOpen] = createSignal(false)
   const [colorPanelOpen, setColorPanelOpen] = createSignal(false)
   const [shortcutsPanelOpen, setShortcutsPanelOpen] = createSignal(false)
@@ -452,6 +453,43 @@ export default function ViewerPage(props) {
     return maskState
   }
 
+  const currentVisibleMaskBoxes = createMemo(() => {
+    if (!showBoxes() || visibleFocusMask()) return []
+    const boxes = currentBoxes()
+    if (!boxes.length) return []
+    return boxes.filter((box) => box.shapeType === 'mask' && !isBoxHidden(box))
+  })
+
+  createEffect(() => {
+    const masks = currentVisibleMaskBoxes()
+    const img = displayedImage()
+    const canvas = maskLayerCanvasRef
+    if (!masks.length || !img || !canvas) return
+    const width = Math.max(1, Math.round(img.width || 0))
+    const height = Math.max(1, Math.round(img.height || 0))
+    if (width <= 1 && height <= 1) return
+    canvas.width = width
+    canvas.height = height
+    const context = canvas.getContext?.('2d')
+    if (!context) return
+    context.clearRect(0, 0, width, height)
+    for (let i = 0; i < masks.length; i++) {
+      const box = masks[i]
+      if (!box.maskRle?.length) continue
+      const spans = getMaskSpans(
+        { id: String(box.serverShapeId ?? i), label: box.label, xtl: box.xtl, ytl: box.ytl, xbr: box.xbr, ybr: box.ybr, maskRle: box.maskRle },
+        { width, height },
+      )
+      if (!spans.length) continue
+      context.save()
+      context.globalAlpha = 0.28
+      context.fillStyle = getLabelColor(box.label)
+      for (const span of spans) context.fillRect(span.x1, span.y, span.x2 - span.x1, 1)
+      context.restore()
+    }
+  })
+
+  // Render active focus mask overlay (e.g. when opened from DPM/SSEG Preview)
   createEffect(() => {
     const maskState = visibleFocusMask()
     const hidden = hiddenFocusMaskIds()
@@ -2464,7 +2502,8 @@ export default function ViewerPage(props) {
   const activeHandleBox = createMemo(() => {
     const idx = activeHandleBoxIndex()
     const boxes = currentBoxes()
-    return idx != null && idx >= 0 && idx < boxes.length ? boxes[idx] : null
+    const box = idx != null && idx >= 0 && idx < boxes.length ? boxes[idx] : null
+    return box && box.shapeType !== 'mask' ? box : null
   })
 
   createEffect(() => {
@@ -2729,7 +2768,7 @@ export default function ViewerPage(props) {
     const boxes = currentBoxes()
     const boxIndex = targetBoxIndex
     const box = boxIndex != null && boxIndex >= 0 && boxIndex < boxes.length ? boxes[boxIndex] : null
-    if (!img || !box || boxIndex == null) return
+    if (!img || !box || box.shapeType === 'mask' || boxIndex == null) return
 
     event.stopPropagation()
     event.preventDefault()
@@ -2805,7 +2844,7 @@ export default function ViewerPage(props) {
     const boxes = currentBoxes()
     const box = boxIndex >= 0 && boxIndex < boxes.length ? boxes[boxIndex] : null
     const startPt = toImageCoords(event.clientX, event.clientY, { clampToImage: false })
-    if (!img || !box || !startPt) return
+    if (!img || !box || box.shapeType === 'mask' || !startPt) return
 
     event.preventDefault()
     const startClientX = event.clientX
@@ -3156,7 +3195,7 @@ export default function ViewerPage(props) {
     const image = activeImage()
     const imageKey = image ? (resolveAnnotationKey(image, viewerAnnotations()) ?? image.key) : ''
     const navigateIndex = viewerIndex()
-    if (!canResizeBox() || !image || !targetBox || !nextLabelOpt || !isImageInWorkingJob(image)) return
+    if (!canResizeBox() || !image || !targetBox || targetBox.shapeType === 'mask' || !nextLabelOpt || !isImageInWorkingJob(image)) return
     if (targetBox.label === nextLabelOpt.name && (targetBox.labelId == null || targetBox.labelId === nextLabelOpt.id)) {
       return
     }
@@ -4662,6 +4701,22 @@ export default function ViewerPage(props) {
                       filter: imageFilterStyle(),
                     }}
                   />
+                  <Show when={currentVisibleMaskBoxes().length > 0}>
+                    <canvas
+                      ref={(el) => { maskLayerCanvasRef = el }}
+                      class="viewer-masks-canvas"
+                      style={{
+                        position: 'absolute',
+                        top: 0,
+                        left: 0,
+                        width: '100%',
+                        height: '100%',
+                        'z-index': 3,
+                        'pointer-events': 'none',
+                        'image-rendering': 'pixelated',
+                      }}
+                    />
+                  </Show>
                   <Show when={visibleFocusMask()}>
                     <canvas
                       ref={(el) => { focusMaskCanvasRef = el }}
@@ -4764,11 +4819,12 @@ export default function ViewerPage(props) {
                                   }
                                   stroke={labelColor()}
                                   stroke-width={isSelected() || isHovered() ? 1.25 : 0.75}
+                                  stroke-dasharray={box.shapeType === 'mask' ? '4 2' : undefined}
                                   vector-effect="non-scaling-stroke"
                                   style={{
                                     'pointer-events': (canEditAnnotations() && !isFrameLockedByJob() && !drawMode()) ? 'auto' : 'none',
                                     cursor: (canEditAnnotations() && !isFrameLockedByJob() && !drawMode())
-                                      ? (canResizeBox() ? 'move' : 'pointer')
+                                      ? (box.shapeType === 'mask' ? 'pointer' : (canResizeBox() ? 'move' : 'pointer'))
                                       : 'default',
                                   }}
                                   onMouseDown={(e) => handleBoxMouseDown(e, index())}
