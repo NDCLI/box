@@ -328,7 +328,8 @@ impl GDriveState {
 
         for candidate in self.candidate_read_paths() {
             if let Ok(encrypted) = std::fs::read(&candidate) {
-                if let Ok(raw) = dpapi::decrypt_string(&encrypted) {
+                let candidate_dir = candidate.parent().unwrap_or(&self.user_data_dir);
+                if let Ok(raw) = dpapi::decrypt_string_from_dir(&encrypted, candidate_dir) {
                     if let Some(parsed) = StoredGDriveData::parse_flexible(&raw) {
                         guard.data = parsed.clone();
                         // If loaded from a fallback path, persist to primary `google-drive.bin`

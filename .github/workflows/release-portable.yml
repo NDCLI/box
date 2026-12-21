@@ -24,6 +24,7 @@ jobs:
       - run: npm ci
       - run: npm run lint
       - run: npm test
+      - run: cargo test --manifest-path src-tauri/Cargo.toml
       - run: npm run tauri:build
       - name: Package portable and zip artifacts with checksums
         shell: pwsh

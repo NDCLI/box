@@ -187,11 +187,12 @@ fn parse_token_txt_contents(contents: &str, server_key: &str) -> Option<String> 
 
 fn candidate_data_dirs(user_data_dir: &Path) -> Vec<PathBuf> {
     let mut dirs = vec![user_data_dir.to_path_buf()];
-    if let Ok(appdata) = std::env::var("APPDATA") {
-        let electron_dir = PathBuf::from(&appdata).join("cvat-duplicate-box-detector");
-        if electron_dir != user_data_dir {
+    for electron_dir in crate::cvat_api::resolve_legacy_electron_dirs(user_data_dir) {
+        if !dirs.contains(&electron_dir) {
             dirs.push(electron_dir);
         }
+    }
+    if let Ok(appdata) = std::env::var("APPDATA") {
         let tauri_id_dir = PathBuf::from(&appdata).join("com.ndcli.cvatboxcounter");
         if tauri_id_dir != user_data_dir && !dirs.contains(&tauri_id_dir) {
             dirs.push(tauri_id_dir);
@@ -230,7 +231,7 @@ pub fn resolve_token_for_server(
         for dir in &dirs {
             let scoped_path = dir.join(&scoped_filename);
             if let Ok(cipher) = std::fs::read(&scoped_path) {
-                if let Ok(plain) = crate::dpapi::decrypt_string(&cipher) {
+                if let Ok(plain) = crate::dpapi::decrypt_string_from_dir(&cipher, dir) {
                     let trimmed = plain.trim();
                     if !trimmed.is_empty() {
                         return trimmed.to_string();
@@ -241,7 +242,7 @@ pub fn resolve_token_for_server(
         for dir in &dirs {
             let unscoped_path = dir.join("cvat-pat.bin");
             if let Ok(cipher) = std::fs::read(&unscoped_path) {
-                if let Ok(plain) = crate::dpapi::decrypt_string(&cipher) {
+                if let Ok(plain) = crate::dpapi::decrypt_string_from_dir(&cipher, dir) {
                     let trimmed = plain.trim();
                     if !trimmed.is_empty() {
                         return trimmed.to_string();
@@ -252,7 +253,7 @@ pub fn resolve_token_for_server(
         for dir in &dirs {
             let defaults_path = dir.join("cvat-default-pats.bin");
             if let Ok(cipher) = std::fs::read(&defaults_path) {
-                if let Ok(plain) = crate::dpapi::decrypt_string(&cipher) {
+                if let Ok(plain) = crate::dpapi::decrypt_string_from_dir(&cipher, dir) {
                     if let Ok(map) = serde_json::from_str::<HashMap<String, String>>(&plain) {
                         if let Some(tok) = map.get(&server_key).or_else(|| map.get("*")) {
                             let trimmed = tok.trim();

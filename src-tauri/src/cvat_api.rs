@@ -18,7 +18,11 @@ use uuid::Uuid;
 use crate::dpapi;
 use crate::AppState;
 
-const ELECTRON_LEGACY_APP_DIR_NAME: &str = "cvat-duplicate-box-detector";
+const ELECTRON_LEGACY_APP_DIR_NAMES: &[&str] = &[
+    "CVAT Tools",
+    "Cvat Tools",
+    "cvat-duplicate-box-detector",
+];
 const DEFAULT_PATS_FILENAME: &str = "cvat-default-pats.bin";
 const UPDATER_SETTINGS_FILENAME: &str = "updater-settings.json";
 const LEGACY_APP_SETTINGS_FILENAME: &str = "app-settings.json";
@@ -101,18 +105,15 @@ impl CvatApiState {
     pub fn restore_default_tokens(&self) {
         let mut restored = HashMap::new();
         if dpapi::is_encryption_available() {
-            let primary = self.user_data_dir.join(DEFAULT_PATS_FILENAME);
-            let candidates: Vec<PathBuf> = std::iter::once(primary)
-                .chain(
-                    self.legacy_electron_dir
-                        .as_ref()
-                        .map(|dir| dir.join(DEFAULT_PATS_FILENAME)),
-                )
+            let candidates: Vec<PathBuf> = std::iter::once(self.user_data_dir.clone())
+                .chain(self.legacy_electron_dir.iter().cloned())
+                .chain(resolve_legacy_electron_dirs(&self.user_data_dir))
                 .collect();
 
-            for candidate in candidates {
+            for dir in candidates {
+                let candidate = dir.join(DEFAULT_PATS_FILENAME);
                 if let Ok(encrypted) = std::fs::read(&candidate) {
-                    if let Ok(raw) = dpapi::decrypt_string(&encrypted) {
+                    if let Ok(raw) = dpapi::decrypt_string_from_dir(&encrypted, &dir) {
                         if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(&raw) {
                             for (k, v) in map {
                                 if let Some(s) = v.as_str() {
@@ -173,14 +174,27 @@ impl CvatApiState {
     }
 }
 
-pub(crate) fn resolve_legacy_electron_dir(user_data_dir: &Path) -> Option<PathBuf> {
-    let appdata = std::env::var_os("APPDATA").map(PathBuf::from)?;
-    let candidate = appdata.join(ELECTRON_LEGACY_APP_DIR_NAME);
-    if candidate == user_data_dir {
-        None
-    } else {
-        Some(candidate)
+pub(crate) fn resolve_legacy_electron_dirs(user_data_dir: &Path) -> Vec<PathBuf> {
+    let Some(appdata) = std::env::var_os("APPDATA").map(PathBuf::from) else {
+        return Vec::new();
+    };
+    let mut dirs = Vec::new();
+    for name in ELECTRON_LEGACY_APP_DIR_NAMES {
+        let candidate = appdata.join(name);
+        if candidate != user_data_dir && !dirs.contains(&candidate) {
+            dirs.push(candidate);
+        }
     }
+    dirs
+}
+
+pub(crate) fn resolve_legacy_electron_dir(user_data_dir: &Path) -> Option<PathBuf> {
+    let candidates = resolve_legacy_electron_dirs(user_data_dir);
+    candidates
+        .iter()
+        .find(|dir| dir.is_dir())
+        .cloned()
+        .or_else(|| candidates.into_iter().next())
 }
 
 fn normalize_server_key(raw: &str) -> String {
@@ -367,7 +381,7 @@ fn read_stored_dpapi_token(cvat: &CvatApiState, server_url: Option<&str>) -> Res
     let filename = stored_token_filename(server_url)?;
     let primary = cvat.user_data_dir.join(&filename);
     if let Ok(encrypted) = std::fs::read(&primary) {
-        if let Ok(token) = dpapi::decrypt_string(&encrypted) {
+        if let Ok(token) = dpapi::decrypt_string_from_dir(&encrypted, &cvat.user_data_dir) {
             let trimmed = token.trim().to_string();
             if !trimmed.is_empty() {
                 return Ok(Some(trimmed));
@@ -375,10 +389,16 @@ fn read_stored_dpapi_token(cvat: &CvatApiState, server_url: Option<&str>) -> Res
         }
     }
 
-    if let Some(ref legacy_dir) = cvat.legacy_electron_dir {
+    let legacy_dirs: Vec<PathBuf> = cvat
+        .legacy_electron_dir
+        .iter()
+        .cloned()
+        .chain(resolve_legacy_electron_dirs(&cvat.user_data_dir))
+        .collect();
+    for legacy_dir in legacy_dirs {
         let legacy_path = legacy_dir.join(&filename);
         if let Ok(encrypted) = std::fs::read(&legacy_path) {
-            if let Ok(token) = dpapi::decrypt_string(&encrypted) {
+            if let Ok(token) = dpapi::decrypt_string_from_dir(&encrypted, &legacy_dir) {
                 let trimmed = token.trim().to_string();
                 if !trimmed.is_empty() {
                     // Opportunistically migrate to Tauri user_data_dir
