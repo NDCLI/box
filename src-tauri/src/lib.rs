@@ -105,6 +105,15 @@ pub fn run() {
             gdrive::gdrive_auth_signout,
             gdrive::gdrive_upload_zip,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|app_handle, event| {
+            if matches!(event, tauri::RunEvent::Exit) {
+                let state = app_handle.state::<AppState>();
+                let cache = std::sync::Arc::clone(&state.imageview.cache);
+                tauri::async_runtime::block_on(async move {
+                    let _ = cache.flush_index_now().await;
+                });
+            }
+        });
 }

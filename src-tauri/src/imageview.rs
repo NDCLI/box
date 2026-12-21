@@ -38,8 +38,12 @@ pub const MIN_DISK_LIMIT_GB: f64 = 0.1;
 pub const MAX_DISK_LIMIT_GB: f64 = 150.0;
 /// Maximum concurrent CVAT frame HTTP downloads across interactive/prefetch/preload slots.
 pub const MAX_CONCURRENT_DOWNLOADS: usize = 6;
-/// Debounce window before flushing `index.json` asynchronously in background.
-const INDEX_SAVE_DEBOUNCE_MS: u64 = 800;
+/// Debounce window before flushing `index.json` asynchronously in background (matches Electron v1.2.68).
+const INDEX_SAVE_DEBOUNCE_MS: u64 = 30_000;
+/// Adjacent frame radius around a locked Job prioritized for boundary comparison.
+const LOCKED_JOB_NEIGHBOR_RADIUS: u64 = 50;
+/// Gentle sleep (ms) between background tail frames outside the locked job / active window so UI & SSD stay snappy.
+const BACKGROUND_PRELOAD_IDLE_MS: u64 = 80;
 /// Re-validate CVAT session permissions every 60 seconds.
 const AUTH_REVALIDATE_TTL: Duration = Duration::from_secs(60);
 
@@ -478,6 +482,7 @@ impl DiskTierState {
 pub struct ImageViewCache {
     directory: PathBuf,
     fallback_directory: Option<PathBuf>,
+    dir_created: AtomicBool,
     ram: Mutex<RamLruTier>,
     disk: Mutex<DiskTierState>,
     init_cell: tokio::sync::OnceCell<()>,
@@ -508,6 +513,7 @@ impl ImageViewCache {
         Arc::new(Self {
             directory,
             fallback_directory: clean_fallback,
+            dir_created: AtomicBool::new(false),
             ram: Mutex::new(RamLruTier::new(ram_budget_bytes)),
             disk: Mutex::new(DiskTierState::new()),
             init_cell: tokio::sync::OnceCell::new(),
@@ -971,44 +977,42 @@ impl ImageViewCache {
         }
 
         let dir = self.directory.clone();
+        let need_mkdir = !self.dir_created.load(Ordering::Acquire);
         let tmp_name = format!("{sha_hex}.{}.tmp", Uuid::new_v4());
         let tmp_path = dir.join(&tmp_name);
         let final_path = dir.join(&file);
         let data_clone = frame.data.clone();
 
-        tokio::task::spawn_blocking(move || -> Result<(), String> {
-            std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        // Single blocking task for mkdir (once) + atomic write + rename (cuts thread hops & I/O overhead in half).
+        let write_ok = tokio::task::spawn_blocking(move || -> Result<(), String> {
+            if need_mkdir {
+                std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+            }
             let mut buf = Vec::with_capacity(header_line.len() + 1 + data_clone.len());
             buf.extend_from_slice(header_line.as_bytes());
             buf.push(b'\n');
             buf.extend_from_slice(&data_clone);
             std::fs::write(&tmp_path, &buf).map_err(|e| e.to_string())?;
-            Ok(())
-        })
-        .await
-        .map_err(|e| e.to_string())??;
-
-        if !can_write() {
-            let clean_tmp = dir_join(&self.directory, &tmp_name);
-            let _ = tokio::task::spawn_blocking(move || std::fs::remove_file(clean_tmp)).await;
-            return Ok(());
-        }
-
-        let clean_tmp = dir_join(&self.directory, &tmp_name);
-        let rename_res = tokio::task::spawn_blocking(move || -> Result<(), String> {
-            if final_path.exists() {
+            if let Err(err) = std::fs::rename(&tmp_path, &final_path) {
                 let _ = std::fs::remove_file(&final_path);
+                if let Err(err2) = std::fs::rename(&tmp_path, &final_path) {
+                    let _ = std::fs::remove_file(&tmp_path);
+                    return Err(format!("{err}; retry failed: {err2}"));
+                }
             }
-            let res = std::fs::rename(&clean_tmp, &final_path).map_err(|e| e.to_string());
-            if res.is_err() {
-                let _ = std::fs::remove_file(&clean_tmp);
-            }
-            res
+            Ok(())
         })
         .await
         .map_err(|e| e.to_string())?;
 
-        rename_res?;
+        write_ok?;
+        self.dir_created.store(true, Ordering::Release);
+
+        if !can_write() {
+            let orphan_path = dir_join(&self.directory, &file);
+            let _ = tokio::task::spawn_blocking(move || std::fs::remove_file(orphan_path)).await;
+            return Ok(());
+        }
 
         let touched = self.next_touch_timestamp();
         {
@@ -1447,67 +1451,175 @@ const ROLLING_PIN_REPIN_DISTANCE: usize = 50;
 const MAX_TRANSIENT_RETRIES: usize = 2;
 const MAX_CONSECUTIVE_FAILURES: usize = 20;
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct ScopePriority {
+    anchor_frame: Option<u64>,
+    /// Locked job frame bounds `(start_frame, stop_frame)` inclusive.
+    locked_range: Option<(u64, u64)>,
+}
+
 struct PreloadQueue {
     frames: Vec<u64>,
     index_by_frame: HashMap<u64, usize>,
     visited: Vec<bool>,
     last_anchor_idx: Option<usize>,
+    last_locked_range: Option<(u64, u64)>,
     fwd: usize,
     bwd: isize,
     forward_streak: u8,
+    priority_fwd: usize,
+    priority_bwd: isize,
+    priority_bounds: Option<(usize, usize)>,
+}
+
+enum NextPreload {
+    Frame { frame_id: u64, priority_zone: bool },
+    WaitForPriority,
+    Done,
 }
 
 impl PreloadQueue {
-    fn new(frames: Vec<u64>, anchor_frame: Option<u64>) -> Self {
+    fn new(frames: Vec<u64>, anchor_frame: Option<u64>, locked_range: Option<(u64, u64)>) -> Self {
         let len = frames.len();
         let mut index_by_frame = HashMap::with_capacity(len);
         for (idx, &f) in frames.iter().enumerate() {
             index_by_frame.entry(f).or_insert(idx);
         }
-        let anchor_idx = anchor_frame
-            .and_then(|f| index_by_frame.get(&f).copied())
-            .unwrap_or(0)
-            .min(len.saturating_sub(1));
-        Self {
+        let mut q = Self {
             frames,
             index_by_frame,
             visited: vec![false; len],
-            last_anchor_idx: if len > 0 { Some(anchor_idx) } else { None },
-            fwd: anchor_idx,
-            bwd: anchor_idx as isize - 1,
+            last_anchor_idx: None,
+            last_locked_range: None,
+            fwd: 0,
+            bwd: -1,
             forward_streak: 0,
+            priority_fwd: 0,
+            priority_bwd: -1,
+            priority_bounds: None,
+        };
+        q.retarget(anchor_frame, locked_range);
+        q
+    }
+
+    fn compute_priority_bounds(&self, range: (u64, u64)) -> Option<(usize, usize)> {
+        if self.frames.is_empty() {
+            return None;
+        }
+        let win_start = range.0.saturating_sub(LOCKED_JOB_NEIGHBOR_RADIUS);
+        let win_end = range.1.saturating_add(LOCKED_JOB_NEIGHBOR_RADIUS);
+        let mut min_idx: Option<usize> = None;
+        let mut max_idx: Option<usize> = None;
+        for (idx, &f) in self.frames.iter().enumerate() {
+            if f >= win_start && f <= win_end {
+                min_idx = Some(min_idx.map_or(idx, |m| m.min(idx)));
+                max_idx = Some(max_idx.map_or(idx, |m| m.max(idx)));
+            }
+        }
+        match (min_idx, max_idx) {
+            (Some(lo), Some(hi)) => Some((lo, hi)),
+            _ => None,
         }
     }
 
-    fn retarget(&mut self, anchor_frame: Option<u64>) {
+    fn retarget(&mut self, anchor_frame: Option<u64>, locked_range: Option<(u64, u64)>) {
         if self.frames.is_empty() {
             return;
         }
-        let Some(anchor_idx) = anchor_frame.and_then(|f| self.index_by_frame.get(&f).copied())
-        else {
-            return;
-        };
-        if self.last_anchor_idx == Some(anchor_idx) {
+        let anchor_idx = anchor_frame
+            .and_then(|f| self.index_by_frame.get(&f).copied())
+            .or(self.last_anchor_idx)
+            .unwrap_or(0)
+            .min(self.frames.len() - 1);
+        let anchor_changed = self.last_anchor_idx != Some(anchor_idx);
+        let range_changed = self.last_locked_range != locked_range;
+        if !anchor_changed && !range_changed {
             return;
         }
         self.last_anchor_idx = Some(anchor_idx);
         self.fwd = anchor_idx;
         self.bwd = anchor_idx as isize - 1;
         self.forward_streak = 0;
+
+        if range_changed || anchor_changed {
+            self.last_locked_range = locked_range;
+            self.priority_bounds = locked_range.and_then(|r| self.compute_priority_bounds(r));
+            if let Some((lo, hi)) = self.priority_bounds {
+                let p_anchor = anchor_idx.clamp(lo, hi);
+                self.priority_fwd = p_anchor;
+                self.priority_bwd = p_anchor as isize - 1;
+            }
+        }
     }
 
-    fn next_frame(&mut self, anchor_frame: Option<u64>) -> Option<u64> {
+    /// Returns `(frame_id, is_priority_zone)` where `is_priority_zone == true` means the frame is
+    /// inside the locked Job or its adjacent comparison neighbor window (`±LOCKED_JOB_NEIGHBOR_RADIUS`).
+    fn next_frame(
+        &mut self,
+        anchor_frame: Option<u64>,
+        locked_range: Option<(u64, u64)>,
+        allow_background: bool,
+    ) -> NextPreload {
         if self.frames.is_empty() {
-            return None;
+            return NextPreload::Done;
         }
-        self.retarget(anchor_frame);
+        self.retarget(anchor_frame, locked_range);
+
+        // Phase 1: locked Job + immediately adjacent neighbor frames (±50 frames for comparison).
+        if let Some((lo, hi)) = self.priority_bounds {
+            loop {
+                let can_fwd = self.priority_fwd <= hi && self.priority_fwd < self.frames.len();
+                let can_bwd = self.priority_bwd >= lo as isize;
+                if !can_fwd && !can_bwd {
+                    break;
+                }
+                let take_fwd = if can_fwd && can_bwd {
+                    if self.forward_streak < 3 {
+                        self.forward_streak += 1;
+                        true
+                    } else {
+                        self.forward_streak = 0;
+                        false
+                    }
+                } else {
+                    can_fwd
+                };
+                let idx = if take_fwd {
+                    let i = self.priority_fwd;
+                    self.priority_fwd += 1;
+                    i
+                } else {
+                    let i = self.priority_bwd as usize;
+                    self.priority_bwd -= 1;
+                    i
+                };
+                if !self.visited[idx] {
+                    self.visited[idx] = true;
+                    return NextPreload::Frame {
+                        frame_id: self.frames[idx],
+                        priority_zone: true,
+                    };
+                }
+            }
+        }
+
+        if !allow_background {
+            // Check whether any unvisited frames remain; exit cleanly when everything is visited.
+            let has_remaining = self.fwd < self.frames.len() || self.bwd >= 0;
+            return if has_remaining {
+                NextPreload::WaitForPriority
+            } else {
+                NextPreload::Done
+            };
+        }
+
+        // Phase 2: remaining frames expanding outward from the active anchor.
         loop {
             let can_fwd = self.fwd < self.frames.len();
             let can_bwd = self.bwd >= 0;
             if !can_fwd && !can_bwd {
-                return None;
+                return NextPreload::Done;
             }
-            // Bias 3:1 toward forward frames relative to the user's current position.
             let take_fwd = if can_fwd && can_bwd {
                 if self.forward_streak < 3 {
                     self.forward_streak += 1;
@@ -1530,7 +1642,10 @@ impl PreloadQueue {
             };
             if !self.visited[idx] {
                 self.visited[idx] = true;
-                return Some(self.frames[idx]);
+                return NextPreload::Frame {
+                    frame_id: self.frames[idx],
+                    priority_zone: false,
+                };
             }
         }
     }
@@ -1677,6 +1792,14 @@ pub struct ViewerCancelRequest {
 }
 
 #[derive(Clone, Debug, Deserialize)]
+pub struct ViewerLockedJobRange {
+    #[serde(rename = "startFrame")]
+    pub start_frame: i64,
+    #[serde(rename = "stopFrame")]
+    pub stop_frame: i64,
+}
+
+#[derive(Clone, Debug, Deserialize)]
 pub struct ViewerPreloadOptions {
     #[serde(default)]
     pub frames: Option<Vec<i64>>,
@@ -1684,6 +1807,12 @@ pub struct ViewerPreloadOptions {
     pub anchor_frame: Option<i64>,
     #[serde(default)]
     pub restart: Option<bool>,
+    #[serde(rename = "lockedJobRange", default)]
+    pub locked_job_range: Option<ViewerLockedJobRange>,
+    #[serde(rename = "clearLockedJobRange", default)]
+    pub clear_locked_job_range: Option<bool>,
+    #[serde(rename = "updatePriorityOnly", default)]
+    pub update_priority_only: Option<bool>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -1716,20 +1845,16 @@ pub struct ImageViewState {
     sessions: Arc<RwLock<HashMap<String, Arc<ViewerSession>>>>,
     inflight: Arc<Mutex<HashMap<String, Arc<Notify>>>>,
     cache_generation: Arc<AtomicU64>,
+    scope_priorities: Arc<RwLock<HashMap<String, ScopePriority>>>,
 }
 
 impl ImageViewState {
     pub fn new(user_data_dir: &Path) -> Self {
         let cache_dir = user_data_dir.join("cache").join("imageview-v1");
-        let fallback_cache_dir = std::env::var("APPDATA")
-            .ok()
-            .map(|appdata| {
-                PathBuf::from(appdata)
-                    .join("cvat-duplicate-box-detector")
-                    .join("cache")
-                    .join("imageview-v1")
-            })
-            .filter(|fb| fb != &cache_dir);
+        let fallback_cache_dir = crate::cvat_api::resolve_legacy_electron_dirs(user_data_dir)
+            .into_iter()
+            .map(|dir| dir.join("cache").join("imageview-v1"))
+            .find(|fb| fb != &cache_dir && fb.is_dir());
 
         Self::with_options(
             user_data_dir.to_path_buf(),
@@ -1755,6 +1880,53 @@ impl ImageViewState {
             sessions: Arc::new(RwLock::new(HashMap::new())),
             inflight: Arc::new(Mutex::new(HashMap::new())),
             cache_generation: Arc::new(AtomicU64::new(0)),
+            scope_priorities: Arc::new(RwLock::new(HashMap::new())),
+        }
+    }
+
+    fn scope_priority_key(session: &ViewerSession) -> String {
+        format!("{}\0{}", session.scope, session.task_id)
+    }
+
+    fn update_scope_anchor(&self, session: &ViewerSession, frame_id: u64) {
+        let key = Self::scope_priority_key(session);
+        let mut guard = self.scope_priorities.write().unwrap();
+        guard.entry(key).or_default().anchor_frame = Some(frame_id);
+    }
+
+    fn update_scope_locked_range(&self, session: &ViewerSession, range: Option<(u64, u64)>) {
+        let key = Self::scope_priority_key(session);
+        let mut guard = self.scope_priorities.write().unwrap();
+        guard.entry(key).or_default().locked_range = range;
+    }
+
+    fn get_scope_priority(&self, session: &ViewerSession) -> ScopePriority {
+        let key = Self::scope_priority_key(session);
+        let mut shared = self
+            .scope_priorities
+            .read()
+            .unwrap()
+            .get(&key)
+            .cloned()
+            .unwrap_or_default();
+        if shared.anchor_frame.is_none() {
+            shared.anchor_frame = session.current_anchor();
+        }
+        shared
+    }
+
+    fn pin_locked_range_if_set(&self, session: &ViewerSession, range: (u64, u64)) {
+        let win_start = range.0.saturating_sub(LOCKED_JOB_NEIGHBOR_RADIUS);
+        let win_end = range.1.saturating_add(LOCKED_JOB_NEIGHBOR_RADIUS);
+        let keys: Vec<String> = session
+            .frames_ordered
+            .iter()
+            .copied()
+            .filter(|&f| f >= win_start && f <= win_end)
+            .map(|f| session.frame_key(f))
+            .collect();
+        if !keys.is_empty() {
+            self.cache.protect(&session.id, &keys);
         }
     }
 
@@ -1780,6 +1952,12 @@ impl ImageViewState {
             }
             self.cache.release(session_id);
             session.abort_all_requests();
+            let cache_flush = Arc::clone(&self.cache);
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                handle.spawn(async move {
+                    let _ = cache_flush.flush_index_now().await;
+                });
+            }
         }
     }
 
@@ -2214,6 +2392,7 @@ impl ImageViewState {
 
         if req.priority {
             session.set_anchor_and_maybe_repin(frame_id, &self.cache);
+            self.update_scope_anchor(&session, frame_id);
         }
 
         let cache_key = session.frame_key(frame_id);
@@ -2362,6 +2541,19 @@ impl ImageViewState {
             .as_ref()
             .and_then(|o| o.restart)
             .unwrap_or(false);
+        let update_priority_only = options
+            .as_ref()
+            .and_then(|o| o.update_priority_only)
+            .unwrap_or(false);
+        let clear_locked = options
+            .as_ref()
+            .and_then(|o| o.clear_locked_job_range)
+            .unwrap_or(false);
+        let locked_range_opt = options
+            .as_ref()
+            .and_then(|o| o.locked_job_range.as_ref())
+            .filter(|r| r.start_frame >= 0 && r.stop_frame >= r.start_frame)
+            .map(|r| (r.start_frame as u64, r.stop_frame as u64));
         let anchor_override = options
             .as_ref()
             .and_then(|o| o.anchor_frame)
@@ -2371,6 +2563,20 @@ impl ImageViewState {
 
         if let Some(anchor) = anchor_override {
             session.set_anchor_and_maybe_repin(anchor, &self.cache);
+            self.update_scope_anchor(&session, anchor);
+        }
+        if clear_locked {
+            self.update_scope_locked_range(&session, None);
+        } else if let Some(range) = locked_range_opt {
+            self.update_scope_locked_range(&session, Some(range));
+            self.pin_locked_range_if_set(&session, range);
+        }
+        if update_priority_only {
+            let guard = session.preload.lock().unwrap();
+            return Ok(guard
+                .as_ref()
+                .map(|h| h.progress.clone())
+                .unwrap_or_default());
         }
 
         {
@@ -2448,29 +2654,16 @@ impl ImageViewState {
         }
 
         // Spawn parallel background preloader workers yielding whenever interactive priority downloads are active.
-        let sessions_arc = Arc::clone(&self.sessions);
-        let cache_arc = Arc::clone(&self.cache);
-        let scheduler_arc = Arc::clone(&self.scheduler);
-        let inflight_arc = Arc::clone(&self.inflight);
-        let cache_gen_arc = Arc::clone(&self.cache_generation);
-        let user_data_dir = self.user_data_dir.clone();
-        let cache_dir = self.cache_dir.clone();
         let session_id_owned = session_id.to_string();
         let session_clone = Arc::clone(&session);
+        let worker_state = self.clone_handles();
 
-        // Build a lightweight handle cloning the same Arcs so the background workers use identical state.
-        let worker_state = ImageViewState {
-            user_data_dir,
-            cache_dir,
-            cache: cache_arc,
-            scheduler: scheduler_arc,
-            sessions: sessions_arc,
-            inflight: inflight_arc,
-            cache_generation: cache_gen_arc,
-        };
-
-        let initial_anchor = anchor_override.or_else(|| session.current_anchor());
-        let queue = Arc::new(Mutex::new(PreloadQueue::new(raw_frames, initial_anchor)));
+        let shared_priority = self.get_scope_priority(&session);
+        let queue = Arc::new(Mutex::new(PreloadQueue::new(
+            raw_frames,
+            anchor_override.or(shared_priority.anchor_frame),
+            shared_priority.locked_range,
+        )));
         let consecutive_failures = Arc::new(AtomicUsize::new(0));
         let fatal_err: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
         let worker_count = PRELOAD_WORKERS.max(1);
@@ -2478,7 +2671,7 @@ impl ImageViewState {
         tokio::spawn(async move {
             let mut join_set = tokio::task::JoinSet::new();
 
-            for _ in 0..worker_count {
+            for worker_idx in 0..worker_count {
                 let ws = worker_state.clone_handles();
                 let client = http_client.clone();
                 let sid = session_id_owned.clone();
@@ -2499,12 +2692,27 @@ impl ImageViewState {
                             break;
                         }
 
-                        let next_frame = {
-                            let anchor = sess.current_anchor();
-                            queue_w.lock().unwrap().next_frame(anchor)
+                        let next_item = {
+                            let prio = ws.get_scope_priority(&sess);
+                            queue_w.lock().unwrap().next_frame(
+                                prio.anchor_frame,
+                                prio.locked_range,
+                                worker_idx == 0,
+                            )
                         };
-                        let Some(frame_id) = next_frame else {
-                            break;
+                        let (frame_id, is_priority_zone) = match next_item {
+                            NextPreload::Frame {
+                                frame_id,
+                                priority_zone,
+                            } => (frame_id, priority_zone),
+                            NextPreload::WaitForPriority => {
+                                tokio::select! {
+                                    _ = tokio::time::sleep(Duration::from_millis(500)) => {}
+                                    _ = cancel_w.cancelled() => break,
+                                }
+                                continue;
+                            }
+                            NextPreload::Done => break,
                         };
 
                         let key = sess.frame_key(frame_id);
@@ -2585,10 +2793,15 @@ impl ImageViewState {
                                 if is_stopped || cancel_w.is_cancelled() {
                                     break;
                                 }
-                                // Only back off when CVAT responds slowly; zero artificial sleep on fast responses.
                                 let elapsed_ms = started.elapsed().as_millis() as u64;
-                                if elapsed_ms > 1500 {
-                                    let pause_ms = (elapsed_ms / 4).min(250);
+                                let pause_ms = if !is_priority_zone {
+                                    BACKGROUND_PRELOAD_IDLE_MS
+                                } else if elapsed_ms > 1500 {
+                                    (elapsed_ms / 4).min(250)
+                                } else {
+                                    0
+                                };
+                                if pause_ms > 0 {
                                     tokio::select! {
                                         _ = tokio::time::sleep(Duration::from_millis(pause_ms)) => {}
                                         _ = cancel_w.cancelled() => break,
@@ -2718,6 +2931,7 @@ impl ImageViewState {
         self.cache.ensure_initialized().await;
         if let Some(first_valid) = req.frame_ids.iter().copied().find(|&f| f >= 0) {
             matched_session.set_anchor_and_maybe_repin(first_valid as u64, &self.cache);
+            self.update_scope_anchor(&matched_session, first_valid as u64);
         }
         matched_session.abort_requests_with_prefix("prefetch-");
 
@@ -2848,6 +3062,7 @@ impl ImageViewState {
             sessions: Arc::clone(&self.sessions),
             inflight: Arc::clone(&self.inflight),
             cache_generation: Arc::clone(&self.cache_generation),
+            scope_priorities: Arc::clone(&self.scope_priorities),
         }
     }
 }
@@ -3863,15 +4078,27 @@ mod tests {
 
     #[test]
     fn preload_queue_prioritizes_around_anchor_and_retargets() {
-        let mut q = PreloadQueue::new((0..10).collect(), Some(5));
-        assert_eq!(q.next_frame(Some(5)), Some(5));
-        assert_eq!(q.next_frame(Some(5)), Some(6));
-        assert_eq!(q.next_frame(Some(5)), Some(7));
-        assert_eq!(q.next_frame(Some(5)), Some(4));
+        let mut q = PreloadQueue::new((0..10).collect(), Some(5), None);
+        assert!(matches!(
+            q.next_frame(Some(5), None, true),
+            NextPreload::Frame { frame_id: 5, priority_zone: false }
+        ));
+        assert!(matches!(
+            q.next_frame(Some(5), None, true),
+            NextPreload::Frame { frame_id: 6, priority_zone: false }
+        ));
+        assert!(matches!(
+            q.next_frame(Some(5), None, true),
+            NextPreload::Frame { frame_id: 7, priority_zone: false }
+        ));
+        assert!(matches!(
+            q.next_frame(Some(5), None, true),
+            NextPreload::Frame { frame_id: 4, priority_zone: false }
+        ));
 
         // User jumps to frame 9 -> queue retargets and visits every remaining frame exactly once.
         let mut rest = Vec::new();
-        while let Some(f) = q.next_frame(Some(9)) {
+        while let NextPreload::Frame { frame_id: f, .. } = q.next_frame(Some(9), None, true) {
             rest.push(f);
         }
         assert_eq!(rest[0], 9);
@@ -3881,5 +4108,40 @@ mod tests {
         all.extend(rest);
         all.sort();
         assert_eq!(all, (0..10).collect::<Vec<u64>>());
+    }
+
+    #[test]
+    fn preload_queue_prioritizes_locked_job_and_adjacent_neighbors() {
+        let frames: Vec<u64> = (0..500).collect();
+        let locked = Some((200u64, 210u64));
+        let mut q = PreloadQueue::new(frames, Some(200), locked);
+
+        // Background worker=false gets all priority frames [150..=260] and then waits instead of skipping tail.
+        let mut prio = Vec::new();
+        loop {
+            match q.next_frame(Some(200), locked, false) {
+                NextPreload::Frame { frame_id, priority_zone } => {
+                    assert!(priority_zone);
+                    prio.push(frame_id);
+                }
+                NextPreload::WaitForPriority => break,
+                NextPreload::Done => panic!("should still have tail frames"),
+            }
+        }
+        assert_eq!(prio.len(), 111); // 150..=260 inclusive
+        assert!(prio.contains(&199));
+        assert!(prio.contains(&211));
+        assert_eq!(prio[0], 200);
+
+        // Worker 0 (allow_background=true) still visits every remaining tail frame.
+        let mut tail_count = 0usize;
+        while let NextPreload::Frame { frame_id, priority_zone } =
+            q.next_frame(Some(200), locked, true)
+        {
+            assert!(!priority_zone);
+            assert!(!(150..=260).contains(&frame_id), "priority frame leaked to tail: {frame_id}");
+            tail_count += 1;
+        }
+        assert_eq!(tail_count, 500 - 111);
     }
 }

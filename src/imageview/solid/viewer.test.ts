@@ -3575,7 +3575,7 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
     }
   });
 
-  it('calls source.preloadFrames with only the selected Working Job frames', async () => {
+  it('prioritizes locked Working Job frames plus adjacent comparison neighbors', async () => {
     const { source } = createMockSource(4);
     source.jobs = [
       { id: 101, startFrame: 0, stopFrame: 1, assignee: 'alice' },
@@ -3595,7 +3595,31 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
     await flush();
 
     expect(preloadFrames).toHaveBeenCalledTimes(1);
-    expect(preloadFrames).toHaveBeenCalledWith([2, 3]);
+    expect(preloadFrames).toHaveBeenCalledWith([0, 1, 2, 3]);
+  });
+
+  it('uses setLockedJobRange when available instead of spawning a duplicate preloadFrames run', async () => {
+    const { source } = createMockSource(4);
+    source.jobs = [
+      { id: 101, startFrame: 0, stopFrame: 1, assignee: 'alice' },
+      { id: 102, startFrame: 2, stopFrame: 3 },
+    ];
+    const preloadFrames = vi.fn(async () => {});
+    const setLockedJobRange = vi.fn();
+    source.preloadFrames = preloadFrames;
+    source.setLockedJobRange = setLockedJobRange;
+
+    handle = mountViewer(host, source);
+    await flush();
+
+    const shadow = host.shadowRoot!;
+    const jobSelect = shadow.querySelector('.viewer-job-lock-select') as HTMLSelectElement;
+    jobSelect.value = '102';
+    jobSelect.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
+    await flush();
+
+    expect(preloadFrames).not.toHaveBeenCalled();
+    expect(setLockedJobRange).toHaveBeenLastCalledWith({ startFrame: 2, stopFrame: 3 }, 0);
   });
 
   it('updates annotations in-place via handle.updateAnnotations without reloading images or resetting zoom/index', async () => {

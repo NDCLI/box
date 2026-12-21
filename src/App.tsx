@@ -4,7 +4,7 @@ import { lazy, Suspense, useState, useCallback, useRef, useEffect, useMemo } fro
 import { useFileProcessor } from './hooks/useFileProcessor';
 import { useDuplicateDetection } from './hooks/useDuplicateDetection';
 import { useFrameImage, type CvatFrameSource } from './hooks/useFrameImage';
-import { useJobImageCache } from './hooks/useJobImageCache';
+import JobCacheBadge from './components/JobCacheBadge';
 import { useCvatIssues } from './hooks/useCvatIssues';
 
 // Components
@@ -170,7 +170,6 @@ export default function App() {
   }, [flushPendingDatasetSync]);
 
   // ── Duplicate detection hook ──
-  const { progress: jobImageCache, retry: retryJobImageCache } = useJobImageCache(fp.dataset, cvatFrameSource);
 
   const detection = useDuplicateDetection({
     dataset: fp.dataset,
@@ -934,8 +933,7 @@ export default function App() {
 
           {fp.dataset && project !== 'settings' && (
             <FileInfoBar
-              jobImageCache={jobImageCache}
-              onRetryCache={cvatFrameSource ? retryJobImageCache : undefined}
+              cacheBadge={<JobCacheBadge dataset={fp.dataset} source={cvatFrameSource} />}
               compact={project === 'imageview'}
               file={fp.file}
               dataset={fp.dataset}

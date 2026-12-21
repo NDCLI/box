@@ -2674,9 +2674,11 @@ export default function ViewerPage(props) {
       for (let i = 0; i < boxes.length; i += 1) {
         const b = boxes[i]
         if (isBoxHidden(b, imageKey)) continue
+        const inBox = pt.x >= b.xtl && pt.x <= b.xbr && pt.y >= b.ytl && pt.y <= b.ybr
+        if (!inBox) continue
         const inside = b.shapeType === 'mask'
           ? isPointInsideMask(pt.x, pt.y, b)
-          : (pt.x >= b.xtl && pt.x <= b.xbr && pt.y >= b.ytl && pt.y <= b.ybr)
+          : true
         if (inside) {
           const area = (b.xbr - b.xtl) * (b.ybr - b.ytl)
           if (area < bestArea) {
@@ -3079,9 +3081,21 @@ export default function ViewerPage(props) {
   })
   createEffect(() => {
     const job = workingJob()
+    const currentFrameId = untrack(() => activeImage()?.frameId)
+    if (typeof props.source.setLockedJobRange === 'function') {
+      // Update shared Rust scope priority so the existing background preloader prioritizes
+      // the locked Job plus its adjacent comparison neighbors (±50 frames) without spawning a duplicate worker pool!
+      props.source.setLockedJobRange(
+        job ? { startFrame: job.startFrame, stopFrame: job.stopFrame } : null,
+        currentFrameId,
+      )
+      return
+    }
     if (!job || typeof props.source.preloadFrames !== 'function') return
+    const padStart = job.startFrame - 50
+    const padStop = job.stopFrame + 50
     const jobFrames = props.source.images
-      .filter((img) => Number.isInteger(img?.frameId) && img.frameId >= job.startFrame && img.frameId <= job.stopFrame)
+      .filter((img) => Number.isInteger(img?.frameId) && img.frameId >= padStart && img.frameId <= padStop)
       .map((img) => img.frameId)
     if (jobFrames.length > 0) {
       void props.source.preloadFrames(jobFrames).catch(() => {})
@@ -6147,9 +6161,6 @@ export default function ViewerPage(props) {
                       height: '100%',
                       'z-index': 3,
                       'pointer-events': 'none',
-                      filter: (isPanning() || resizeDraft() || drawDraft() || marqueeDraft())
-                        ? 'none'
-                        : 'drop-shadow(0 0 0.5px rgba(0, 0, 0, 0.75))',
                     }}
                   >
                     <g transform={annotationTransform()}>

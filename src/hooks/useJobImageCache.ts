@@ -46,12 +46,27 @@ export function useJobImageCache(dataset: CVATDataset | null, source: CvatFrameS
       if (!disposed) setProgress(current => ({ state: 'error', total: current?.total || 0, completed: current?.completed || 0,
         failed: Math.max(1, current?.failed || 0), message: error instanceof Error ? error.message : String(error) }));
     };
+    const updateIfChanged = (next: JobCacheProgress) => {
+      setProgress((prev) => {
+        if (
+          prev &&
+          prev.state === next.state &&
+          prev.completed === next.completed &&
+          prev.total === next.total &&
+          prev.failed === next.failed &&
+          prev.message === next.message
+        ) {
+          return prev;
+        }
+        return next;
+      });
+    };
     const poll = async () => {
       try {
         const next = await desktop.viewerPreloadStatus!(sessionId!);
         if (disposed) return;
-        setProgress(next);
-        if (next.state === 'running') timer = setTimeout(() => void poll(), 750);
+        updateIfChanged(next);
+        if (next.state === 'running') timer = setTimeout(() => void poll(), 2000);
       } catch (error) { reportError(error); }
     };
     void (async () => {
@@ -62,7 +77,7 @@ export function useJobImageCache(dataset: CVATDataset | null, source: CvatFrameS
       if (disposed) { await desktop.viewerClose?.(sessionId); return; }
       const initial = await desktop.viewerPreload!(sessionId, reloadNonce > 0 ? { restart: true } : undefined);
       if (disposed) return;
-      setProgress(initial);
+      updateIfChanged(initial);
       await poll();
     })().catch(reportError);
     return () => {

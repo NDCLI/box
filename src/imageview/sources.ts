@@ -34,6 +34,7 @@ import type {
 declare module './types' {
   interface ViewerSource {
     getImageUrl?: (key: string, options: { signal: AbortSignal; priority: boolean }) => string;
+    setLockedJobRange?: (range: { startFrame: number; stopFrame: number } | null, anchorFrame?: number) => void;
   }
 }
 import { openZip } from './solid/lib/zip-loader.js';
@@ -495,6 +496,14 @@ export async function createCvatSource(
     preloadFrames: async (frames?: number[]) => {
       if (disposed) return;
       await desktop.viewerPreload?.(sessionId, frames ? { frames } : undefined);
+    },
+    setLockedJobRange: (range: { startFrame: number; stopFrame: number } | null, anchorFrame?: number) => {
+      if (disposed) return;
+      void desktop.viewerPreload?.(sessionId, {
+        ...(range ? { lockedJobRange: range } : { clearLockedJobRange: true }),
+        ...(Number.isInteger(anchorFrame) && anchorFrame! >= 0 ? { anchorFrame } : {}),
+        updatePriorityOnly: true,
+      }).catch(() => {});
     },
     updatePayload: (nextPayload: ViewerPayload) => {
       if (nextPayload.annotations === payload.annotations) {
