@@ -39,16 +39,9 @@ jobs:
           $hash = (Get-FileHash $file -Algorithm SHA256).Hash.ToLower()
           "$hash  $(Split-Path $file -Leaf)" | Set-Content "$file.sha256" -NoNewline
 
-          $legacyFile = "$outDir/CVAT-Box-Counter-$version-portable-win-x64.exe"
-          Copy-Item $file $legacyFile -Force
-          $legacyHash = (Get-FileHash $legacyFile -Algorithm SHA256).Hash.ToLower()
-          "$legacyHash  $(Split-Path $legacyFile -Leaf)" | Set-Content "$legacyFile.sha256" -NoNewline
-
           $zipStaging = "$outDir/zip-staging"
           New-Item -ItemType Directory -Force -Path $zipStaging | Out-Null
-          Copy-Item $exeSource "$zipStaging/Cvat Tools.exe" -Force
           Copy-Item $exeSource "$zipStaging/CVAT Tools.exe" -Force
-          Copy-Item $exeSource "$zipStaging/CVAT Box Counter & Duplicate Inspector.exe" -Force
           $zip = "$outDir/CVAT-Tools-$version-win-x64.zip"
           Compress-Archive -Path "$zipStaging/*" -DestinationPath $zip -Force
           $zipHash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
@@ -56,8 +49,6 @@ jobs:
       - uses: softprops/action-gh-release@v2
         with:
           files: |
-            release/windows/CVAT-Box-Counter-*-portable-win-x64.exe
-            release/windows/CVAT-Box-Counter-*-portable-win-x64.exe.sha256
             release/windows/CVAT-Tools-*-portable-win-x64.exe
             release/windows/CVAT-Tools-*-portable-win-x64.exe.sha256
             release/windows/CVAT-Tools-*-win-x64.zip
