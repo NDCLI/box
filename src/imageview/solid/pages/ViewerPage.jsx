@@ -166,6 +166,31 @@ function sortImagesByServerOrder(list) {
     .map((entry) => entry.item)
 }
 
+// Keep the first event responsive and apply the latest sample before paint.
+function frameHandler(apply) {
+  let frame = null
+  let pending
+  function cancel() {
+    if (frame != null) cancelAnimationFrame(frame)
+    frame = null
+    pending = undefined
+  }
+  function flush() {
+    const value = pending
+    cancel()
+    if (value !== undefined) apply(value)
+  }
+  function handle(value) {
+    if (frame != null) {
+      pending = value
+      return
+    }
+    frame = requestAnimationFrame(flush)
+    apply(value)
+  }
+  return Object.assign(handle, { cancel, flush })
+}
+
 export default function ViewerPage(props) {
   const [serverSortOrder, setServerSortOrder] = createSignal(false)
   const [viewerImages, setViewerImages] = createSignal(props.source.images)
@@ -311,6 +336,7 @@ export default function ViewerPage(props) {
       setHoveredBoxIndex(null)
       setUndoStack([])
       setRedoStack([])
+      setHasMaskAnnotations(props.source.supportsMask === true || containsMask(nextAnnotations))
       setViewerAnnotations(nextAnnotations)
       rebuildSyncedBoxesFromAnnotations(nextAnnotations)
       setSyncedRevision((r) => r + 1)
@@ -890,9 +916,8 @@ export default function ViewerPage(props) {
 
   onCleanup(() => cancelActiveMaskPaint())
 
-  const hasMaskAnnotations = createMemo(() => {
-    if (props.source.supportsMask === true) return true
-    const anns = viewerAnnotations()
+  // Local edits cannot enable a new tool. Recheck only on external reload.
+  function containsMask(anns) {
     const images = anns?.images
     if (!images) return false
     for (const key in images) {
@@ -903,7 +928,10 @@ export default function ViewerPage(props) {
       }
     }
     return false
-  })
+  }
+  const [hasMaskAnnotations, setHasMaskAnnotations] = createSignal(
+    props.source.supportsMask ?? containsMask(props.source.annotations),
+  )
   const canEditMask = () => canDrawBox() && (props.source.supportsMask === true || hasMaskAnnotations())
 
   function toggleMaskTool(tool) {
@@ -1575,6 +1603,21 @@ export default function ViewerPage(props) {
     })
   })
 
+  let wheelTx
+  const applyWheel = frameHandler(({ tx, clientX, clientY, base }) => {
+    wheelTx = undefined
+    if (viewerTx() !== base) return
+    setViewerTx(tx)
+    if (drawMode()) {
+      cancelPendingCursorPos()
+      const pt = toImageCoords(clientX, clientY, { clampToImage: false })
+      if (pt) {
+        setCursorImagePos(pt)
+        if (drawDraft()) setDrawDraft(prev => prev && { ...prev, currentX: pt.x, currentY: pt.y })
+      }
+    }
+  })
+  onCleanup(applyWheel.cancel)
   // Wheel zoom effect
   function onWheel(event) {
     pendingFocusZoom = null
@@ -1582,8 +1625,9 @@ export default function ViewerPage(props) {
     event.preventDefault()
     if (!viewerStage) return
 
-    const { scale, panX, panY } = viewerTx()
-    const bounds = refreshStageRect() || viewerStage.getBoundingClientRect()
+    const base = viewerTx()
+    const { scale, panX, panY } = wheelTx?.base === base ? wheelTx.tx : base
+    const bounds = getStageRect()
     const cx = event.clientX - bounds.left
     const cy = event.clientY - bounds.top
 
@@ -1600,17 +1644,8 @@ export default function ViewerPage(props) {
 
     const newTx = { scale: newScale, panX: newPanX, panY: newPanY }
     const constrainedTx = constrainViewerPan(newTx, viewerStage)
-    setViewerTx(constrainedTx)
-
-    if (drawMode()) {
-      const pt = toImageCoords(event.clientX, event.clientY, { clampToImage: false })
-      if (pt) {
-        setCursorImagePos(pt)
-        if (drawDraft()) {
-          setDrawDraft((prev) => (prev ? { ...prev, currentX: pt.x, currentY: pt.y } : null))
-        }
-      }
-    }
+    wheelTx = { tx: constrainedTx, base, clientX: event.clientX, clientY: event.clientY }
+    applyWheel(wheelTx)
   }
 
   // Ref callback to cleanly handle mount/unmount event bindings
@@ -2312,6 +2347,8 @@ export default function ViewerPage(props) {
   }
 
   function handleViewerMouseDown(event) {
+    applyWheel.flush()
+    hover.cancel()
     refreshStageRect()
     viewerStage?.focus()
     if (searchInput) searchInput.blur()
@@ -2765,8 +2802,32 @@ export default function ViewerPage(props) {
       return
     }
 
+    if (!drawMode() && !maskTool() && !resizeDraft() && showBoxes()) {
+      hover({ clientX: event.clientX, clientY: event.clientY, target: event.composedPath?.()[0] || event.target, image: displayedImage() })
+    }
+  }
+
+  // Build row buckets lazily, only for frames the pointer actually visits.
+  let indexedBoxes
+  let rows
+  function hoverCandidates(y) {
+    const boxes = currentBoxes()
+    const height = currentAnnotation()?.height || displayedImage()?.height || 1
+    const row = value => clamp(Math.floor(value * 32 / height), 0, 31)
+    if (indexedBoxes !== boxes) {
+      indexedBoxes = boxes
+      rows = Array.from({ length: 32 }, () => [])
+      boxes.forEach((box, i) => {
+        const last = row(box.ybr)
+        for (let r = row(box.ytl); r <= last; r++) rows[r].push(i)
+      })
+    }
+    return rows[row(y)] ?? []
+  }
+  const hover = frameHandler(event => {
+    if (event.image !== displayedImage()) return
     if (!drawMode() && !maskTool() && !resizeDraft() && !viewerDrag && showBoxes() && canEditAnnotations() && !isFrameLockedByJob()) {
-      const target = event.composedPath?.()[0] || event.target
+      const target = event.target
       if (target?.classList?.contains?.('resize-handle')) return
       const pt = toImageCoords(event.clientX, event.clientY)
       if (!pt) {
@@ -2777,7 +2838,7 @@ export default function ViewerPage(props) {
       const imageKey = currentImageKey()
       let bestIndex = null
       let bestArea = Infinity
-      for (let i = 0; i < boxes.length; i += 1) {
+      for (const i of hoverCandidates(pt.y)) {
         const b = boxes[i]
         if (isBoxHidden(b, imageKey)) continue
         const inBox = pt.x >= b.xtl && pt.x <= b.xbr && pt.y >= b.ytl && pt.y <= b.ybr
@@ -2795,7 +2856,8 @@ export default function ViewerPage(props) {
       }
       setHoveredBoxIndex(bestIndex)
     }
-  }
+  })
+  onCleanup(hover.cancel)
 
   function handleViewerMouseUp() {
     if (panRafId != null) {
@@ -2811,6 +2873,7 @@ export default function ViewerPage(props) {
   }
 
   function handleViewerMouseLeave() {
+    hover.cancel()
     cancelPendingCursorPos()
     setCursorImagePos(null)
     if (!resizeDraft()) setHoveredBoxIndex(null)
@@ -3773,7 +3836,7 @@ export default function ViewerPage(props) {
       navigateIndex: viewerIndex(),
     })
 
-    const onWindowMouseMove = (moveEvent) => {
+    const onWindowMouseMove = frameHandler((moveEvent) => {
       const pt = toImageCoords(moveEvent.clientX, moveEvent.clientY, { clampToImage: false })
       if (!pt) return
       setResizeDraft((prev) => (
@@ -3781,7 +3844,7 @@ export default function ViewerPage(props) {
           ? { ...prev, ...computeResizedBounds(prev.originalBox, prev.handle, pt, maxW, maxH, false) }
           : null
       ))
-    }
+    })
 
     const onWindowMouseUp = (upEvent) => {
       if (upEvent.button === 2) {
@@ -3789,6 +3852,7 @@ export default function ViewerPage(props) {
         return
       }
       if (upEvent.button !== 0) return
+      onWindowMouseMove.flush()
       const draft = untrack(resizeDraft)
       cancelActiveResize()
       if (!draft) return
@@ -3808,6 +3872,7 @@ export default function ViewerPage(props) {
     window.addEventListener('mousemove', onWindowMouseMove)
     window.addEventListener('mouseup', onWindowMouseUp)
     activeResizeCleanup = () => {
+      onWindowMouseMove.cancel()
       window.removeEventListener('mousemove', onWindowMouseMove)
       window.removeEventListener('mouseup', onWindowMouseUp)
     }
@@ -3837,7 +3902,7 @@ export default function ViewerPage(props) {
 
     cancelActiveResize()
 
-    const onWindowMouseMove = (moveEvent) => {
+    const onWindowMouseMove = frameHandler((moveEvent) => {
       const dist = Math.hypot(moveEvent.clientX - startClientX, moveEvent.clientY - startClientY)
       if (!moved) {
         if (dist < 3) return
@@ -3865,7 +3930,7 @@ export default function ViewerPage(props) {
           ? { ...prev, ...computeMovedBounds(prev.originalBox, pt.x - startPt.x, pt.y - startPt.y, maxW, maxH) }
           : null
       ))
-    }
+    })
 
     const onWindowMouseUp = (upEvent) => {
       if (upEvent.button === 2) {
@@ -3873,6 +3938,7 @@ export default function ViewerPage(props) {
         return
       }
       if (upEvent.button !== 0) return
+      onWindowMouseMove.flush()
       const draft = untrack(resizeDraft)
       cancelActiveResize()
       if (!moved || !draft) return
@@ -3888,6 +3954,7 @@ export default function ViewerPage(props) {
     window.addEventListener('mousemove', onWindowMouseMove)
     window.addEventListener('mouseup', onWindowMouseUp)
     activeResizeCleanup = () => {
+      onWindowMouseMove.cancel()
       window.removeEventListener('mousemove', onWindowMouseMove)
       window.removeEventListener('mouseup', onWindowMouseUp)
     }

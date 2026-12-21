@@ -679,18 +679,10 @@ export default function App() {
         },
       );
       const originalDispose = source.dispose;
-      const originalOnIndexChange = source.onIndexChange;
+      // Keep edits in the viewer until a consumer needs the shared dataset.
+      // Navigation must never schedule a full rebuild on the interaction thread.
       return {
         ...source,
-        onIndexChange: (index: number) => {
-          originalOnIndexChange?.(index);
-          if (pendingDatasetPayloadRef.current) {
-            if (datasetSyncTimerRef.current !== null) clearTimeout(datasetSyncTimerRef.current);
-            datasetSyncTimerRef.current = setTimeout(() => {
-              flushPendingDatasetSync();
-            }, 3000);
-          }
-        },
         dispose: () => {
           flushPendingDatasetSync();
           originalDispose();

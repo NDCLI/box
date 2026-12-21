@@ -696,6 +696,7 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
         deltaY: -100, clientX: 100, clientY: 100, bubbles: true, cancelable: true, composed: true,
       }));
     }
+    await new Promise(requestAnimationFrame);
     await flush();
 
     expect((shadow.querySelector('.viewer-zoom-value') as HTMLButtonElement).textContent).toBe('1083%');
@@ -809,6 +810,7 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
         deltaY: -100, clientX: 100, clientY: 100, bubbles: true, cancelable: true, composed: true,
       }));
     }
+    await new Promise(requestAnimationFrame);
     await flush();
 
     const container = shadow.querySelector('.viewer-image-container') as HTMLDivElement;
@@ -878,8 +880,9 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
     // 2. Drag SE handle beyond image bounds (250, 260) -> clamps to (200, 200) and commits on mouseup
     seHandle.dispatchEvent(new MouseEvent('mousedown', { button: 0, clientX: 50, clientY: 50, bubbles: true, composed: true }));
     await flush();
+    // Release before the next paint must commit the last queued sample.
+    window.dispatchEvent(new MouseEvent('mousemove', { clientX: 70, clientY: 80, bubbles: true }));
     window.dispatchEvent(new MouseEvent('mousemove', { clientX: 250, clientY: 260, bubbles: true }));
-    await flush();
     window.dispatchEvent(new MouseEvent('mouseup', { button: 0, clientX: 250, clientY: 260, bubbles: true }));
     await flush();
 
