@@ -87,7 +87,7 @@ declare global {
       viewerCancel?: (request: { sessionId: string; requestId: string }) => Promise<void>;
       viewerClose?: (sessionId: string) => Promise<void>;
       viewerCache?: (request: { action: 'info' | 'clear' | 'clear-task' | 'configure'; limitGB?: number; taskId?: number | null }) => Promise<{ bytes: number; entries: number; limitGB: number; tasks?: { taskId: number | null; taskName: string; bytes: number; entries: number }[] }>;
-      viewerPreload?: (sessionId: string, options?: { frames?: number[] }) => Promise<JobCacheProgress>;
+      viewerPreload?: (sessionId: string, options?: { frames?: number[]; anchorFrame?: number; restart?: boolean }) => Promise<JobCacheProgress>;
       viewerPreloadStatus?: (sessionId: string) => Promise<JobCacheProgress>;
       viewerPrefetchWindow?: (request: { serverUrl: string; token: string; taskId: number; jobId?: number; frameIds: number[] }) => Promise<void>;
       getDatasetCache?: <T = unknown>(key: string) => Promise<T | null>;

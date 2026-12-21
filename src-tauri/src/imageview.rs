@@ -1437,6 +1437,105 @@ struct SessionAuthState {
     validated_at: Option<Instant>,
 }
 
+/// Number of concurrent background preload workers (yielding to interactive priority=true frames).
+const PRELOAD_WORKERS: usize = 3;
+/// Rolling pin window size for large jobs (> LARGE_JOB_PIN_THRESHOLD frames).
+const LARGE_JOB_PIN_THRESHOLD: usize = 5000;
+const ROLLING_PIN_BACKWARD: usize = 100;
+const ROLLING_PIN_FORWARD: usize = 300;
+const ROLLING_PIN_REPIN_DISTANCE: usize = 50;
+const MAX_TRANSIENT_RETRIES: usize = 2;
+const MAX_CONSECUTIVE_FAILURES: usize = 20;
+
+struct PreloadQueue {
+    frames: Vec<u64>,
+    index_by_frame: HashMap<u64, usize>,
+    visited: Vec<bool>,
+    last_anchor_idx: Option<usize>,
+    fwd: usize,
+    bwd: isize,
+    forward_streak: u8,
+}
+
+impl PreloadQueue {
+    fn new(frames: Vec<u64>, anchor_frame: Option<u64>) -> Self {
+        let len = frames.len();
+        let mut index_by_frame = HashMap::with_capacity(len);
+        for (idx, &f) in frames.iter().enumerate() {
+            index_by_frame.entry(f).or_insert(idx);
+        }
+        let anchor_idx = anchor_frame
+            .and_then(|f| index_by_frame.get(&f).copied())
+            .unwrap_or(0)
+            .min(len.saturating_sub(1));
+        Self {
+            frames,
+            index_by_frame,
+            visited: vec![false; len],
+            last_anchor_idx: if len > 0 { Some(anchor_idx) } else { None },
+            fwd: anchor_idx,
+            bwd: anchor_idx as isize - 1,
+            forward_streak: 0,
+        }
+    }
+
+    fn retarget(&mut self, anchor_frame: Option<u64>) {
+        if self.frames.is_empty() {
+            return;
+        }
+        let Some(anchor_idx) = anchor_frame.and_then(|f| self.index_by_frame.get(&f).copied())
+        else {
+            return;
+        };
+        if self.last_anchor_idx == Some(anchor_idx) {
+            return;
+        }
+        self.last_anchor_idx = Some(anchor_idx);
+        self.fwd = anchor_idx;
+        self.bwd = anchor_idx as isize - 1;
+        self.forward_streak = 0;
+    }
+
+    fn next_frame(&mut self, anchor_frame: Option<u64>) -> Option<u64> {
+        if self.frames.is_empty() {
+            return None;
+        }
+        self.retarget(anchor_frame);
+        loop {
+            let can_fwd = self.fwd < self.frames.len();
+            let can_bwd = self.bwd >= 0;
+            if !can_fwd && !can_bwd {
+                return None;
+            }
+            // Bias 3:1 toward forward frames relative to the user's current position.
+            let take_fwd = if can_fwd && can_bwd {
+                if self.forward_streak < 3 {
+                    self.forward_streak += 1;
+                    true
+                } else {
+                    self.forward_streak = 0;
+                    false
+                }
+            } else {
+                can_fwd
+            };
+            let idx = if take_fwd {
+                let i = self.fwd;
+                self.fwd += 1;
+                i
+            } else {
+                let i = self.bwd as usize;
+                self.bwd -= 1;
+                i
+            };
+            if !self.visited[idx] {
+                self.visited[idx] = true;
+                return Some(self.frames[idx]);
+            }
+        }
+    }
+}
+
 struct PreloadHandle {
     run_id: String,
     cancel: CancelToken,
@@ -1459,12 +1558,59 @@ pub struct ViewerSession {
     requests: Mutex<HashMap<String, CancelToken>>,
     preload: Mutex<Option<PreloadHandle>>,
     prefetch_run_id: Mutex<String>,
+    anchor_frame: AtomicU64,
+    has_anchor: AtomicBool,
+    last_pin_anchor_idx: AtomicUsize,
+    has_pin_anchor: AtomicBool,
     closed: AtomicBool,
 }
 
 impl ViewerSession {
     fn frame_key(&self, frame_id: u64) -> String {
         build_frame_cache_key(&self.scope, self.task_id, &self.revision_hex, frame_id)
+    }
+
+    fn current_anchor(&self) -> Option<u64> {
+        if self.has_anchor.load(Ordering::Acquire) {
+            Some(self.anchor_frame.load(Ordering::Acquire))
+        } else {
+            self.frames_ordered.first().copied()
+        }
+    }
+
+    fn set_anchor_and_maybe_repin(&self, frame_id: u64, cache: &Arc<ImageViewCache>) {
+        if !self.frames_set.contains(&frame_id) {
+            return;
+        }
+        self.anchor_frame.store(frame_id, Ordering::Release);
+        self.has_anchor.store(true, Ordering::Release);
+
+        if self.frames_ordered.len() <= LARGE_JOB_PIN_THRESHOLD {
+            return;
+        }
+        let anchor_idx = self
+            .frames_ordered
+            .binary_search(&frame_id)
+            .ok()
+            .or_else(|| self.frames_ordered.iter().position(|&f| f == frame_id));
+        let Some(idx) = anchor_idx else {
+            return;
+        };
+        if self.has_pin_anchor.load(Ordering::Acquire) {
+            let prev = self.last_pin_anchor_idx.load(Ordering::Acquire);
+            if idx.abs_diff(prev) < ROLLING_PIN_REPIN_DISTANCE {
+                return;
+            }
+        }
+        self.last_pin_anchor_idx.store(idx, Ordering::Release);
+        self.has_pin_anchor.store(true, Ordering::Release);
+        let start = idx.saturating_sub(ROLLING_PIN_BACKWARD);
+        let end = (idx + ROLLING_PIN_FORWARD).min(self.frames_ordered.len());
+        let keys: Vec<String> = self.frames_ordered[start..end]
+            .iter()
+            .map(|&f| self.frame_key(f))
+            .collect();
+        cache.protect(&self.id, &keys);
     }
 
     fn abort_requests_with_prefix(&self, prefix: &str) {
@@ -1534,6 +1680,10 @@ pub struct ViewerCancelRequest {
 pub struct ViewerPreloadOptions {
     #[serde(default)]
     pub frames: Option<Vec<i64>>,
+    #[serde(rename = "anchorFrame", default)]
+    pub anchor_frame: Option<i64>,
+    #[serde(default)]
+    pub restart: Option<bool>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -1794,6 +1944,10 @@ impl ImageViewState {
             requests: Mutex::new(HashMap::new()),
             preload: Mutex::new(None),
             prefetch_run_id: Mutex::new(String::new()),
+            anchor_frame: AtomicU64::new(0),
+            has_anchor: AtomicBool::new(false),
+            last_pin_anchor_idx: AtomicUsize::new(0),
+            has_pin_anchor: AtomicBool::new(false),
             closed: AtomicBool::new(false),
         });
 
@@ -2058,6 +2212,10 @@ impl ImageViewState {
             ));
         }
 
+        if req.priority {
+            session.set_anchor_and_maybe_repin(frame_id, &self.cache);
+        }
+
         let cache_key = session.frame_key(frame_id);
         let endpoint = match session.job_id {
             Some(jid) => format!("jobs/{jid}"),
@@ -2200,12 +2358,25 @@ impl ImageViewState {
     ) -> Result<PreloadProgress, String> {
         self.cache.ensure_initialized().await;
         let session = self.get_session(session_id)?;
+        let restart_requested = options
+            .as_ref()
+            .and_then(|o| o.restart)
+            .unwrap_or(false);
+        let anchor_override = options
+            .as_ref()
+            .and_then(|o| o.anchor_frame)
+            .filter(|&f| f >= 0)
+            .map(|f| f as u64);
         let target_frames_opt = options.and_then(|o| o.frames);
+
+        if let Some(anchor) = anchor_override {
+            session.set_anchor_and_maybe_repin(anchor, &self.cache);
+        }
 
         {
             let mut preload_guard = session.preload.lock().unwrap();
             if let Some(existing) = preload_guard.as_mut() {
-                if target_frames_opt.is_none() {
+                if target_frames_opt.is_none() && !restart_requested {
                     return Ok(existing.progress.clone());
                 }
                 existing.progress.stopped = true;
@@ -2215,7 +2386,7 @@ impl ImageViewState {
                 existing.cancel.cancel();
             }
         }
-        if target_frames_opt.is_some() {
+        if target_frames_opt.is_some() || restart_requested {
             session.abort_requests_with_prefix("preload-");
         }
 
@@ -2264,12 +2435,19 @@ impl ImageViewState {
             return Ok(initial_progress);
         }
 
-        if raw_frames.len() <= 5000 {
+        if raw_frames.len() <= LARGE_JOB_PIN_THRESHOLD {
             let keys: Vec<String> = raw_frames.iter().map(|&f| session.frame_key(f)).collect();
             self.cache.protect(session_id, &keys);
+        } else {
+            let anchor = anchor_override
+                .or_else(|| session.current_anchor())
+                .or_else(|| raw_frames.first().copied());
+            if let Some(f) = anchor {
+                session.set_anchor_and_maybe_repin(f, &self.cache);
+            }
         }
 
-        // Spawn background preloader task yielding whenever interactive priority downloads are active.
+        // Spawn parallel background preloader workers yielding whenever interactive priority downloads are active.
         let sessions_arc = Arc::clone(&self.sessions);
         let cache_arc = Arc::clone(&self.cache);
         let scheduler_arc = Arc::clone(&self.scheduler);
@@ -2280,7 +2458,7 @@ impl ImageViewState {
         let session_id_owned = session_id.to_string();
         let session_clone = Arc::clone(&session);
 
-        // Build a lightweight handle cloning the same Arcs so the background worker uses identical state.
+        // Build a lightweight handle cloning the same Arcs so the background workers use identical state.
         let worker_state = ImageViewState {
             user_data_dir,
             cache_dir,
@@ -2291,112 +2469,193 @@ impl ImageViewState {
             cache_generation: cache_gen_arc,
         };
 
+        let initial_anchor = anchor_override.or_else(|| session.current_anchor());
+        let queue = Arc::new(Mutex::new(PreloadQueue::new(raw_frames, initial_anchor)));
+        let consecutive_failures = Arc::new(AtomicUsize::new(0));
+        let fatal_err: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+        let worker_count = PRELOAD_WORKERS.max(1);
+
         tokio::spawn(async move {
-            let total = raw_frames.len();
-            let mut fatal_err: Option<String> = None;
+            let mut join_set = tokio::task::JoinSet::new();
 
-            for (idx, frame_id) in raw_frames.into_iter().enumerate() {
-                if cancel.is_cancelled()
-                    || session_clone.closed.load(Ordering::SeqCst)
-                    || !worker_state
-                        .sessions
-                        .read()
-                        .unwrap()
-                        .contains_key(&session_id_owned)
-                {
-                    break;
-                }
+            for _ in 0..worker_count {
+                let ws = worker_state.clone_handles();
+                let client = http_client.clone();
+                let sid = session_id_owned.clone();
+                let sess = Arc::clone(&session_clone);
+                let cancel_w = cancel.clone();
+                let rid = run_id.clone();
+                let queue_w = Arc::clone(&queue);
+                let streak_w = Arc::clone(&consecutive_failures);
+                let fatal_w = Arc::clone(&fatal_err);
 
-                let key = session_clone.frame_key(frame_id);
-                if worker_state.cache.has(&key) {
-                    let mut pg = session_clone.preload.lock().unwrap();
-                    if let Some(h) = pg.as_mut() {
-                        if h.run_id == run_id && !h.progress.stopped {
-                            h.progress.completed += 1;
-                        }
-                    }
-                    continue;
-                }
-
-                worker_state.scheduler.wait_until_no_priority(&cancel).await;
-                if cancel.is_cancelled()
-                    || session_clone.closed.load(Ordering::SeqCst)
-                    || !worker_state
-                        .sessions
-                        .read()
-                        .unwrap()
-                        .contains_key(&session_id_owned)
-                {
-                    break;
-                }
-
-                let started = Instant::now();
-                let req_id = format!("preload-{}", Uuid::new_v4());
-                let res = worker_state
-                    .fetch_session_frame(
-                        &http_client,
-                        ViewerFrameRequest {
-                            session_id: session_id_owned.clone(),
-                            request_id: req_id,
-                            frame_id: frame_id as i64,
-                            priority: false,
-                            require_cache: true,
-                        },
-                    )
-                    .await;
-
-                match res {
-                    Ok(_) => {
-                        let is_stopped = {
-                            let mut pg = session_clone.preload.lock().unwrap();
-                            if let Some(h) = pg.as_mut() {
-                                if h.run_id == run_id {
-                                    if !h.progress.stopped {
-                                        h.progress.completed += 1;
-                                    }
-                                    h.progress.stopped
-                                } else {
-                                    true
-                                }
-                            } else {
-                                true
-                            }
-                        };
-                        if is_stopped || cancel.is_cancelled() {
+                join_set.spawn(async move {
+                    loop {
+                        if cancel_w.is_cancelled()
+                            || fatal_w.lock().unwrap().is_some()
+                            || sess.closed.load(Ordering::SeqCst)
+                            || !ws.sessions.read().unwrap().contains_key(&sid)
+                        {
                             break;
                         }
-                        if idx + 1 < total {
-                            let elapsed_ms = started.elapsed().as_millis() as u64;
-                            let pause_ms = if elapsed_ms > 2000 {
-                                elapsed_ms.min(2000)
-                            } else {
-                                40
-                            };
-                            tokio::select! {
-                                _ = tokio::time::sleep(Duration::from_millis(pause_ms)) => {}
-                                _ = cancel.cancelled() => break,
+
+                        let next_frame = {
+                            let anchor = sess.current_anchor();
+                            queue_w.lock().unwrap().next_frame(anchor)
+                        };
+                        let Some(frame_id) = next_frame else {
+                            break;
+                        };
+
+                        let key = sess.frame_key(frame_id);
+                        if ws.cache.has(&key) {
+                            let mut pg = sess.preload.lock().unwrap();
+                            if let Some(h) = pg.as_mut() {
+                                if h.run_id == rid && !h.progress.stopped {
+                                    h.progress.completed += 1;
+                                }
+                            }
+                            streak_w.store(0, Ordering::Release);
+                            continue;
+                        }
+
+                        ws.scheduler.wait_until_no_priority(&cancel_w).await;
+                        if cancel_w.is_cancelled()
+                            || fatal_w.lock().unwrap().is_some()
+                            || sess.closed.load(Ordering::SeqCst)
+                            || !ws.sessions.read().unwrap().contains_key(&sid)
+                        {
+                            break;
+                        }
+
+                        let started = Instant::now();
+                        let mut res = Err(FrameFetchError::Message(String::new()));
+                        for attempt in 0..=MAX_TRANSIENT_RETRIES {
+                            let req_id = format!("preload-{}", Uuid::new_v4());
+                            res = ws
+                                .fetch_session_frame(
+                                    &client,
+                                    ViewerFrameRequest {
+                                        session_id: sid.clone(),
+                                        request_id: req_id,
+                                        frame_id: frame_id as i64,
+                                        priority: false,
+                                        require_cache: true,
+                                    },
+                                )
+                                .await;
+                            match &res {
+                                Ok(_) | Err(FrameFetchError::Cancelled) => break,
+                                Err(FrameFetchError::Message(msg)) => {
+                                    let is_auth_error =
+                                        msg.contains("(401)") || msg.contains("(403)");
+                                    if is_auth_error || attempt == MAX_TRANSIENT_RETRIES {
+                                        break;
+                                    }
+                                    let backoff_ms = 300u64 * (attempt as u64 + 1);
+                                    tokio::select! {
+                                        _ = tokio::time::sleep(Duration::from_millis(backoff_ms)) => {}
+                                        _ = cancel_w.cancelled() => {
+                                            res = Err(FrameFetchError::Cancelled);
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        match res {
+                            Ok(_) => {
+                                streak_w.store(0, Ordering::Release);
+                                let is_stopped = {
+                                    let mut pg = sess.preload.lock().unwrap();
+                                    if let Some(h) = pg.as_mut() {
+                                        if h.run_id == rid {
+                                            if !h.progress.stopped {
+                                                h.progress.completed += 1;
+                                            }
+                                            h.progress.stopped
+                                        } else {
+                                            true
+                                        }
+                                    } else {
+                                        true
+                                    }
+                                };
+                                if is_stopped || cancel_w.is_cancelled() {
+                                    break;
+                                }
+                                // Only back off when CVAT responds slowly; zero artificial sleep on fast responses.
+                                let elapsed_ms = started.elapsed().as_millis() as u64;
+                                if elapsed_ms > 1500 {
+                                    let pause_ms = (elapsed_ms / 4).min(250);
+                                    tokio::select! {
+                                        _ = tokio::time::sleep(Duration::from_millis(pause_ms)) => {}
+                                        _ = cancel_w.cancelled() => break,
+                                    }
+                                }
+                            }
+                            Err(FrameFetchError::Cancelled) => break,
+                            Err(FrameFetchError::Message(msg)) => {
+                                let is_auth_error =
+                                    msg.contains("(401)") || msg.contains("(403)");
+                                if is_auth_error {
+                                    let mut guard = fatal_w.lock().unwrap();
+                                    if guard.is_none() {
+                                        *guard = Some(msg);
+                                    }
+                                    cancel_w.cancel();
+                                    break;
+                                }
+                                let streak = streak_w.fetch_add(1, Ordering::AcqRel) + 1;
+                                let should_stop = {
+                                    let mut pg = sess.preload.lock().unwrap();
+                                    if let Some(h) = pg.as_mut() {
+                                        if h.run_id == rid && !h.progress.stopped {
+                                            h.progress.failed += 1;
+                                            h.progress.message =
+                                                format!("Frame #{frame_id}: {msg}");
+                                            false
+                                        } else {
+                                            true
+                                        }
+                                    } else {
+                                        true
+                                    }
+                                };
+                                if should_stop || cancel_w.is_cancelled() {
+                                    break;
+                                }
+                                if streak >= MAX_CONSECUTIVE_FAILURES {
+                                    let mut guard = fatal_w.lock().unwrap();
+                                    if guard.is_none() {
+                                        *guard = Some(format!(
+                                            "Dừng cache sau {MAX_CONSECUTIVE_FAILURES} lỗi liên tiếp. Lỗi gần nhất (frame #{frame_id}): {msg}"
+                                        ));
+                                    }
+                                    cancel_w.cancel();
+                                    break;
+                                }
                             }
                         }
                     }
-                    Err(FrameFetchError::Cancelled) => break,
-                    Err(FrameFetchError::Message(msg)) => {
-                        fatal_err = Some(msg);
-                        break;
-                    }
-                }
+                });
             }
 
+            while join_set.join_next().await.is_some() {}
+
+            let fatal_msg = fatal_err.lock().unwrap().take();
             let mut release_pin = false;
             {
                 let mut pg = session_clone.preload.lock().unwrap();
                 if let Some(h) = pg.as_mut() {
                     if h.run_id == run_id {
-                        if let Some(err_msg) = fatal_err {
-                            if h.progress.stopped || cancel.is_cancelled() {
+                        if let Some(err_msg) = fatal_msg {
+                            if h.progress.stopped {
                                 h.progress.state = "stopped".to_string();
                             } else {
                                 h.progress.state = "error".to_string();
-                                h.progress.failed += 1;
+                                h.progress.failed = h.progress.failed.max(1);
                                 h.progress.message = err_msg;
                                 release_pin = true;
                             }
@@ -2457,6 +2716,9 @@ impl ImageViewState {
         };
 
         self.cache.ensure_initialized().await;
+        if let Some(first_valid) = req.frame_ids.iter().copied().find(|&f| f >= 0) {
+            matched_session.set_anchor_and_maybe_repin(first_valid as u64, &self.cache);
+        }
         matched_session.abort_requests_with_prefix("prefetch-");
 
         let frames: Vec<u64> = req
@@ -3597,5 +3859,27 @@ mod tests {
         assert_eq!(stats.entries, 1);
         assert_eq!(stats.ram_entries, 1);
         iv.close_session(&session_id);
+    }
+
+    #[test]
+    fn preload_queue_prioritizes_around_anchor_and_retargets() {
+        let mut q = PreloadQueue::new((0..10).collect(), Some(5));
+        assert_eq!(q.next_frame(Some(5)), Some(5));
+        assert_eq!(q.next_frame(Some(5)), Some(6));
+        assert_eq!(q.next_frame(Some(5)), Some(7));
+        assert_eq!(q.next_frame(Some(5)), Some(4));
+
+        // User jumps to frame 9 -> queue retargets and visits every remaining frame exactly once.
+        let mut rest = Vec::new();
+        while let Some(f) = q.next_frame(Some(9)) {
+            rest.push(f);
+        }
+        assert_eq!(rest[0], 9);
+        assert_eq!(rest[1], 8);
+        assert_eq!(rest.len(), 6);
+        let mut all = vec![5, 6, 7, 4];
+        all.extend(rest);
+        all.sort();
+        assert_eq!(all, (0..10).collect::<Vec<u64>>());
     }
 }

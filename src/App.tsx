@@ -170,7 +170,7 @@ export default function App() {
   }, [flushPendingDatasetSync]);
 
   // ── Duplicate detection hook ──
-  const jobImageCache = useJobImageCache(fp.dataset, cvatFrameSource);
+  const { progress: jobImageCache, retry: retryJobImageCache } = useJobImageCache(fp.dataset, cvatFrameSource);
 
   const detection = useDuplicateDetection({
     dataset: fp.dataset,
@@ -689,7 +689,7 @@ export default function App() {
             if (datasetSyncTimerRef.current !== null) clearTimeout(datasetSyncTimerRef.current);
             datasetSyncTimerRef.current = setTimeout(() => {
               flushPendingDatasetSync();
-            }, 0);
+            }, 800);
           }
         },
         dispose: () => {
@@ -935,6 +935,7 @@ export default function App() {
           {fp.dataset && project !== 'settings' && (
             <FileInfoBar
               jobImageCache={jobImageCache}
+              onRetryCache={cvatFrameSource ? retryJobImageCache : undefined}
               compact={project === 'imageview'}
               file={fp.file}
               dataset={fp.dataset}

@@ -232,7 +232,7 @@ export function createTauriDesktopBridge(win: Window = window): NonNullable<Wind
     viewerCancel: (request) => invoke<void>('viewer_cancel', { request }),
     viewerClose: (sessionId: string) => invoke<void>('viewer_close', { sessionId }),
     viewerCache: (request) => invoke('viewer_cache', { request }),
-    viewerPreload: (sessionId: string, options?: { frames?: number[] }) =>
+    viewerPreload: (sessionId: string, options?: { frames?: number[]; anchorFrame?: number; restart?: boolean }) =>
       invoke<JobCacheProgress>('viewer_preload', { sessionId, options: options ?? null }),
     viewerPreloadStatus: (sessionId: string) =>
       invoke<JobCacheProgress>('viewer_preload_status', { sessionId }),

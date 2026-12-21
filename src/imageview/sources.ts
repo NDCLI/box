@@ -45,9 +45,31 @@ function resume(source: ViewerSource, id: string): ViewerSource {
     const key = localStorage.getItem(storageKey);
     source.initialIndex = Math.max(0, source.images.findIndex(image => image.key === key));
   } catch { /* Storage is optional. */ }
+  let pendingKey: string | null = null;
+  let saveTimer: ReturnType<typeof setTimeout> | undefined;
+  const flushSavedIndex = () => {
+    if (saveTimer !== undefined) {
+      clearTimeout(saveTimer);
+      saveTimer = undefined;
+    }
+    if (pendingKey !== null) {
+      const keyToSave = pendingKey;
+      pendingKey = null;
+      try { localStorage.setItem(storageKey, keyToSave); } catch { /* Storage is optional. */ }
+    }
+  };
   source.onIndexChange = index => {
     source.initialIndex = index;
-    try { if (source.images[index]) localStorage.setItem(storageKey, source.images[index].key); } catch { /* Storage is optional. */ }
+    const key = source.images[index]?.key;
+    if (!key) return;
+    pendingKey = key;
+    if (saveTimer !== undefined) clearTimeout(saveTimer);
+    saveTimer = setTimeout(flushSavedIndex, 300);
+  };
+  const originalDispose = source.dispose;
+  source.dispose = () => {
+    flushSavedIndex();
+    originalDispose();
   };
   return source;
 }

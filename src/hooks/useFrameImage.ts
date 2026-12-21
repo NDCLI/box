@@ -94,28 +94,43 @@ export function useFrameImage({
   useEffect(() => {
     let active = true;
     let localUrl: string | null = null;
+    let loadingTimer: ReturnType<typeof setTimeout> | undefined;
+
+    const beginLoadingSoon = () => {
+      loadingTimer = setTimeout(() => {
+        if (active) setImageLoading(true);
+      }, 150);
+    };
+
+    const finishLoading = () => {
+      if (loadingTimer) {
+        clearTimeout(loadingTimer);
+        loadingTimer = undefined;
+      }
+      if (active) setImageLoading(false);
+    };
 
     const loadFrameImage = async () => {
       if (!selectedFrameData) {
         setCurrentImageSrc(null);
         setImageError(null);
         setImageDimensions(null);
+        finishLoading();
         return;
       }
 
       setImageError(null);
-      setImageDimensions(null);
 
       // 1. Check if we have a manual image uploaded for this frame
       if (manualImages[selectedFrameData.name]) {
         setCurrentImageSrc(manualImages[selectedFrameData.name]);
-        setImageLoading(false);
+        finishLoading();
         return;
       }
 
       // 2. Otherwise try loading from CVAT
       if (cvatFrameSource) {
-        setImageLoading(true);
+        beginLoadingSoon();
         try {
           const triggerPrefetch = () => {
             if (cvatFrameSource.connection.mode === 'electron' && window.cvatDesktop?.viewerPrefetchWindow) {
@@ -174,7 +189,7 @@ export function useFrameImage({
             setImageError(err instanceof Error ? err.message : 'Không thể tải ảnh từ CVAT.');
           }
         } finally {
-          if (active) setImageLoading(false);
+          finishLoading();
         }
         return;
       }
@@ -182,10 +197,11 @@ export function useFrameImage({
       // 3. Otherwise try loading from ZIP
       if (!zipEntries) {
         setCurrentImageSrc(null);
+        finishLoading();
         return;
       }
 
-      setImageLoading(true);
+      beginLoadingSoon();
       try {
         const imgPath = findImageInZip(zipEntries, selectedFrameData.name);
         if (imgPath) {
@@ -207,7 +223,7 @@ export function useFrameImage({
         console.error("Lỗi khi đọc file ảnh từ tệp ZIP:", err);
         if (active) setCurrentImageSrc(null);
       } finally {
-        if (active) setImageLoading(false);
+        finishLoading();
       }
     };
 
@@ -215,6 +231,9 @@ export function useFrameImage({
 
     return () => {
       active = false;
+      if (loadingTimer) {
+        clearTimeout(loadingTimer);
+      }
       if (localUrl) {
         URL.revokeObjectURL(localUrl);
       }

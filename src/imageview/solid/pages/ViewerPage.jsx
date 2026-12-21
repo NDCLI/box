@@ -43,25 +43,32 @@ import {
   saveImageViewAutoSaveMinutes,
 } from '../../autosave'
 
+function buildPriorityOffsets(forwardCount, backwardCount) {
+  const offsets = [0]
+  let f = 1
+  let b = 1
+  while (f <= forwardCount || b <= backwardCount) {
+    if (f <= forwardCount) offsets.push(f++)
+    if (f <= forwardCount) offsets.push(f++)
+    if (b <= backwardCount) offsets.push(-(b++))
+  }
+  return offsets
+}
+
 // Keep a compact sliding window for blob/archive mode, and a wider window for
 // zero-IPC custom protocol URLs backed by Rust's 512MB RAM LRU cache.
 const PREFETCH_FORWARD_COUNT = 8
 const PREFETCH_BACKWARD_COUNT = 2
-const PREFETCH_OFFSETS = [
-  0,
-  ...Array.from({ length: PREFETCH_FORWARD_COUNT }, (_, index) => index + 1),
-  ...Array.from({ length: PREFETCH_BACKWARD_COUNT }, (_, index) => -(index + 1)),
-]
+const PREFETCH_OFFSETS = buildPriorityOffsets(PREFETCH_FORWARD_COUNT, PREFETCH_BACKWARD_COUNT)
 const URL_PREFETCH_FORWARD_COUNT = 16
 const URL_PREFETCH_BACKWARD_COUNT = 6
-const URL_PREFETCH_OFFSETS = [
-  0,
-  ...Array.from({ length: URL_PREFETCH_FORWARD_COUNT }, (_, index) => index + 1),
-  ...Array.from({ length: URL_PREFETCH_BACKWARD_COUNT }, (_, index) => -(index + 1)),
-]
+const URL_PREFETCH_OFFSETS = buildPriorityOffsets(URL_PREFETCH_FORWARD_COUNT, URL_PREFETCH_BACKWARD_COUNT)
 const BLOB_PREFETCH_MAX_BYTES = 256 * 1024 * 1024
-const URL_PREFETCH_MAX_BYTES = 768 * 1024 * 1024
+const URL_PREFETCH_MAX_BYTES = 1024 * 1024 * 1024
 const URL_PREFETCH_MAX_FRAMES = 24
+const BLOB_DECODED_LRU_MAX_FRAMES = 24
+const URL_DECODED_LRU_MAX_FRAMES = 64
+const MAX_PREFETCH_CONCURRENCY = 4
 const LAST_DRAW_LABEL_STORAGE_KEY = 'imageview-last-draw-label'
 const COLOR_SETTINGS_STORAGE_KEY = 'imageview-color-settings'
 const APPEARANCE_SETTINGS_STORAGE_KEY = 'imageview-appearance-settings'
@@ -517,15 +524,15 @@ export default function ViewerPage(props) {
       activatePaintedBuffer(buffer, url)
       return
     }
+    if (decodedUrls.has(url)) {
+      paintedUrls.add(url)
+      activatePaintedBuffer(buffer, url)
+      return
+    }
     if (paintPromises.has(url)) return
 
-    const alreadyDecoded = decodedUrls.has(url)
     const paintPromise = new Promise((resolve) => {
-      if (alreadyDecoded) {
-        requestAnimationFrame(resolve)
-      } else {
-        requestAnimationFrame(() => requestAnimationFrame(resolve))
-      }
+      requestAnimationFrame(() => requestAnimationFrame(resolve))
     })
       .then(() => {
         paintedUrls.add(url)
@@ -579,10 +586,24 @@ export default function ViewerPage(props) {
     return getLabelColor(box.label)
   }
 
+  let maskCanvasHasPixels = false
+
   function renderMaskCanvasWithLivePaint(overrideState = activeMaskPaintState) {
-    const img = displayedImage()
     const canvas = maskLayerCanvasRef
-    if (!img || !canvas) return
+    if (!canvas) return
+    const masks = currentVisibleMaskBoxes()
+    const hasLivePaint = Boolean(overrideState?.buffer)
+    if (masks.length === 0 && !hasLivePaint) {
+      if (!maskCanvasHasPixels) return
+      const context = canvas.getContext?.('2d')
+      if (context && canvas.width > 0 && canvas.height > 0) {
+        context.clearRect(0, 0, canvas.width, canvas.height)
+      }
+      maskCanvasHasPixels = false
+      return
+    }
+    const img = displayedImage()
+    if (!img) return
     const width = Math.max(1, Math.round(img.width || 0))
     const height = Math.max(1, Math.round(img.height || 0))
     if (width <= 1 && height <= 1) return
@@ -591,11 +612,11 @@ export default function ViewerPage(props) {
     const context = canvas.getContext?.('2d')
     if (!context) return
     context.clearRect(0, 0, width, height)
+    maskCanvasHasPixels = true
 
     const { opacity, selectedOpacity } = appearanceSettings()
     const allBoxes = currentBoxes()
     const selSet = new Set(selectedBoxIndices())
-    const masks = currentVisibleMaskBoxes()
     const editingBox = overrideState?.targetBox ?? null
     for (let i = 0; i < masks.length; i++) {
       const box = masks[i]
@@ -615,7 +636,12 @@ export default function ViewerPage(props) {
       context.save()
       context.globalAlpha = alpha
       context.fillStyle = getShapeDisplayColor(box, boxIdx >= 0 ? boxIdx : i)
-      for (const span of spans) context.fillRect(span.x1, span.y, span.x2 - span.x1, 1)
+      context.beginPath()
+      for (let s = 0; s < spans.length; s++) {
+        const span = spans[s]
+        context.rect(span.x1, span.y, span.x2 - span.x1, 1)
+      }
+      context.fill()
       context.restore()
     }
 
@@ -1078,6 +1104,11 @@ export default function ViewerPage(props) {
 
   let lastIndex = props.initialRouteState.index
   let direction = 1
+  const lruExtractedOrder = new Map() // idx -> estimated decoded bytes, ordered oldest -> newest
+  const touchLruFrame = (idx, costBytes) => {
+    lruExtractedOrder.delete(idx)
+    lruExtractedOrder.set(idx, costBytes)
+  }
   const releaseUrl = (url) => {
     decodedUrls.delete(url)
     decodedImages.delete(url)
@@ -1095,6 +1126,7 @@ export default function ViewerPage(props) {
     for (const request of requests.values()) request.controller.abort()
     requests.clear()
     Object.values(extractedUrls()).forEach(releaseUrl)
+    lruExtractedOrder.clear()
     decodedImages.clear()
     decodePromises.clear()
     paintPromises.clear()
@@ -1111,6 +1143,7 @@ export default function ViewerPage(props) {
     const useDirectUrl = typeof props.source.getImageUrl === 'function'
     const baseOffsets = useDirectUrl ? URL_PREFETCH_OFFSETS : PREFETCH_OFFSETS
     const maxBytes = useDirectUrl ? URL_PREFETCH_MAX_BYTES : BLOB_PREFETCH_MAX_BYTES
+    const maxRetainedFrames = useDirectUrl ? URL_DECODED_LRU_MAX_FRAMES : BLOB_DECODED_LRU_MAX_FRAMES
     const offsets = baseOffsets.map(offset => offset * direction)
     const wanted = new Set([index])
     let bytes = records[index] ? records[index].width * records[index].height * 4 : 0
@@ -1126,28 +1159,64 @@ export default function ViewerPage(props) {
     }
 
     untrack(() => {
+      const existingUrls = extractedUrls()
+      for (const idx of wanted) {
+        if (existingUrls[idx]) {
+          const rec = records[idx]
+          touchLruFrame(idx, (rec?.width * rec?.height * 4) || 16 * 1024 * 1024)
+        }
+      }
       for (const [idx, request] of requests) {
-        // Promote an active frame by restarting a queued prefetch at high priority.
-        if (!wanted.has(idx) || (idx === index && !request.priority)) {
+        // Keep in-flight prefetch requests alive if the user just landed on them (no abort/restart flash).
+        if (idx === index) {
+          request.priority = true
+          continue
+        }
+        if (!wanted.has(idx)) {
           request.controller.abort()
           requests.delete(idx)
         }
       }
       setExtractedUrls(current => {
         const next = { ...current }
-        for (const [key, url] of Object.entries(next)) {
-          if (!wanted.has(Number(key)) && url !== image1Url() && url !== image2Url()) {
-            releaseUrl(url)
-            delete next[key]
+        const protectedUrl1 = image1Url()
+        const protectedUrl2 = image2Url()
+        let totalBytes = 0
+        for (const [k, cost] of lruExtractedOrder) {
+          if (next[k]) totalBytes += cost
+        }
+        // Keep recently decoded frames warm in LRU up to maxRetainedFrames & maxBytes.
+        for (const key of Object.keys(next)) {
+          const numKey = Number(key)
+          if (!lruExtractedOrder.has(numKey)) {
+            const rec = records[numKey]
+            const cost = (rec?.width * rec?.height * 4) || 16 * 1024 * 1024
+            lruExtractedOrder.set(numKey, cost)
+            totalBytes += cost
           }
+        }
+        for (const [lruIdx, cost] of Array.from(lruExtractedOrder.entries())) {
+          if (lruExtractedOrder.size <= maxRetainedFrames && totalBytes <= maxBytes) break
+          if (wanted.has(lruIdx)) continue
+          const url = next[lruIdx]
+          if (!url) {
+            lruExtractedOrder.delete(lruIdx)
+            continue
+          }
+          if (url === protectedUrl1 || url === protectedUrl2) continue
+          releaseUrl(url)
+          delete next[lruIdx]
+          lruExtractedOrder.delete(lruIdx)
+          totalBytes = Math.max(0, totalBytes - cost)
         }
         return next
       })
       const fetchImage = (idx, priority) => {
-        if (requests.has(idx) || extractedUrls()[idx] || !records[idx]) return
+        if (requests.has(idx) || extractedUrls()[idx] || !records[idx]) return Promise.resolve()
         const controller = new AbortController()
         const request = { controller, priority }
         requests.set(idx, request)
+        const cost = (records[idx].width * records[idx].height * 4) || 16 * 1024 * 1024
         const loadPromise = useDirectUrl
           ? Promise.resolve().then(async () => {
               const url = props.source.getImageUrl(records[idx].key, { priority, signal: controller.signal })
@@ -1155,6 +1224,7 @@ export default function ViewerPage(props) {
               try {
                 await preDecodeUrl(url)
                 if (disposed || controller.signal.aborted) { releaseUrl(url); return }
+                touchLruFrame(idx, cost)
                 setExtractedUrls(current => {
                   if (current[idx]) { releaseUrl(url); return current }
                   return { ...current, [idx]: url }
@@ -1168,6 +1238,7 @@ export default function ViewerPage(props) {
                 try {
                   await preDecodeUrl(url)
                   if (disposed || controller.signal.aborted) { releaseUrl(url); return }
+                  touchLruFrame(idx, cost)
                   setExtractedUrls(current => {
                     if (current[idx]) { releaseUrl(url); return current }
                     return { ...current, [idx]: url }
@@ -1175,7 +1246,7 @@ export default function ViewerPage(props) {
                 } catch (error) { releaseUrl(url); throw error }
               })
 
-        loadPromise
+        return loadPromise
           .catch(error => {
             if (!disposed && !controller.signal.aborted && idx === viewerIndex()) {
               setImageError(error?.message || 'Không tải được ảnh.')
@@ -1183,21 +1254,39 @@ export default function ViewerPage(props) {
           })
           .finally(() => { if (requests.get(idx) === request) requests.delete(idx) })
       }
-      fetchImage(index, true)
+      void fetchImage(index, true)
+      const queueIndexes = offsets
+        .slice(1)
+        .map(offset => index + offset)
+        .filter(targetIdx => wanted.has(targetIdx) && !extractedUrls()[targetIdx] && !requests.has(targetIdx))
+      const runPrefetchQueue = (isCancelled) => {
+        let cursor = 0
+        let inFlight = 0
+        const pump = () => {
+          if (isCancelled() || disposed) return
+          while (inFlight < MAX_PREFETCH_CONCURRENCY && cursor < queueIndexes.length) {
+            const targetIdx = queueIndexes[cursor++]
+            if (extractedUrls()[targetIdx] || requests.has(targetIdx)) continue
+            inFlight += 1
+            void fetchImage(targetIdx, false).finally(() => {
+              inFlight -= 1
+              pump()
+            })
+          }
+        }
+        pump()
+      }
       if (useDirectUrl) {
         let cancelled = false
-        queueMicrotask(() => {
-          if (cancelled || disposed) return
-          for (const offset of offsets.slice(1)) {
-            if (wanted.has(index + offset)) fetchImage(index + offset, false)
-          }
-        })
+        queueMicrotask(() => runPrefetchQueue(() => cancelled))
         onCleanup(() => { cancelled = true })
       } else {
-        const timer = setTimeout(() => {
-          for (const offset of offsets.slice(1)) if (wanted.has(index + offset)) fetchImage(index + offset, false)
-        }, 30)
-        onCleanup(() => clearTimeout(timer))
+        let cancelled = false
+        const timer = setTimeout(() => runPrefetchQueue(() => cancelled), 30)
+        onCleanup(() => {
+          cancelled = true
+          clearTimeout(timer)
+        })
       }
     })
   })
@@ -2716,11 +2805,14 @@ export default function ViewerPage(props) {
     // which may have changed during loading).
     const loadedUrl = event.target.src
     const urls = extractedUrls()
-    let loadedIdx = -1
-    for (const [idxStr, url] of Object.entries(urls)) {
-      if (url === loadedUrl) {
-        loadedIdx = parseInt(idxStr, 10)
-        break
+    const curIdx = viewerIndex()
+    let loadedIdx = urls[curIdx] === loadedUrl ? curIdx : -1
+    if (loadedIdx < 0) {
+      for (const [idxStr, url] of Object.entries(urls)) {
+        if (url === loadedUrl) {
+          loadedIdx = parseInt(idxStr, 10)
+          break
+        }
       }
     }
     if (loadedIdx < 0) return
@@ -3169,20 +3261,26 @@ export default function ViewerPage(props) {
     return options.find((opt) => opt.name === name) ?? options[0] ?? null
   })
 
+  const remainingJobSuffix = createMemo(() => {
+    const job = workingJob()
+    if (!job) return null
+    const list = viewerImages()
+    const n = list.length
+    const suffix = new Uint32Array(n + 1)
+    for (let i = n - 1; i >= 0; i -= 1) {
+      const img = list[i]
+      const inJob = !Number.isInteger(img?.frameId) || (img.frameId >= job.startFrame && img.frameId <= job.stopFrame)
+      suffix[i] = suffix[i + 1] + (inJob ? 1 : 0)
+    }
+    return suffix
+  })
+
   const remainingFramesCount = createMemo(() => {
     const list = viewerImages()
     const start = viewerIndex() + 1
     if (start >= list.length) return 0
-    const job = workingJob()
-    if (!job) return list.length - start
-    let count = 0
-    for (let i = start; i < list.length; i += 1) {
-      const img = list[i]
-      if (!Number.isInteger(img?.frameId) || (img.frameId >= job.startFrame && img.frameId <= job.stopFrame)) {
-        count += 1
-      }
-    }
-    return count
+    const suffix = remainingJobSuffix()
+    return suffix ? suffix[start] : list.length - start
   })
 
   const selectedBoxes = createMemo(() => {
