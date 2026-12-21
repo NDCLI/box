@@ -688,7 +688,7 @@ export default function App() {
             if (datasetSyncTimerRef.current !== null) clearTimeout(datasetSyncTimerRef.current);
             datasetSyncTimerRef.current = setTimeout(() => {
               flushPendingDatasetSync();
-            }, 800);
+            }, 3000);
           }
         },
         dispose: () => {

@@ -891,6 +891,7 @@ export default function ViewerPage(props) {
   onCleanup(() => cancelActiveMaskPaint())
 
   const hasMaskAnnotations = createMemo(() => {
+    if (props.source.supportsMask === true) return true
     const anns = viewerAnnotations()
     const images = anns?.images
     if (!images) return false
@@ -2310,6 +2311,22 @@ export default function ViewerPage(props) {
     resetViewerZoom()
   }
 
+  const crosshairBounds = createMemo(() => {
+    const img = displayedImage()
+    const ann = currentAnnotation()
+    const maxW = (ann && ann.width) ? ann.width : (img?.width || 0)
+    const maxH = (ann && ann.height) ? ann.height : (img?.height || 0)
+    const { panX, panY, scaleX, scaleY } = annotationMetrics()
+    const stageBounds = getStageRect(viewerStage)
+    const stageW = stageBounds?.width || 0
+    const stageH = stageBounds?.height || 0
+    const xMin = scaleX > 0 ? Math.min(0, -panX / scaleX) : 0
+    const xMax = scaleX > 0 ? Math.max(maxW, (stageW - panX) / scaleX) : maxW
+    const yMin = scaleY > 0 ? Math.min(0, -panY / scaleY) : 0
+    const yMax = scaleY > 0 ? Math.max(maxH, (stageH - panY) / scaleY) : maxH
+    return { xMin, xMax, yMin, yMax }
+  })
+
   function handleViewerMouseDown(event) {
     refreshStageRect()
     viewerStage?.focus()
@@ -2515,15 +2532,34 @@ export default function ViewerPage(props) {
           currentY: pt.y,
         })
 
+        let drawRaf = null
+        let pendingDrawPt = null
+        const flushDrawPt = () => {
+          drawRaf = null
+          if (pendingDrawPt) {
+            const p = pendingDrawPt
+            pendingDrawPt = null
+            setDrawDraft((prev) => (prev ? { ...prev, currentX: p.x, currentY: p.y } : null))
+          }
+        }
         const onWindowMouseMove = (moveEvent) => {
           const nextPt = toImageCoords(moveEvent.clientX, moveEvent.clientY, { clampToImage: false })
           if (!nextPt) return
-          setCursorImagePos(nextPt)
-          setDrawDraft((prev) => (prev ? { ...prev, currentX: nextPt.x, currentY: nextPt.y } : null))
+          if (drawRaf == null) {
+            setDrawDraft((prev) => (prev ? { ...prev, currentX: nextPt.x, currentY: nextPt.y } : null))
+            drawRaf = requestAnimationFrame(flushDrawPt)
+          } else {
+            pendingDrawPt = nextPt
+          }
         }
 
         window.addEventListener('mousemove', onWindowMouseMove)
         activeDrawCleanup = () => {
+          if (drawRaf != null) {
+            cancelAnimationFrame(drawRaf)
+            drawRaf = null
+          }
+          pendingDrawPt = null
           window.removeEventListener('mousemove', onWindowMouseMove)
         }
         return
@@ -2564,10 +2600,25 @@ export default function ViewerPage(props) {
           currentX: pt.x,
           currentY: pt.y,
         })
+        let marqueeRaf = null
+        let pendingMarqueePt = null
+        const flushMarqueePt = () => {
+          marqueeRaf = null
+          if (pendingMarqueePt) {
+            const p = pendingMarqueePt
+            pendingMarqueePt = null
+            setMarqueeDraft((prev) => (prev ? { ...prev, currentX: p.x, currentY: p.y } : null))
+          }
+        }
         const onWindowMouseMove = (moveEvent) => {
           const nextPt = toImageCoords(moveEvent.clientX, moveEvent.clientY, { clampToImage: false })
           if (!nextPt) return
-          setMarqueeDraft((prev) => (prev ? { ...prev, currentX: nextPt.x, currentY: nextPt.y } : null))
+          if (marqueeRaf == null) {
+            setMarqueeDraft((prev) => (prev ? { ...prev, currentX: nextPt.x, currentY: nextPt.y } : null))
+            marqueeRaf = requestAnimationFrame(flushMarqueePt)
+          } else {
+            pendingMarqueePt = nextPt
+          }
         }
         const onWindowMouseUp = (upEvent) => {
           if (upEvent.button !== 0) {
@@ -2616,6 +2667,11 @@ export default function ViewerPage(props) {
         window.addEventListener('mousemove', onWindowMouseMove)
         window.addEventListener('mouseup', onWindowMouseUp)
         activeMarqueeCleanup = () => {
+          if (marqueeRaf != null) {
+            cancelAnimationFrame(marqueeRaf)
+            marqueeRaf = null
+          }
+          pendingMarqueePt = null
           window.removeEventListener('mousemove', onWindowMouseMove)
           window.removeEventListener('mouseup', onWindowMouseUp)
         }
@@ -2636,6 +2692,76 @@ export default function ViewerPage(props) {
     document.body.style.cursor = 'grabbing'
   }
 
+  let cursorRafId = null
+  let pendingCursorPt = undefined
+  let panRafId = null
+  let pendingPanDx = 0
+  let pendingPanDy = 0
+
+  function flushCursorPos() {
+    cursorRafId = null
+    if (pendingCursorPt !== undefined) {
+      const pt = pendingCursorPt
+      pendingCursorPt = undefined
+      setCursorImagePos(pt)
+    }
+  }
+
+  function scheduleCursorPos(pt) {
+    if (cursorRafId == null) {
+      // Leading edge: apply first move immediately (0ms latency + sync tests).
+      setCursorImagePos(pt)
+      cursorRafId = requestAnimationFrame(flushCursorPos)
+    } else {
+      // Coalesce rapid bursts inside the same vsync frame (e.g. 500–1000Hz mice).
+      pendingCursorPt = pt
+    }
+  }
+
+  function cancelPendingCursorPos() {
+    if (cursorRafId != null) {
+      cancelAnimationFrame(cursorRafId)
+      cursorRafId = null
+    }
+    pendingCursorPt = undefined
+  }
+
+  function flushPanDelta() {
+    panRafId = null
+    if (pendingPanDx === 0 && pendingPanDy === 0) return
+    const dx = pendingPanDx
+    const dy = pendingPanDy
+    pendingPanDx = 0
+    pendingPanDy = 0
+    const { scale, panX, panY } = viewerTx()
+    setViewerTx(constrainViewerPan({ scale, panX: panX + dx, panY: panY + dy }, viewerStage))
+  }
+
+  function schedulePanDelta(dx, dy) {
+    if (panRafId == null) {
+      const { scale, panX, panY } = viewerTx()
+      setViewerTx(constrainViewerPan({ scale, panX: panX + dx, panY: panY + dy }, viewerStage))
+      panRafId = requestAnimationFrame(flushPanDelta)
+    } else {
+      pendingPanDx += dx
+      pendingPanDy += dy
+    }
+  }
+
+  function cancelPendingPan() {
+    if (panRafId != null) {
+      cancelAnimationFrame(panRafId)
+      panRafId = null
+    }
+    pendingPanDx = 0
+    pendingPanDy = 0
+  }
+
+  onCleanup(() => {
+    cancelPendingCursorPos()
+    cancelPendingPan()
+  })
+
   function handleViewerMouseMove(event) {
     if (viewerDrag) {
       const dx = event.clientX - viewerDrag.lastX
@@ -2646,16 +2772,12 @@ export default function ViewerPage(props) {
       }
       viewerDrag.lastX = event.clientX
       viewerDrag.lastY = event.clientY
-
-      const { scale, panX, panY } = viewerTx()
-      const newTx = { scale, panX: panX + dx, panY: panY + dy }
-      const constrainedTx = constrainViewerPan(newTx, viewerStage)
-      setViewerTx(constrainedTx)
+      schedulePanDelta(dx, dy)
       return
     }
 
     if ((drawMode() && !drawDraft()) || (maskTool() && !isMaskPainting())) {
-      setCursorImagePos(toImageCoords(event.clientX, event.clientY, { clampToImage: false }))
+      scheduleCursorPos(toImageCoords(event.clientX, event.clientY, { clampToImage: false }))
       return
     }
 
@@ -2692,6 +2814,10 @@ export default function ViewerPage(props) {
   }
 
   function handleViewerMouseUp() {
+    if (panRafId != null) {
+      cancelAnimationFrame(panRafId)
+      flushPanDelta()
+    }
     if (viewerDrag && !viewerDrag.moved && viewerDrag.clearOnUp) {
       setSelectedBoxIndices([])
     }
@@ -2701,6 +2827,7 @@ export default function ViewerPage(props) {
   }
 
   function handleViewerMouseLeave() {
+    cancelPendingCursorPos()
     setCursorImagePos(null)
     if (!resizeDraft()) setHoveredBoxIndex(null)
     handleViewerMouseUp()
@@ -6253,38 +6380,36 @@ export default function ViewerPage(props) {
                           />
                         )}
                       </For>
-                      <Show when={(maskTool() === 'brush' || maskTool() === 'eraser') && !spacePanning() && cursorImagePos()}>
-                        {(() => {
-                          const pos = cursorImagePos()
-                          const radius = brushSize() / 2
-                          const strokeColor = maskTool() === 'eraser' ? '#f43f5e' : (activeLabelOption()?.color || '#3b82f6')
-                          return brushShape() === 'square' ? (
-                            <rect
-                              class="viewer-brush-cursor"
-                              x={pos.x - radius}
-                              y={pos.y - radius}
-                              width={brushSize()}
-                              height={brushSize()}
-                              fill={maskTool() === 'eraser' ? 'rgba(244,63,94,0.16)' : 'rgba(59,130,246,0.14)'}
-                              stroke={strokeColor}
-                              stroke-width={1.25}
-                              vector-effect="non-scaling-stroke"
-                              style={{ 'pointer-events': 'none' }}
-                            />
-                          ) : (
+                      <Show when={(maskTool() === 'brush' || maskTool() === 'eraser') && !spacePanning() && Boolean(cursorImagePos())}>
+                        <Show
+                          when={brushShape() === 'square'}
+                          fallback={(
                             <circle
                               class="viewer-brush-cursor"
-                              cx={pos.x}
-                              cy={pos.y}
-                              r={radius}
+                              cx={cursorImagePos()?.x ?? 0}
+                              cy={cursorImagePos()?.y ?? 0}
+                              r={brushSize() / 2}
                               fill={maskTool() === 'eraser' ? 'rgba(244,63,94,0.16)' : 'rgba(59,130,246,0.14)'}
-                              stroke={strokeColor}
+                              stroke={maskTool() === 'eraser' ? '#f43f5e' : (activeLabelOption()?.color || '#3b82f6')}
                               stroke-width={1.25}
                               vector-effect="non-scaling-stroke"
                               style={{ 'pointer-events': 'none' }}
                             />
-                          )
-                        })()}
+                          )}
+                        >
+                          <rect
+                            class="viewer-brush-cursor"
+                            x={(cursorImagePos()?.x ?? 0) - brushSize() / 2}
+                            y={(cursorImagePos()?.y ?? 0) - brushSize() / 2}
+                            width={brushSize()}
+                            height={brushSize()}
+                            fill={maskTool() === 'eraser' ? 'rgba(244,63,94,0.16)' : 'rgba(59,130,246,0.14)'}
+                            stroke={maskTool() === 'eraser' ? '#f43f5e' : (activeLabelOption()?.color || '#3b82f6')}
+                            stroke-width={1.25}
+                            vector-effect="non-scaling-stroke"
+                            style={{ 'pointer-events': 'none' }}
+                          />
+                        </Show>
                       </Show>
                       <Show when={(maskTool() === 'poly_add' || maskTool() === 'poly_sub') && maskPolyPoints().length > 0}>
                         {(() => {
@@ -6323,46 +6448,29 @@ export default function ViewerPage(props) {
                           )
                         })()}
                       </Show>
-                      <Show when={drawMode() && !spacePanning() && cursorImagePos() && !drawDraft()}>
-                        {(() => {
-                          const pos = cursorImagePos()
-                          const img = displayedImage()
-                          const ann = currentAnnotation()
-                          const maxW = (ann && ann.width) ? ann.width : (img?.width || 0)
-                          const maxH = (ann && ann.height) ? ann.height : (img?.height || 0)
-                          const { panX, panY, scaleX, scaleY } = annotationMetrics()
-                          const stageBounds = getStageRect(viewerStage)
-                          const stageW = stageBounds?.width || 0
-                          const stageH = stageBounds?.height || 0
-                          const xMin = scaleX > 0 ? Math.min(0, -panX / scaleX, pos.x) : Math.min(0, pos.x)
-                          const xMax = scaleX > 0 ? Math.max(maxW, (stageW - panX) / scaleX, pos.x) : Math.max(maxW, pos.x)
-                          const yMin = scaleY > 0 ? Math.min(0, -panY / scaleY, pos.y) : Math.min(0, pos.y)
-                          const yMax = scaleY > 0 ? Math.max(maxH, (stageH - panY) / scaleY, pos.y) : Math.max(maxH, pos.y)
-                          return (
-                            <>
-                              <line
-                                x1={xMin}
-                                y1={pos.y}
-                                x2={xMax}
-                                y2={pos.y}
-                                stroke="#ef4444"
-                                stroke-width={0.75}
-                                vector-effect="non-scaling-stroke"
-                                style={{ 'pointer-events': 'none' }}
-                              />
-                              <line
-                                x1={pos.x}
-                                y1={yMin}
-                                x2={pos.x}
-                                y2={yMax}
-                                stroke="#ef4444"
-                                stroke-width={0.75}
-                                vector-effect="non-scaling-stroke"
-                                style={{ 'pointer-events': 'none' }}
-                              />
-                            </>
-                          )
-                        })()}
+                      <Show when={drawMode() && !spacePanning() && Boolean(cursorImagePos()) && !drawDraft()}>
+                        <line
+                          class="viewer-crosshair-h"
+                          x1={Math.min(crosshairBounds().xMin, cursorImagePos()?.x ?? 0)}
+                          y1={cursorImagePos()?.y ?? 0}
+                          x2={Math.max(crosshairBounds().xMax, cursorImagePos()?.x ?? 0)}
+                          y2={cursorImagePos()?.y ?? 0}
+                          stroke="#ef4444"
+                          stroke-width={0.75}
+                          vector-effect="non-scaling-stroke"
+                          style={{ 'pointer-events': 'none' }}
+                        />
+                        <line
+                          class="viewer-crosshair-v"
+                          x1={cursorImagePos()?.x ?? 0}
+                          y1={Math.min(crosshairBounds().yMin, cursorImagePos()?.y ?? 0)}
+                          x2={cursorImagePos()?.x ?? 0}
+                          y2={Math.max(crosshairBounds().yMax, cursorImagePos()?.y ?? 0)}
+                          stroke="#ef4444"
+                          stroke-width={0.75}
+                          vector-effect="non-scaling-stroke"
+                          style={{ 'pointer-events': 'none' }}
+                        />
                       </Show>
                       <Show when={drawDraft()}>
                         {(draft) => {

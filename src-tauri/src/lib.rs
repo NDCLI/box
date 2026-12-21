@@ -17,7 +17,7 @@ pub struct AppState {
 impl AppState {
     pub fn new(user_data_dir: PathBuf) -> Self {
         let http_client = reqwest::Client::builder()
-            .user_agent("CVAT-Tools/1.2.82")
+            .user_agent("CVAT-Tools/1.2.83")
             .build()
             .unwrap_or_default();
 

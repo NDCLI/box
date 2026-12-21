@@ -1,6 +1,6 @@
 [package]
 name = "cvat-tools"
-version = "1.2.82"
+version = "1.2.83"
 description = "Read CVAT annotations, count bounding boxes, and inspect duplicate boxes."
 edition = "2021"
 
