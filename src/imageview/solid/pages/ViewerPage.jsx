@@ -2311,22 +2311,6 @@ export default function ViewerPage(props) {
     resetViewerZoom()
   }
 
-  const crosshairBounds = createMemo(() => {
-    const img = displayedImage()
-    const ann = currentAnnotation()
-    const maxW = (ann && ann.width) ? ann.width : (img?.width || 0)
-    const maxH = (ann && ann.height) ? ann.height : (img?.height || 0)
-    const { panX, panY, scaleX, scaleY } = annotationMetrics()
-    const stageBounds = getStageRect(viewerStage)
-    const stageW = stageBounds?.width || 0
-    const stageH = stageBounds?.height || 0
-    const xMin = scaleX > 0 ? Math.min(0, -panX / scaleX) : 0
-    const xMax = scaleX > 0 ? Math.max(maxW, (stageW - panX) / scaleX) : maxW
-    const yMin = scaleY > 0 ? Math.min(0, -panY / scaleY) : 0
-    const yMax = scaleY > 0 ? Math.max(maxH, (stageH - panY) / scaleY) : maxH
-    return { xMin, xMax, yMin, yMax }
-  })
-
   function handleViewerMouseDown(event) {
     refreshStageRect()
     viewerStage?.focus()
@@ -3001,6 +2985,22 @@ export default function ViewerPage(props) {
     const scaleX = viewW > 0 && containerW > 0 ? scale * (containerW / viewW) : scale
     const scaleY = viewH > 0 && containerH > 0 ? scale * (containerH / viewH) : scale
     return { scale, panX, panY, scaleX, scaleY }
+  })
+
+  const crosshairBounds = createMemo(() => {
+    const img = displayedImage()
+    const ann = currentAnnotation()
+    const maxW = (ann && ann.width) ? ann.width : (img?.width || 0)
+    const maxH = (ann && ann.height) ? ann.height : (img?.height || 0)
+    const { panX, panY, scaleX, scaleY } = annotationMetrics()
+    const stageBounds = getStageRect(viewerStage)
+    const stageW = stageBounds?.width || 0
+    const stageH = stageBounds?.height || 0
+    const xMin = scaleX > 0 ? Math.min(0, -panX / scaleX) : 0
+    const xMax = scaleX > 0 ? Math.max(maxW, (stageW - panX) / scaleX) : maxW
+    const yMin = scaleY > 0 ? Math.min(0, -panY / scaleY) : 0
+    const yMax = scaleY > 0 ? Math.max(maxH, (stageH - panY) / scaleY) : maxH
+    return { xMin, xMax, yMin, yMax }
   })
 
   const annotationTransform = () => {
