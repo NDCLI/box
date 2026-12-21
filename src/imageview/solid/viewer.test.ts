@@ -718,7 +718,7 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
     expect(svg.style.position).toBe('absolute');
     expect(svg.style.zIndex).toBe('3');
     expect(svg.style.pointerEvents).toBe('none');
-    expect(svg.style.filter).toContain('drop-shadow');
+    expect(svg.style.filter).toBe('');
 
     const groups = Array.from(svg.children).filter((el) => el.tagName.toLowerCase() === 'g');
     expect(groups.length).toBe(2);
