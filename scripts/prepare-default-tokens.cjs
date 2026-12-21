@@ -3,7 +3,7 @@ const path = require('node:path');
 
 const root = path.resolve(__dirname, '..');
 const tokenFile = path.join(root, 'token.txt');
-const outputDir = path.join(__dirname, 'generated');
+const outputDir = path.join(root, 'desktop', 'generated');
 const outputPath = path.join(outputDir, 'default-tokens.cjs');
 const tokens = {};
 
