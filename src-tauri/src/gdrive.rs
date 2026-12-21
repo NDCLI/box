@@ -328,7 +328,7 @@ impl GDriveState {
 
         for candidate in self.candidate_read_paths() {
             if let Ok(encrypted) = std::fs::read(&candidate) {
-                let candidate_dir = candidate.parent().unwrap_or(&self.user_data_dir);
+                let candidate_dir = candidate.parent().unwrap_or_else(|| Path::new("."));
                 if let Ok(raw) = dpapi::decrypt_string_from_dir(&encrypted, candidate_dir) {
                     if let Some(parsed) = StoredGDriveData::parse_flexible(&raw) {
                         guard.data = parsed.clone();
