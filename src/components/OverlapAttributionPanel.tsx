@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { startTransition, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
@@ -101,6 +101,9 @@ function payloadSummary(ev: ServerLogEntry): string {
   return pairs.join(' • ');
 }
 
+const INITIAL_VISIBLE_ROWS = 100;
+const LOAD_MORE_STEP = 100;
+
 export function OverlapAttributionPanel({
   currentDataset,
   cvatConnection,
@@ -117,6 +120,8 @@ export function OverlapAttributionPanel({
   const [onlyAnnotations, setOnlyAnnotations] = useState(false);
   const [filterUser, setFilterUser] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState('');
+  const deferredSearchQuery = useDeferredValue(searchQuery);
+  const [visibleCount, setVisibleCount] = useState(INITIAL_VISIBLE_ROWS);
   const [errorMsg, setErrorMsg] = useState('');
   const [loading, setLoading] = useState(false);
   const [loadingShapes, setLoadingShapes] = useState(false);
@@ -170,11 +175,18 @@ export function OverlapAttributionPanel({
         }),
       ]);
 
-      setJobs(loadedJobs);
-      if (eventsResult) {
-        setRawEvents(eventsResult.events);
-        setDiagnostics(eventsResult.diagnostics);
+      startTransition(() => {
+        setJobs(loadedJobs);
+        if (eventsResult) {
+          setRawEvents(eventsResult.events);
+          setDiagnostics(eventsResult.diagnostics);
+          setVisibleCount(INITIAL_VISIBLE_ROWS);
+        }
+        if (errors.length > 0) setErrorMsg(errors.join(' '));
+        setLastUpdated(new Date().toLocaleTimeString('vi-VN', { hour12: false }));
+      });
 
+      if (eventsResult) {
         // Resolve fresh annotations for up to 5 recent jobs whose shapeIds aren't matched in currentDataset
         const resolvedTaskId = taskId ?? currentDataset?.cvatContext?.taskId;
         if (resolvedTaskId && eventsResult.events.length > 0) {
@@ -205,7 +217,9 @@ export function OverlapAttributionPanel({
                 if (entry) nextMap[entry[0]] = entry[1];
               }
               if (Object.keys(nextMap).length > 0) {
-                setExtraJobDatasets((prev) => ({ ...prev, ...nextMap }));
+                startTransition(() => {
+                  setExtraJobDatasets((prev) => ({ ...prev, ...nextMap }));
+                });
               }
             } finally {
               setLoadingShapes(false);
@@ -213,8 +227,6 @@ export function OverlapAttributionPanel({
           }
         }
       }
-      if (errors.length > 0) setErrorMsg(errors.join(' '));
-      setLastUpdated(new Date().toLocaleTimeString('vi-VN', { hour12: false }));
     } finally {
       fetchingRef.current = false;
       setLoading(false);
@@ -258,7 +270,7 @@ export function OverlapAttributionPanel({
   }, [entries, onlyAnnotations]);
 
   const filteredEntries = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
+    const q = deferredSearchQuery.trim().toLowerCase();
     return entries.filter((ev) => {
       if (onlyAnnotations && !ev.isAnnotation) return false;
       if (filterUser !== 'all') {
@@ -266,12 +278,21 @@ export function OverlapAttributionPanel({
         if (u !== filterUser) return false;
       }
       if (q) {
-        const hay = `${ev.scope ?? ''} ${ev.user ?? ''} ${ev.frame ?? ''} ${ev.shapeId ?? ''} ${ev.label ?? ''} ${ev.jobId ?? ''} ${ev.taskId ?? ''} ${ev.payload ? JSON.stringify(ev.payload) : ''}`.toLowerCase();
-        if (!hay.includes(q)) return false;
+        const baseHay = `${ev.scope ?? ''} ${ev.user ?? ''} ${ev.frame ?? ''} ${ev.shapeId ?? ''} ${ev.label ?? ''} ${ev.jobId ?? ''} ${ev.taskId ?? ''}`.toLowerCase();
+        if (!baseHay.includes(q)) {
+          const payloadHay = ev.payload ? JSON.stringify(ev.payload).toLowerCase() : '';
+          if (!payloadHay.includes(q)) return false;
+        }
       }
       return true;
     });
-  }, [entries, onlyAnnotations, filterUser, searchQuery]);
+  }, [entries, onlyAnnotations, filterUser, deferredSearchQuery]);
+
+  const visibleEntries = useMemo(
+    () => filteredEntries.slice(0, visibleCount),
+    [filteredEntries, visibleCount]
+  );
+  const remainingCount = Math.max(0, filteredEntries.length - visibleEntries.length);
 
   const handleOpenEvent = (ev: ServerLogEntry) => {
     if (!onOpenInImageView || (ev.frame === undefined && !ev.matchedBox)) return;
@@ -539,7 +560,7 @@ export function OverlapAttributionPanel({
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-200 dark:divide-slate-700">
-            {filteredEntries.map((ev) => {
+            {visibleEntries.map((ev) => {
               const ids = ev.shapeIds && ev.shapeIds.length > 0
                 ? ev.shapeIds
                 : ev.shapeId !== undefined
@@ -624,6 +645,24 @@ export function OverlapAttributionPanel({
           </tbody>
         </table>
       </div>
+      {remainingCount > 0 && (
+        <div className="flex flex-wrap items-center justify-center gap-2 text-xs">
+          <button
+            type="button"
+            onClick={() => setVisibleCount((prev) => prev + LOAD_MORE_STEP)}
+            className="rounded-md border border-slate-300 bg-white px-3 py-1.5 font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+          >
+            Xem thêm {Math.min(LOAD_MORE_STEP, remainingCount)} dòng (còn {remainingCount})
+          </button>
+          <button
+            type="button"
+            onClick={() => setVisibleCount(filteredEntries.length)}
+            className="rounded-md border border-indigo-500/30 bg-indigo-500/10 px-3 py-1.5 font-medium text-indigo-600 hover:bg-indigo-500/20 dark:text-indigo-300"
+          >
+            Hiện tất cả ({filteredEntries.length})
+          </button>
+        </div>
+      )}
     </div>
   );
 }
