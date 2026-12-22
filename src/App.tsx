@@ -51,6 +51,7 @@ export default function App() {
   const [project, setProject] = useState<'count' | 'anpr' | 'dpm' | 'imageview' | 'overlap' | 'settings'>('count');
   const [imageViewVisited, setImageViewVisited] = useState(false);
   const [dpmVisited, setDpmVisited] = useState(false);
+  const [overlapVisited, setOverlapVisited] = useState(false);
   const [availableUpdate, setAvailableUpdate] = useState<string | null>(null);
   const [installingUpdate, setInstallingUpdate] = useState(false);
   const [updateProgress, setUpdateProgress] = useState<{ percent: number; phase: 'download' | 'prepare' | 'restart' }>({ percent: 0, phase: 'download' });
@@ -920,7 +921,7 @@ export default function App() {
             type="button"
             title={locale === 'vi' ? 'Theo dõi hoạt động CVAT (Beta)' : 'CVAT Activity Monitor (Beta)'}
             className={project === 'overlap' ? 'active' : ''}
-            onClick={() => setProject(project === 'overlap' ? 'count' : 'overlap')}
+            onClick={() => { setOverlapVisited(true); setProject(project === 'overlap' ? 'count' : 'overlap'); }}
           >
             <Activity />
             <span>{locale === 'vi' ? 'Hoạt động (Beta)' : 'Activity (Beta)'}</span>
@@ -1014,14 +1015,18 @@ export default function App() {
             </div>
           )}
 
-          {project === 'imageview' || project === 'dpm' ? null : project === 'settings' ? (
+          {overlapVisited && (
+            <div hidden={project !== 'overlap'}>
+              <OverlapAttributionPanel
+                currentDataset={fp.dataset}
+                cvatConnection={cvatFrameSource?.connection ?? null}
+                onOpenInImageView={handleOpenOverlapItem}
+              />
+            </div>
+          )}
+
+          {project === 'imageview' || project === 'dpm' || project === 'overlap' ? null : project === 'settings' ? (
             <SettingsPanel />
-          ) : project === 'overlap' ? (
-            <OverlapAttributionPanel
-              currentDataset={fp.dataset}
-              cvatConnection={cvatFrameSource?.connection ?? null}
-              onOpenInImageView={handleOpenOverlapItem}
-            />
           ) : project === 'anpr' ? (
             <AnprProject locale={locale} dataset={fp.dataset} />
           ) : (
