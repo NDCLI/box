@@ -31,6 +31,7 @@ export interface CvatEventRecord {
   jobId?: number;
   frame?: number;
   shapeId?: number;
+  shapeIds?: number[];
   label?: string;
   payload?: Record<string, unknown>;
 }
@@ -44,6 +45,8 @@ export interface BoxDiffItem {
   label: string;
   beforeBox?: CVATBox;
   afterBox?: CVATBox;
+  extraBoxes?: CVATBox[];
+  extraBoxIds?: number[];
   iou: number;
   suspectedUser?: string;
   confidence: AttributionConfidence;
@@ -473,14 +476,59 @@ export function normalizeCvatEvent(raw: unknown): CvatEventRecord | null {
 
   const objName = nonEmptyStr(obj.obj_name)?.toLowerCase();
   const isContainerObj = objName === 'task' || objName === 'job' || objName === 'project' || objName === 'cloudstorage';
-  const shapeId =
+
+  // Collect all shape/object IDs (CVAT sends arrays like payload.shapes: [{ id: 21335194 }])
+  const shapeIdSet = new Set<number>();
+  let extractedFrame =
+    parseNumericValue(obj.frame) ??
+    parseNumericValue(payload.frame) ??
+    parseNumericValue(payload.frame_id);
+  let extractedLabel = nonEmptyStr(obj.label) ?? nonEmptyStr(payload.label);
+
+  const collectFromList = (list: unknown) => {
+    if (!Array.isArray(list)) return;
+    for (const item of list) {
+      const directNum = parseNumericValue(item);
+      if (directNum !== undefined) {
+        shapeIdSet.add(directNum);
+        continue;
+      }
+      if (item && typeof item === 'object') {
+        const rec = item as Record<string, unknown>;
+        const idNum =
+          parseNumericValue(rec.id) ??
+          parseNumericValue(rec.shape_id) ??
+          parseNumericValue(rec.obj_id) ??
+          parseNumericValue(rec.object_id);
+        if (idNum !== undefined) shapeIdSet.add(idNum);
+        if (extractedFrame === undefined) {
+          extractedFrame = parseNumericValue(rec.frame) ?? parseNumericValue(rec.frame_id);
+        }
+        if (!extractedLabel) {
+          extractedLabel = nonEmptyStr(rec.label);
+        }
+      }
+    }
+  };
+
+  collectFromList(payload.shapes);
+  collectFromList(payload.tracks);
+  collectFromList(payload.tags);
+  collectFromList(payload.ids);
+  collectFromList(payload.shape_ids);
+  collectFromList(payload.obj_ids);
+
+  const singleShapeId =
     parseNumericValue(payload.id) ??
     parseNumericValue(payload.obj_id) ??
     parseNumericValue(payload.shape_id) ??
     parseNumericValue(payload.object_id) ??
     (!isContainerObj ? parseNumericValue(obj.obj_id) : undefined);
+  if (singleShapeId !== undefined) shapeIdSet.add(singleShapeId);
 
-  const label = nonEmptyStr(obj.label) ?? nonEmptyStr(payload.label);
+  const shapeIds = Array.from(shapeIdSet);
+  const shapeId = shapeIds[0];
+
   const scope = nonEmptyStr(obj.scope);
   const timestamp = nonEmptyStr(obj.timestamp) ?? nonEmptyStr(obj.created_date);
 
@@ -492,9 +540,10 @@ export function normalizeCvatEvent(raw: unknown): CvatEventRecord | null {
     userId,
     taskId: parseNumericValue(obj.task_id),
     jobId: parseNumericValue(obj.job_id),
-    frame,
+    frame: extractedFrame,
     shapeId,
-    label,
+    shapeIds: shapeIds.length > 0 ? shapeIds : undefined,
+    label: extractedLabel,
     payload,
   };
 }
@@ -873,8 +922,9 @@ export function formatActivityCsv(entries: ActivityLogEntry[]): string {
 export interface ServerLogEntry extends CvatEventRecord {
   key: string;
   isAnnotation: boolean;
-  /** Enriched box info when shapeId matches a box in the open dataset */
+  /** Enriched box info when any shapeId matches a box in the open or fetched job datasets */
   matchedBox?: CVATBox;
+  matchedBoxes?: CVATBox[];
   matchedFrameId?: string;
   matchedFrameName?: string;
 }
@@ -888,15 +938,17 @@ export function isAnnotationEventScope(scope?: string): boolean {
 
 /**
  * Enriches server events from /api/events with box metadata (frame, label, coords)
- * from the currently open dataset whenever a shapeId matches.
+ * from the currently open dataset and optional extra job datasets whenever shapeIds match.
  */
 export function enrichServerEvents(
   events: CvatEventRecord[],
-  dataset?: CVATDataset | null
+  dataset?: CVATDataset | null,
+  extraDatasets: CVATDataset[] = []
 ): ServerLogEntry[] {
   const shapeIndex = new Map<number, { box: CVATBox; frameId: string; frameName: string; frameNumber: number | null }>();
-  if (dataset) {
-    for (const frame of dataset.frames) {
+  const allDatasets = [dataset, ...extraDatasets].filter((d): d is CVATDataset => Boolean(d));
+  for (const ds of allDatasets) {
+    for (const frame of ds.frames) {
       const fNum = parseFrameNumber(frame.id, frame.name);
       for (const box of frame.boxes) {
         if (typeof box.serverShapeId === 'number' && Number.isInteger(box.serverShapeId)) {
@@ -913,16 +965,28 @@ export function enrichServerEvents(
 
   return events
     .map((ev, idx) => {
-      const hit = ev.shapeId !== undefined ? shapeIndex.get(ev.shapeId) : undefined;
+      const ids = ev.shapeIds && ev.shapeIds.length > 0
+        ? ev.shapeIds
+        : ev.shapeId !== undefined
+          ? [ev.shapeId]
+          : [];
+      const hits = ids
+        .map((id) => shapeIndex.get(id))
+        .filter((h): h is { box: CVATBox; frameId: string; frameName: string; frameNumber: number | null } => Boolean(h));
+      const firstHit = hits[0];
+      const uniqueLabels = Array.from(new Set(hits.map((h) => h.box.label).filter(Boolean)));
       return {
         ...ev,
-        key: String(ev.id ?? `${ev.timestamp ?? 't'}-${ev.scope ?? 's'}-${ev.shapeId ?? ''}-${idx}`),
-        frame: ev.frame ?? hit?.frameNumber ?? undefined,
-        label: ev.label ?? hit?.box.label,
+        shapeId: ev.shapeId ?? ids[0],
+        shapeIds: ids.length > 0 ? ids : undefined,
+        key: String(ev.id ?? `${ev.timestamp ?? 't'}-${ev.scope ?? 's'}-${ids.join('-')}-${idx}`),
+        frame: ev.frame ?? firstHit?.frameNumber ?? undefined,
+        label: ev.label ?? (uniqueLabels.length > 0 ? uniqueLabels.join(', ') : undefined),
         isAnnotation: isAnnotationEventScope(ev.scope),
-        matchedBox: hit?.box,
-        matchedFrameId: hit?.frameId,
-        matchedFrameName: hit?.frameName,
+        matchedBox: firstHit?.box,
+        matchedBoxes: hits.length > 0 ? hits.map((h) => h.box) : undefined,
+        matchedFrameId: firstHit?.frameId,
+        matchedFrameName: firstHit?.frameName,
       };
     })
     .sort((a, b) => String(b.timestamp ?? '').localeCompare(String(a.timestamp ?? '')));
@@ -941,7 +1005,7 @@ export function formatServerLogCsv(entries: ServerLogEntry[]): string {
       e.taskId ?? '',
       e.jobId ?? '',
       e.frame ?? '',
-      e.shapeId ?? '',
+      e.shapeIds && e.shapeIds.length > 0 ? e.shapeIds.join('; ') : (e.shapeId ?? ''),
       e.label ?? '',
       e.payload ? JSON.stringify(e.payload) : '',
     ]

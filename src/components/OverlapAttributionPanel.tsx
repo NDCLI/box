@@ -22,6 +22,7 @@ import {
 } from '../utils/overlapAttribution';
 import {
   listCvatJobs,
+  loadCvatJobDataset,
   type CvatConnection,
   type CvatJobSummary,
 } from '../utils/cvatApi';
@@ -39,8 +40,18 @@ const SCOPE_LABELS: Record<string, string> = {
   'delete:annotations': 'Xóa annotation',
   'save:annotations': 'Lưu annotation',
   'create:shape': 'Vẽ box',
+  'create:shapes': 'Vẽ box',
   'update:shape': 'Sửa box',
+  'update:shapes': 'Sửa box',
   'delete:shape': 'Xóa box',
+  'delete:shapes': 'Xóa box',
+  'create:tracks': 'Tạo track',
+  'update:tracks': 'Sửa track',
+  'delete:tracks': 'Xóa track',
+  'create:tags': 'Gắn tag',
+  'update:tags': 'Sửa tag',
+  'delete:tags': 'Xóa tag',
+  'save:job': 'Lưu job',
   'change:frame': 'Chuyển frame',
   'load:job': 'Mở job',
   'update:assignee': 'Đổi assignee',
@@ -72,10 +83,17 @@ function formatDateTime(value?: string): string {
 
 function payloadSummary(ev: ServerLogEntry): string {
   if (!ev.payload) return '';
+  const hasShapeIds = Boolean(ev.shapeIds && ev.shapeIds.length > 0);
   const pairs: string[] = [];
   for (const [k, v] of Object.entries(ev.payload)) {
     if (v === null || v === undefined || v === '') continue;
     if (k === 'frame' || k === 'id' || k === 'shape_id' || k === 'label') continue;
+    if (hasShapeIds && (k === 'shapes' || k === 'tracks' || k === 'tags' || k === 'ids' || k === 'shape_ids' || k === 'obj_ids')) continue;
+    if (k === 'request' && typeof v === 'object' && v !== null && 'id' in v) {
+      const reqId = String((v as { id?: unknown }).id ?? '');
+      if (reqId) pairs.push(`req: ${reqId.slice(0, 8)}`);
+      continue;
+    }
     const text = typeof v === 'object' ? JSON.stringify(v) : String(v);
     pairs.push(`${k}: ${text.length > 40 ? `${text.slice(0, 40)}…` : text}`);
     if (pairs.length >= 3) break;
@@ -89,7 +107,9 @@ export function OverlapAttributionPanel({
   onOpenInImageView,
 }: OverlapAttributionPanelProps) {
   const [rawEvents, setRawEvents] = useState<CvatEventRecord[]>([]);
+  const [extraJobDatasets, setExtraJobDatasets] = useState<Record<number, CVATDataset>>({});
   const [jobs, setJobs] = useState<CvatJobSummary[]>([]);
+  const [showJobs, setShowJobs] = useState(false);
   const [diagnostics, setDiagnostics] = useState<CvatEventsDiagnostics | null>(null);
   const [showDiagnostics, setShowDiagnostics] = useState(false);
   const [lastUpdated, setLastUpdated] = useState<string | null>(null);
@@ -99,6 +119,7 @@ export function OverlapAttributionPanel({
   const [searchQuery, setSearchQuery] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
   const [loading, setLoading] = useState(false);
+  const [loadingShapes, setLoadingShapes] = useState(false);
   const [taskIdInput, setTaskIdInput] = useState(
     currentDataset?.cvatContext?.taskId ? String(currentDataset.cvatContext.taskId) : ''
   );
@@ -153,6 +174,44 @@ export function OverlapAttributionPanel({
       if (eventsResult) {
         setRawEvents(eventsResult.events);
         setDiagnostics(eventsResult.diagnostics);
+
+        // Resolve fresh annotations for up to 5 recent jobs whose shapeIds aren't matched in currentDataset
+        const resolvedTaskId = taskId ?? currentDataset?.cvatContext?.taskId;
+        if (resolvedTaskId && eventsResult.events.length > 0) {
+          const initialEnriched = enrichServerEvents(eventsResult.events, currentDataset);
+          const missingJobIds = Array.from(
+            new Set(
+              initialEnriched
+                .filter((ev) => ev.shapeIds && ev.shapeIds.length > 0 && !ev.matchedBox && ev.jobId)
+                .map((ev) => ev.jobId!)
+            )
+          ).slice(0, 5);
+
+          if (missingJobIds.length > 0) {
+            setLoadingShapes(true);
+            try {
+              const fetchedEntries = await Promise.all(
+                missingJobIds.map(async (jid) => {
+                  try {
+                    const ds = await loadCvatJobDataset(cvatConnection, resolvedTaskId, jid);
+                    return [jid, ds] as const;
+                  } catch {
+                    return null;
+                  }
+                })
+              );
+              const nextMap: Record<number, CVATDataset> = {};
+              for (const entry of fetchedEntries) {
+                if (entry) nextMap[entry[0]] = entry[1];
+              }
+              if (Object.keys(nextMap).length > 0) {
+                setExtraJobDatasets((prev) => ({ ...prev, ...nextMap }));
+              }
+            } finally {
+              setLoadingShapes(false);
+            }
+          }
+        }
       }
       if (errors.length > 0) setErrorMsg(errors.join(' '));
       setLastUpdated(new Date().toLocaleTimeString('vi-VN', { hour12: false }));
@@ -182,7 +241,11 @@ export function OverlapAttributionPanel({
     return () => window.clearInterval(timer);
   }, [pollSeconds, cvatConnection, fetchServerLogs]);
 
-  const entries = useMemo(() => enrichServerEvents(rawEvents, currentDataset), [rawEvents, currentDataset]);
+  const extraDatasetsList = useMemo(() => Object.values(extraJobDatasets), [extraJobDatasets]);
+  const entries = useMemo(
+    () => enrichServerEvents(rawEvents, currentDataset, extraDatasetsList),
+    [rawEvents, currentDataset, extraDatasetsList]
+  );
 
   const userCounts = useMemo(() => {
     const map = new Map<string, number>();
@@ -211,18 +274,25 @@ export function OverlapAttributionPanel({
   }, [entries, onlyAnnotations, filterUser, searchQuery]);
 
   const handleOpenEvent = (ev: ServerLogEntry) => {
-    if (!onOpenInImageView || ev.frame === undefined) return;
+    if (!onOpenInImageView || (ev.frame === undefined && !ev.matchedBox)) return;
+    const ids = ev.shapeIds && ev.shapeIds.length > 0
+      ? ev.shapeIds
+      : ev.shapeId !== undefined
+        ? [ev.shapeId]
+        : [];
     onOpenInImageView({
       id: ev.key,
       type: 'modified',
-      frameId: ev.matchedFrameId ?? String(ev.frame),
-      frameName: ev.matchedFrameName ?? `Frame ${ev.frame}`,
-      frameNumber: ev.frame,
+      frameId: ev.matchedFrameId ?? String(ev.frame ?? ''),
+      frameName: ev.matchedFrameName ?? `Frame ${ev.frame ?? ''}`,
+      frameNumber: ev.frame ?? null,
       label: ev.label ?? '',
       afterBox: ev.matchedBox,
+      extraBoxes: ev.matchedBoxes,
+      extraBoxIds: ids,
       iou: 0,
       suspectedUser: ev.user,
-      confidence: ev.shapeId !== undefined ? 'high' : 'medium',
+      confidence: ids.length > 0 ? 'high' : 'medium',
       matchedEvents: [ev],
       reason: ev.scope ?? '',
     });
@@ -362,37 +432,50 @@ export function OverlapAttributionPanel({
         </div>
       )}
 
-      {/* Jobs overview straight from /api/jobs */}
+      {/* Jobs overview dropdown (collapsed by default) */}
       {jobs.length > 0 && (
-        <div className="space-y-1.5">
-          <div className="flex items-center gap-1.5 text-xs font-medium text-slate-600 dark:text-slate-300">
+        <div className="rounded-lg border border-slate-200 bg-slate-50 dark:border-slate-700 dark:bg-slate-800/40">
+          <button
+            type="button"
+            onClick={() => setShowJobs((v) => !v)}
+            className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs font-medium text-slate-700 hover:bg-slate-100/70 dark:text-slate-200 dark:hover:bg-slate-800"
+          >
             <Users className="h-3.5 w-3.5 text-indigo-500" />
             <span>Phân công &amp; cập nhật theo Job ({jobs.length})</span>
-          </div>
-          <div className="flex flex-wrap gap-2">
-            {jobs.map((job) => (
-              <div
-                key={job.id}
-                className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-[11px] dark:border-slate-700 dark:bg-slate-800/50"
-              >
-                <span className="font-mono font-semibold text-slate-700 dark:text-slate-200">Job #{job.id}</span>
-                <span className="mx-1.5 text-slate-400">•</span>
-                <span className="text-slate-500">
-                  Frame {job.start_frame ?? '?'}–{job.stop_frame ?? '?'}
-                </span>
-                <span className="mx-1.5 text-slate-400">•</span>
-                <span className="font-medium text-indigo-600 dark:text-indigo-300">
-                  {job.assignee?.username ?? 'Chưa giao'}
-                </span>
-                {job.updated_date && (
-                  <>
-                    <span className="mx-1.5 text-slate-400">•</span>
-                    <span className="font-mono text-slate-400">{formatDateTime(job.updated_date)}</span>
-                  </>
-                )}
-              </div>
-            ))}
-          </div>
+            {loadingShapes && (
+              <span className="ml-2 text-[11px] font-normal text-indigo-500">Đang khớp box từ job…</span>
+            )}
+            <span className="ml-auto inline-flex items-center gap-1 text-indigo-600 dark:text-indigo-400">
+              {showJobs ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
+              {showJobs ? 'Ẩn' : 'Mở'}
+            </span>
+          </button>
+          {showJobs && (
+            <div className="flex max-h-56 flex-wrap gap-2 overflow-auto border-t border-slate-200 p-3 dark:border-slate-700">
+              {jobs.map((job) => (
+                <div
+                  key={job.id}
+                  className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] dark:border-slate-700 dark:bg-slate-900"
+                >
+                  <span className="font-mono font-semibold text-slate-700 dark:text-slate-200">Job #{job.id}</span>
+                  <span className="mx-1.5 text-slate-400">•</span>
+                  <span className="text-slate-500">
+                    Frame {job.start_frame ?? '?'}–{job.stop_frame ?? '?'}
+                  </span>
+                  <span className="mx-1.5 text-slate-400">•</span>
+                  <span className="font-medium text-indigo-600 dark:text-indigo-300">
+                    {job.assignee?.username ?? 'Chưa giao'}
+                  </span>
+                  {job.updated_date && (
+                    <>
+                      <span className="mx-1.5 text-slate-400">•</span>
+                      <span className="font-mono text-slate-400">{formatDateTime(job.updated_date)}</span>
+                    </>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       )}
 
@@ -457,7 +540,12 @@ export function OverlapAttributionPanel({
           </thead>
           <tbody className="divide-y divide-slate-200 dark:divide-slate-700">
             {filteredEntries.map((ev) => {
-              const canFocus = Boolean(onOpenInImageView && ev.frame !== undefined);
+              const ids = ev.shapeIds && ev.shapeIds.length > 0
+                ? ev.shapeIds
+                : ev.shapeId !== undefined
+                  ? [ev.shapeId]
+                  : [];
+              const canFocus = Boolean(onOpenInImageView && (ev.frame !== undefined || ev.matchedBox));
               const detail = payloadSummary(ev);
               return (
                 <tr
@@ -484,7 +572,7 @@ export function OverlapAttributionPanel({
                   </td>
                   <td className="px-3 py-2 font-mono">{ev.frame ?? '—'}</td>
                   <td className="px-3 py-2 font-mono text-slate-700 dark:text-slate-200">
-                    {ev.shapeId !== undefined ? `#${ev.shapeId}` : '—'}
+                    {ids.length > 0 ? `#${ids.join(', #')}` : '—'}
                   </td>
                   <td className="px-3 py-2">{ev.label ?? '—'}</td>
                   <td className="px-3 py-2 text-slate-600 dark:text-slate-300">
@@ -492,6 +580,7 @@ export function OverlapAttributionPanel({
                     {ev.matchedBox && (
                       <div className="font-mono text-[10px] text-slate-400">
                         ({Math.round(ev.matchedBox.xtl)},{Math.round(ev.matchedBox.ytl)}) → ({Math.round(ev.matchedBox.xbr)},{Math.round(ev.matchedBox.ybr)})
+                        {ev.matchedBoxes && ev.matchedBoxes.length > 1 ? ` • ${ev.matchedBoxes.length} box` : ''}
                       </div>
                     )}
                   </td>
@@ -502,10 +591,12 @@ export function OverlapAttributionPanel({
                         disabled={!canFocus}
                         title={
                           ev.matchedBox
-                            ? `Mở và chọn đúng box #${ev.shapeId} trên ImageView`
+                            ? `Mở và chọn đúng box #${ids.join(', #')} trên ImageView`
                             : ev.frame !== undefined
                               ? `Mở Frame ${ev.frame} trên ImageView`
-                              : 'Event không có thông tin frame'
+                              : ids.length > 0
+                                ? `Chưa tìm thấy box #${ids.join(', #')} trong dataset (box có thể đã bị xóa hoặc đang tải)`
+                                : 'Event không có thông tin frame/box'
                         }
                         onClick={(e) => {
                           e.stopPropagation();

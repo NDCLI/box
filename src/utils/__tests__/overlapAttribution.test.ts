@@ -239,4 +239,37 @@ describe('overlapAttribution', () => {
     expect(csv).toContain('777');
     expect(csv).toContain('person');
   });
+
+  it('extracts multiple shapeIds from CVAT create:shapes payload.shapes array and matches all boxes', () => {
+    const raw = {
+      scope: 'create:shapes',
+      user_name: 'HOA',
+      job_id: 4266,
+      timestamp: '2026-12-22T09:22:12Z',
+      payload: JSON.stringify({
+        shapes: [{ id: 21335192 }, { id: 21335193 }],
+        request: { id: '027ea0b2-7cfd-4405-9eea-e000' },
+      }),
+    };
+    const ev = normalizeCvatEvent(raw);
+    expect(ev).not.toBeNull();
+    expect(ev?.shapeId).toBe(21335192);
+    expect(ev?.shapeIds).toEqual([21335192, 21335193]);
+
+    const dataset = makeDataset(
+      [
+        makeBox({ id: 'a', serverShapeId: 21335192, label: 'person', xtl: 10, ytl: 10, xbr: 40, ybr: 80 }),
+        makeBox({ id: 'b', serverShapeId: 21335193, label: 'car', xtl: 100, ytl: 100, xbr: 200, ybr: 220 }),
+      ],
+      '43895',
+      'frame_43895.jpg'
+    );
+
+    const enriched = enrichServerEvents([ev!], dataset);
+    expect(enriched[0].frame).toBe(43895);
+    expect(enriched[0].label).toBe('person, car');
+    expect(enriched[0].matchedBoxes).toHaveLength(2);
+    expect(enriched[0].isAnnotation).toBe(true);
+    expect(formatServerLogCsv(enriched)).toContain('21335192; 21335193');
+  });
 });

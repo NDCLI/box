@@ -759,16 +759,21 @@ export default function App() {
   }, [fp.dataset]);
 
   const handleOpenOverlapItem = useCallback((item: BoxDiffItem) => {
-    const boxes = [item.afterBox, item.beforeBox].filter((b): b is CVATBox => Boolean(b));
+    const boxes = [
+      ...(item.extraBoxes ?? []),
+      item.afterBox,
+      item.beforeBox,
+    ].filter((b): b is CVATBox => Boolean(b));
     const xtl = boxes.length > 0 ? Math.min(...boxes.map((b) => Math.min(b.xtl, b.xbr))) : 0;
     const ytl = boxes.length > 0 ? Math.min(...boxes.map((b) => Math.min(b.ytl, b.ybr))) : 0;
     const xbr = boxes.length > 0 ? Math.max(...boxes.map((b) => Math.max(b.xtl, b.xbr))) : 0;
     const ybr = boxes.length > 0 ? Math.max(...boxes.map((b) => Math.max(b.ytl, b.ybr))) : 0;
     const boxIds = Array.from(
       new Set(
-        boxes
-          .map((b) => b.serverShapeId)
-          .filter((id): id is number => Number.isInteger(id))
+        [
+          ...(item.extraBoxIds ?? []),
+          ...boxes.map((b) => b.serverShapeId),
+        ].filter((id): id is number => Number.isInteger(id))
       )
     );
 
