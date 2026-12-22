@@ -790,3 +790,82 @@ export function attributeDiffWithJobs(
   });
   return summarizeDiffItems(updated);
 }
+
+export interface ActivityLogEntry extends BoxDiffItem {
+  /** ISO timestamp when this change was detected by snapshot diff */
+  detectedAt: string;
+}
+
+export interface UserActivityStats {
+  user: string;
+  overwritten: number;
+  modified: number;
+  added: number;
+  removed: number;
+  total: number;
+  lastActiveAt: string;
+}
+
+/**
+ * Aggregates activity log entries per user for quick QA overview.
+ */
+export function summarizeActivityByUser(entries: ActivityLogEntry[]): UserActivityStats[] {
+  const map = new Map<string, UserActivityStats>();
+  for (const entry of entries) {
+    const user = entry.suspectedUser?.trim() || 'Không xác định';
+    let stat = map.get(user);
+    if (!stat) {
+      stat = {
+        user,
+        overwritten: 0,
+        modified: 0,
+        added: 0,
+        removed: 0,
+        total: 0,
+        lastActiveAt: entry.detectedAt,
+      };
+      map.set(user, stat);
+    }
+    if (entry.type === 'overwritten') stat.overwritten++;
+    else if (entry.type === 'modified') stat.modified++;
+    else if (entry.type === 'added') stat.added++;
+    else if (entry.type === 'removed') stat.removed++;
+    stat.total++;
+    if (entry.detectedAt.localeCompare(stat.lastActiveAt) > 0) {
+      stat.lastActiveAt = entry.detectedAt;
+    }
+  }
+  return Array.from(map.values()).sort((a, b) => b.total - a.total);
+}
+
+function csvCell(value: unknown): string {
+  const str = String(value ?? '');
+  return /[",\r\n]/.test(str) ? `"${str.replace(/"/g, '""')}"` : str;
+}
+
+/**
+ * Exports detailed CVAT activity entries to a CSV string (UTF-8 BOM ready for Excel).
+ */
+export function formatActivityCsv(entries: ActivityLogEntry[]): string {
+  const header = ['Thời gian', 'Loại', 'Frame', 'Shape ID', 'Label', 'IoU (%)', 'User', 'Độ tin cậy', 'Tọa độ mới', 'Chi tiết'];
+  const rows = entries.map((e) => {
+    const shapeId = e.afterBox?.serverShapeId ?? e.beforeBox?.serverShapeId ?? '';
+    const box = e.afterBox ?? e.beforeBox;
+    const coords = box
+      ? `${Math.round(box.xtl)},${Math.round(box.ytl)}-${Math.round(box.xbr)},${Math.round(box.ybr)}`
+      : '';
+    return [
+      e.detectedAt,
+      e.type,
+      e.frameNumber ?? e.frameName,
+      shapeId,
+      e.label,
+      (e.iou * 100).toFixed(1),
+      e.suspectedUser ?? '',
+      e.confidence,
+      coords,
+      e.reason,
+    ].map(csvCell).join(',');
+  });
+  return `\uFEFF${header.map(csvCell).join(',')}\n${rows.join('\n')}`;
+}

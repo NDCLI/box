@@ -29,7 +29,7 @@ import { useLocale } from './i18n/LocaleProvider';
 import { AnprProject } from './components/AnprProject';
 import { DpmSsegProject, type DpmPreviewRequest } from './components/DpmSsegProject';
 import { getLabelColor } from './constants/colors';
-import { LayoutDashboard, CarFront, Settings, Images, House, ChevronsLeft, ChevronsRight, ScanSearch, Download, FileDiff } from 'lucide-react';
+import { LayoutDashboard, CarFront, Settings, Images, House, ChevronsLeft, ChevronsRight, ScanSearch, Download, Activity } from 'lucide-react';
 import SettingsPanel from './components/SettingsPanel';
 import OverlapAttributionPanel from './components/OverlapAttributionPanel';
 import type { BoxDiffItem } from './utils/overlapAttribution';
@@ -914,12 +914,12 @@ export default function App() {
           <div className="project-sidebar-group-label">{locale === 'vi' ? 'Hệ thống' : 'System'}</div>
           <button
             type="button"
-            title={locale === 'vi' ? 'Phát hiện vẽ đè box (Beta)' : 'Overlap Attribution (Beta)'}
+            title={locale === 'vi' ? 'Theo dõi hoạt động CVAT (Beta)' : 'CVAT Activity Monitor (Beta)'}
             className={project === 'overlap' ? 'active' : ''}
             onClick={() => setProject(project === 'overlap' ? 'count' : 'overlap')}
           >
-            <FileDiff />
-            <span>{locale === 'vi' ? 'Vẽ đè (Beta)' : 'Overlap (Beta)'}</span>
+            <Activity />
+            <span>{locale === 'vi' ? 'Hoạt động (Beta)' : 'Activity (Beta)'}</span>
           </button>
           <button
             type="button"

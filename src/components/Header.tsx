@@ -29,6 +29,7 @@ function Header({ dataset, cvatFrameSource, activeProject }: HeaderProps) {
 
   const sectionLabel = (() => {
     if (activeProject === 'settings') return vi ? 'Cài đặt' : 'Settings';
+    if (activeProject === 'overlap') return vi ? 'Theo dõi hoạt động (Beta)' : 'Activity Monitor (Beta)';
     if (!dataset) return vi ? 'Nguồn dữ liệu' : 'Data Source';
     if (activeProject === 'anpr') return vi ? 'ANPR biển số' : 'ANPR Plates';
     if (activeProject === 'dpm') return 'DPM / SSEG';

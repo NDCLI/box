@@ -5,8 +5,11 @@ import {
   attributeDiffWithJobs,
   diffSnapshots,
   extractRawEvents,
+  formatActivityCsv,
   normalizeCvatEvent,
   parseEventsCsv,
+  summarizeActivityByUser,
+  type ActivityLogEntry,
   type CvatEventRecord,
 } from '../overlapAttribution';
 
@@ -165,5 +168,50 @@ describe('overlapAttribution', () => {
     expect(attributed.items[0].suspectedUser).toBe('nguyen_van_a');
     expect(attributed.items[0].confidence).toBe('assignee');
     expect(attributed.items[0].reason).toContain('Job #12');
+  });
+
+  it('summarizes activity log entries per user and exports CSV safely', () => {
+    const entries: ActivityLogEntry[] = [
+      {
+        id: 'a1',
+        type: 'added',
+        frameId: '10',
+        frameName: 'frame_10.jpg',
+        frameNumber: 10,
+        label: 'car',
+        afterBox: makeBox({ id: 'b1', serverShapeId: 101, label: 'car', xtl: 10, ytl: 20, xbr: 50, ybr: 60 }),
+        iou: 0,
+        suspectedUser: 'alice',
+        confidence: 'high',
+        matchedEvents: [],
+        reason: 'Box mới được thêm tại frame 10.',
+        detectedAt: '2026-12-22T08:00:00Z',
+      },
+      {
+        id: 'a2',
+        type: 'overwritten',
+        frameId: '10',
+        frameName: 'frame_10.jpg',
+        frameNumber: 10,
+        label: 'car',
+        afterBox: makeBox({ id: 'b2', serverShapeId: 102, label: 'car', xtl: 12, ytl: 22, xbr: 52, ybr: 62 }),
+        iou: 0.9,
+        suspectedUser: 'alice',
+        confidence: 'assignee',
+        matchedEvents: [],
+        reason: 'Vẽ đè box cũ',
+        detectedAt: '2026-12-22T08:01:00Z',
+      },
+    ];
+
+    const stats = summarizeActivityByUser(entries);
+    expect(stats).toHaveLength(1);
+    expect(stats[0]).toMatchObject({ user: 'alice', added: 1, overwritten: 1, total: 2 });
+
+    const csv = formatActivityCsv(entries);
+    expect(csv.startsWith('\uFEFF')).toBe(true);
+    expect(csv).toContain('alice');
+    expect(csv).toContain('101');
+    expect(csv).toContain('10,20-50,60');
   });
 });
