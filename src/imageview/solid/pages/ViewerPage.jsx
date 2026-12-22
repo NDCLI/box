@@ -514,14 +514,62 @@ export default function ViewerPage(props) {
   const [displayedViewerIndex, setDisplayedViewerIndex] = createSignal(
     props.initialRouteState.index,
   )
+  function getImageFrameKey(img) {
+    if (!img) return null
+    if (img.frameId != null && Number.isFinite(Number(img.frameId))) return String(img.frameId)
+    if (img.frame != null && Number.isFinite(Number(img.frame))) return String(img.frame)
+    if (img.id != null && /^\d+$/.test(String(img.id).trim())) return String(img.id).trim()
+    if (img.name) {
+      const m = String(img.name).match(/(\d+)/)
+      if (m) return m[1]
+    }
+    return null
+  }
   const currentFrameIssues = createMemo(() => {
     const img = viewerImages()[displayedViewerIndex()]
-    if (!img || img.frame == null) return []
+    const frameKey = getImageFrameKey(img)
+    if (frameKey == null) return []
     const map = issuesByFrame()
     if (!(map instanceof Map)) return []
-    const list = map.get(String(img.frame)) || map.get(Number(img.frame))
+    const list = map.get(frameKey) || map.get(Number(frameKey))
     return Array.isArray(list) ? list : []
   })
+  const issueFrameIndices = createMemo(() => {
+    const map = issuesByFrame()
+    if (!(map instanceof Map) || map.size === 0) return []
+    const list = viewerImages()
+    const indices = []
+    for (let i = 0; i < list.length; i++) {
+      const fk = getImageFrameKey(list[i])
+      if (fk == null) continue
+      const items = map.get(fk) || map.get(Number(fk))
+      if (Array.isArray(items) && items.length > 0) indices.push(i)
+    }
+    return indices
+  })
+  function jumpToNearestIssueFrame() {
+    const indices = issueFrameIndices()
+    if (indices.length === 0) return
+    const cur = viewerIndex()
+    // Prefer next frame after current, otherwise wrap to first; if multiple, pick nearest by distance
+    let best = indices[0]
+    let bestDist = Infinity
+    for (const idx of indices) {
+      if (idx === cur) continue
+      const d = Math.abs(idx - cur)
+      if (d < bestDist) {
+        bestDist = d
+        best = idx
+      }
+    }
+    setViewerIndex(best)
+    setDisplayedViewerIndex(best)
+    setActiveIssueId(null)
+    if (!showIssues()) {
+      setShowIssues(true)
+      try { localStorage.setItem('viewer-show-issues', 'true') } catch { /* ignore */ }
+    }
+  }
   const [image1Url, setImage1Url] = createSignal('')
   const [image2Url, setImage2Url] = createSignal('')
   const [activeBuffer, setActiveBuffer] = createSignal(1) // 1 or 2
@@ -4949,6 +4997,16 @@ export default function ViewerPage(props) {
                   >
                     {currentFrameIssues().length > 0 ? `Issues (${currentFrameIssues().length})` : 'Issues'}
                   </button>
+                  <Show when={issueFrameIndices().length > 0}>
+                    <button
+                      type="button"
+                      class="viewer-sort-btn viewer-issue-jump-btn"
+                      onClick={() => jumpToNearestIssueFrame()}
+                      title={`Di chuyển nhanh tới frame gần nhất có issue (${issueFrameIndices().length} frame)`}
+                    >
+                      {`→ Issue (${issueFrameIndices().length})`}
+                    </button>
+                  </Show>
                   <span
                     class={`viewer-load-status viewer-load-status-${imageLoadState()}`}
                     role="status"
