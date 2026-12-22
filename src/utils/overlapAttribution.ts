@@ -469,11 +469,6 @@ export function normalizeCvatEvent(raw: unknown): CvatEventRecord | null {
     (obj.user && typeof obj.user === 'object' ? nonEmptyStr((obj.user as { username?: unknown }).username) : undefined) ??
     (userId !== undefined ? `User #${userId}` : undefined);
 
-  const frame =
-    parseNumericValue(obj.frame) ??
-    parseNumericValue(payload.frame) ??
-    parseNumericValue(payload.frame_id);
-
   const objName = nonEmptyStr(obj.obj_name)?.toLowerCase();
   const isContainerObj = objName === 'task' || objName === 'job' || objName === 'project' || objName === 'cloudstorage';
 
