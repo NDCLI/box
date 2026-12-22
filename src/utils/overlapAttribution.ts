@@ -368,10 +368,6 @@ export async function fetchCvatEvents(
   connection: CvatConnection,
   params: FetchCvatEventsParams
 ): Promise<CvatEventRecord[]> {
-  if (connection.mode === 'electron') {
-    throw new Error('Tra cứu /api/events bản beta hiện hỗ trợ chế độ Direct API hoặc Vercel Proxy.');
-  }
-
   let url: string;
   const headers: Record<string, string> = {
     Accept: 'application/vnd.cvat+json, application/json',
