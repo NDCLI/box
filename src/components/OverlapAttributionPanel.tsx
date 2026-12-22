@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import { AlertTriangle, FileDiff, Search, Upload, UserCheck } from 'lucide-react';
 import type { CVATDataset } from '../types';
 import { parseCVATXML } from '../utils/parser';
