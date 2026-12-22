@@ -869,3 +869,84 @@ export function formatActivityCsv(entries: ActivityLogEntry[]): string {
   });
   return `\uFEFF${header.map(csvCell).join(',')}\n${rows.join('\n')}`;
 }
+
+export interface ServerLogEntry extends CvatEventRecord {
+  key: string;
+  isAnnotation: boolean;
+  /** Enriched box info when shapeId matches a box in the open dataset */
+  matchedBox?: CVATBox;
+  matchedFrameId?: string;
+  matchedFrameName?: string;
+}
+
+const ANNOTATION_SCOPE_RE = /(add|create|update|delete|save|draw|paste|move|resize|merge|split|group).*(annotation|shape|track|object|label|tag)|^(add|create|update|delete|save):/i;
+
+export function isAnnotationEventScope(scope?: string): boolean {
+  if (!scope) return false;
+  return ANNOTATION_SCOPE_RE.test(scope);
+}
+
+/**
+ * Enriches server events from /api/events with box metadata (frame, label, coords)
+ * from the currently open dataset whenever a shapeId matches.
+ */
+export function enrichServerEvents(
+  events: CvatEventRecord[],
+  dataset?: CVATDataset | null
+): ServerLogEntry[] {
+  const shapeIndex = new Map<number, { box: CVATBox; frameId: string; frameName: string; frameNumber: number | null }>();
+  if (dataset) {
+    for (const frame of dataset.frames) {
+      const fNum = parseFrameNumber(frame.id, frame.name);
+      for (const box of frame.boxes) {
+        if (typeof box.serverShapeId === 'number' && Number.isInteger(box.serverShapeId)) {
+          shapeIndex.set(box.serverShapeId, {
+            box,
+            frameId: frame.id,
+            frameName: frame.name,
+            frameNumber: fNum,
+          });
+        }
+      }
+    }
+  }
+
+  return events
+    .map((ev, idx) => {
+      const hit = ev.shapeId !== undefined ? shapeIndex.get(ev.shapeId) : undefined;
+      return {
+        ...ev,
+        key: String(ev.id ?? `${ev.timestamp ?? 't'}-${ev.scope ?? 's'}-${ev.shapeId ?? ''}-${idx}`),
+        frame: ev.frame ?? hit?.frameNumber ?? undefined,
+        label: ev.label ?? hit?.box.label,
+        isAnnotation: isAnnotationEventScope(ev.scope),
+        matchedBox: hit?.box,
+        matchedFrameId: hit?.frameId,
+        matchedFrameName: hit?.frameName,
+      };
+    })
+    .sort((a, b) => String(b.timestamp ?? '').localeCompare(String(a.timestamp ?? '')));
+}
+
+/**
+ * Exports CVAT server log entries to a CSV string (UTF-8 BOM ready for Excel).
+ */
+export function formatServerLogCsv(entries: ServerLogEntry[]): string {
+  const header = ['Thời gian', 'Scope', 'User', 'Task ID', 'Job ID', 'Frame', 'Shape ID', 'Label', 'Payload'];
+  const rows = entries.map((e) =>
+    [
+      e.timestamp ?? '',
+      e.scope ?? '',
+      e.user ?? '',
+      e.taskId ?? '',
+      e.jobId ?? '',
+      e.frame ?? '',
+      e.shapeId ?? '',
+      e.label ?? '',
+      e.payload ? JSON.stringify(e.payload) : '',
+    ]
+      .map(csvCell)
+      .join(',')
+  );
+  return `\uFEFF${header.map(csvCell).join(',')}\n${rows.join('\n')}`;
+}

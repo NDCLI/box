@@ -4,8 +4,10 @@ import {
   attributeDiffWithEvents,
   attributeDiffWithJobs,
   diffSnapshots,
+  enrichServerEvents,
   extractRawEvents,
   formatActivityCsv,
+  formatServerLogCsv,
   normalizeCvatEvent,
   parseEventsCsv,
   summarizeActivityByUser,
@@ -213,5 +215,28 @@ describe('overlapAttribution', () => {
     expect(csv).toContain('alice');
     expect(csv).toContain('101');
     expect(csv).toContain('10,20-50,60');
+  });
+
+  it('enriches server events with matching box metadata from dataset and exports server log CSV', () => {
+    const dataset = makeDataset(
+      [makeBox({ id: 'b5', serverShapeId: 777, label: 'person', xtl: 100, ytl: 120, xbr: 200, ybr: 320 })],
+      '43895',
+      'frame_43895.jpg'
+    );
+    const events: CvatEventRecord[] = [
+      { id: 'e1', scope: 'update:annotations', user: 'alice', timestamp: '2026-12-22T08:05:00Z', shapeId: 777 },
+      { id: 'e2', scope: 'load:job', user: 'bob', timestamp: '2026-12-22T08:00:00Z', jobId: 12 },
+    ];
+    const enriched = enrichServerEvents(events, dataset);
+    expect(enriched[0].frame).toBe(43895);
+    expect(enriched[0].label).toBe('person');
+    expect(enriched[0].matchedBox?.serverShapeId).toBe(777);
+    expect(enriched[0].isAnnotation).toBe(true);
+    expect(enriched[1].isAnnotation).toBe(false);
+
+    const csv = formatServerLogCsv(enriched);
+    expect(csv).toContain('update:annotations');
+    expect(csv).toContain('777');
+    expect(csv).toContain('person');
   });
 });
