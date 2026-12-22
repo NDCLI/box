@@ -574,12 +574,7 @@ pub fn cvat_path(request: &Value) -> Result<String, String> {
         } else if let Some(id) = task_id {
             params.push(format!("task_id={id}"));
         }
-        if let Some(p) = page {
-            if p > 1 {
-                params.push(format!("page={p}"));
-            }
-        }
-        return Ok(format!("/events?{}", params.join("&")));
+        return Ok(format!("/events?{}{page_query}", params.join("&")));
     }
 
     if let Some(job) = job_id {

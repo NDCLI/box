@@ -122,16 +122,20 @@ export function OverlapAttributionPanel({ currentDataset, cvatConnection }: Over
       setEventsError('Chưa có kết nối CVAT. Hãy mở Task/Job từ server trước.');
       return;
     }
-    const taskId = Number(taskIdInput) || undefined;
+    const taskId = Number(taskIdInput) || currentDataset?.cvatContext?.taskId || undefined;
     const jobId = Number(jobIdInput) || undefined;
     if (!taskId && !jobId) {
       setEventsError('Vui lòng nhập Task ID hoặc Job ID.');
       return;
     }
+    if (jobId && !taskId) {
+      setEventsError('Vui lòng nhập thêm Task ID khi tải lại theo Job ID.');
+      return;
+    }
     setLoadingServer(true);
     try {
-      const fresh = jobId
-        ? await loadCvatJobDataset(cvatConnection, jobId, taskId)
+      const fresh = jobId && taskId
+        ? await loadCvatJobDataset(cvatConnection, taskId, jobId)
         : await loadCvatTaskDataset(cvatConnection, taskId!);
       if (!beforeDataset) {
         setBeforeDataset(fresh);
