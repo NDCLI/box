@@ -567,6 +567,20 @@ pub fn cvat_path(request: &Value) -> Result<String, String> {
             ));
         }
     }
+    if resource == "events" {
+        let mut params = vec!["page_size=1000".to_string()];
+        if let Some(job) = job_id {
+            params.push(format!("job_id={job}"));
+        } else if let Some(id) = task_id {
+            params.push(format!("task_id={id}"));
+        }
+        if let Some(p) = page {
+            if p > 1 {
+                params.push(format!("page={p}"));
+            }
+        }
+        return Ok(format!("/events?{}", params.join("&")));
+    }
 
     if let Some(job) = job_id {
         match resource {

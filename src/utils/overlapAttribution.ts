@@ -368,6 +368,42 @@ export async function fetchCvatEvents(
   connection: CvatConnection,
   params: FetchCvatEventsParams
 ): Promise<CvatEventRecord[]> {
+  if (connection.mode === 'electron') {
+    const bridge = window.cvatDesktop;
+    if (!bridge) {
+      throw new Error('Không tìm thấy cầu nối desktop để tra cứu /api/events.');
+    }
+    const response = await bridge.request({
+      resource: 'events',
+      serverUrl: connection.serverUrl,
+      token: connection.token,
+      taskId: params.taskId,
+      jobId: params.jobId,
+      page: params.page,
+    });
+    if (response.status < 200 || response.status >= 300) {
+      const detail =
+        response.data && typeof response.data === 'object'
+          ? String(
+              (response.data as { detail?: unknown; message?: unknown }).detail ??
+                (response.data as { message?: unknown }).message ??
+                ''
+            )
+          : '';
+      if (response.status === 401 || response.status === 403) {
+        throw new Error('Token không có quyền đọc /api/events trên CVAT server.');
+      }
+      throw new Error(`CVAT /api/events trả về lỗi ${response.status}${detail ? `: ${detail}` : '.'}`);
+    }
+    const data = response.data;
+    const rawList = Array.isArray(data)
+      ? data
+      : data && typeof data === 'object' && Array.isArray((data as { results?: unknown }).results)
+        ? (data as { results: unknown[] }).results
+        : [];
+    return rawList.map(normalizeCvatEvent).filter((e): e is CvatEventRecord => e !== null);
+  }
+
   let url: string;
   const headers: Record<string, string> = {
     Accept: 'application/vnd.cvat+json, application/json',

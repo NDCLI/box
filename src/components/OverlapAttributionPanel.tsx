@@ -1,7 +1,6 @@
-import { useMemo, useState } from 'react';
-import { AlertTriangle, FileDiff, Search, Upload, UserCheck } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import { AlertTriangle, Camera, FileDiff, RefreshCw, Search, UserCheck } from 'lucide-react';
 import type { CVATDataset } from '../types';
-import { parseCVATXML } from '../utils/parser';
 import {
   attributeDiffWithEvents,
   diffSnapshots,
@@ -10,7 +9,11 @@ import {
   type OverlapDiffSummary,
   type OverlapDiffType,
 } from '../utils/overlapAttribution';
-import type { CvatConnection } from '../utils/cvatApi';
+import {
+  loadCvatJobDataset,
+  loadCvatTaskDataset,
+  type CvatConnection,
+} from '../utils/cvatApi';
 
 interface OverlapAttributionPanelProps {
   currentDataset?: CVATDataset | null;
@@ -39,16 +42,34 @@ const CONFIDENCE_LABEL: Record<string, string> = {
 };
 
 export function OverlapAttributionPanel({ currentDataset, cvatConnection }: OverlapAttributionPanelProps) {
-  const [beforeDataset, setBeforeDataset] = useState<CVATDataset | null>(null);
+  const [beforeDataset, setBeforeDataset] = useState<CVATDataset | null>(currentDataset ?? null);
   const [afterDataset, setAfterDataset] = useState<CVATDataset | null>(currentDataset ?? null);
+  const [beforeTime, setBeforeTime] = useState<string | null>(currentDataset ? new Date().toLocaleTimeString() : null);
+  const [afterTime, setAfterTime] = useState<string | null>(currentDataset ? new Date().toLocaleTimeString() : null);
   const [iouThreshold, setIouThreshold] = useState(50);
-  const [matchLabelOnly, setMatchLabelOnly] = useState(false);
+  const [matchLabelOnly, setMatchLabelOnly] = useState(true);
   const [filterType, setFilterType] = useState<'all' | OverlapDiffType>('all');
   const [events, setEvents] = useState<CvatEventRecord[]>([]);
   const [eventsError, setEventsError] = useState('');
   const [loadingEvents, setLoadingEvents] = useState(false);
+  const [loadingServer, setLoadingServer] = useState(false);
   const [taskIdInput, setTaskIdInput] = useState(currentDataset?.cvatContext?.taskId ? String(currentDataset.cvatContext.taskId) : '');
   const [jobIdInput, setJobIdInput] = useState(currentDataset?.cvatContext?.jobId ? String(currentDataset.cvatContext.jobId) : '');
+
+  useEffect(() => {
+    if (currentDataset && !beforeDataset) {
+      setBeforeDataset(currentDataset);
+      setAfterDataset(currentDataset);
+      setBeforeTime(new Date().toLocaleTimeString());
+      setAfterTime(new Date().toLocaleTimeString());
+    }
+    if (currentDataset?.cvatContext?.taskId && !taskIdInput) {
+      setTaskIdInput(String(currentDataset.cvatContext.taskId));
+    }
+    if (currentDataset?.cvatContext?.jobId && !jobIdInput) {
+      setJobIdInput(String(currentDataset.cvatContext.jobId));
+    }
+  }, [currentDataset, beforeDataset, taskIdInput, jobIdInput]);
 
   const diffSummary: OverlapDiffSummary | null = useMemo(() => {
     if (!beforeDataset || !afterDataset) return null;
@@ -65,18 +86,17 @@ export function OverlapAttributionPanel({ currentDataset, cvatConnection }: Over
     return diffSummary.items.filter((item) => item.type === filterType);
   }, [diffSummary, filterType]);
 
-  const handleUploadXml = async (file: File | undefined, target: 'before' | 'after') => {
-    if (!file) return;
-    const text = await file.text();
-    const parsed = parseCVATXML(text, file.name);
-    if (target === 'before') setBeforeDataset(parsed);
-    else setAfterDataset(parsed);
+  const handleCaptureBaseline = () => {
+    const source = afterDataset ?? currentDataset;
+    if (!source) return;
+    setBeforeDataset(source);
+    setBeforeTime(new Date().toLocaleTimeString());
   };
 
   const handleFetchEvents = async () => {
     setEventsError('');
     if (!cvatConnection) {
-      setEventsError('Chưa có kết nối CVAT để tra cứu /api/events.');
+      setEventsError('Chưa có kết nối CVAT. Hãy mở Task/Job từ server trước.');
       return;
     }
     const taskId = Number(taskIdInput) || undefined;
@@ -96,6 +116,40 @@ export function OverlapAttributionPanel({ currentDataset, cvatConnection }: Over
     }
   };
 
+  const handleRefreshFromServer = async () => {
+    setEventsError('');
+    if (!cvatConnection) {
+      setEventsError('Chưa có kết nối CVAT. Hãy mở Task/Job từ server trước.');
+      return;
+    }
+    const taskId = Number(taskIdInput) || undefined;
+    const jobId = Number(jobIdInput) || undefined;
+    if (!taskId && !jobId) {
+      setEventsError('Vui lòng nhập Task ID hoặc Job ID.');
+      return;
+    }
+    setLoadingServer(true);
+    try {
+      const fresh = jobId
+        ? await loadCvatJobDataset(cvatConnection, jobId, taskId)
+        : await loadCvatTaskDataset(cvatConnection, taskId!);
+      if (!beforeDataset) {
+        setBeforeDataset(fresh);
+        setBeforeTime(new Date().toLocaleTimeString());
+      }
+      setAfterDataset(fresh);
+      setAfterTime(new Date().toLocaleTimeString());
+
+      // Tự động tra cứu /api/events kèm theo
+      const ev = await fetchCvatEvents(cvatConnection, { taskId, jobId });
+      setEvents(ev);
+    } catch (error) {
+      setEventsError(error instanceof Error ? error.message : 'Không thể tải dữ liệu trực tiếp từ CVAT server.');
+    } finally {
+      setLoadingServer(false);
+    }
+  };
+
   return (
     <div className="space-y-4 rounded-xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-700 dark:bg-slate-900">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -109,36 +163,46 @@ export function OverlapAttributionPanel({ currentDataset, cvatConnection }: Over
           </span>
         </div>
         <p className="text-xs text-slate-500 dark:text-slate-400">
-          Snapshot Diff + đối chiếu IoU/frame + tra cứu /api/events
+          Dữ liệu trực tiếp từ CVAT Server (Snapshot Diff + IoU/frame + /api/events)
         </p>
       </div>
 
       <div className="grid gap-3 md:grid-cols-2">
-        <label className="flex cursor-pointer items-center justify-between rounded-lg border border-dashed border-slate-300 p-3 text-sm hover:border-indigo-400 dark:border-slate-600">
-          <span className="flex items-center gap-2 text-slate-700 dark:text-slate-200">
-            <Upload className="h-4 w-4 text-slate-400" />
-            {beforeDataset ? `Before: ${beforeDataset.filename}` : 'Chọn snapshot XML trước (Before)'}
-          </span>
-          <input
-            type="file"
-            accept=".xml"
-            className="hidden"
-            onChange={(e) => void handleUploadXml(e.target.files?.[0], 'before')}
-          />
-        </label>
+        <div className="flex items-center justify-between rounded-lg border border-slate-200 bg-slate-50 px-3 py-2.5 text-xs dark:border-slate-700 dark:bg-slate-800/50">
+          <div>
+            <div className="font-semibold text-slate-700 dark:text-slate-200">Snapshot trước (Baseline)</div>
+            <div className="text-slate-500 dark:text-slate-400">
+              {beforeDataset ? `${beforeDataset.filename}${beforeTime ? ` • ${beforeTime}` : ''}` : 'Chưa có snapshot'}
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={handleCaptureBaseline}
+            disabled={!afterDataset && !currentDataset}
+            className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-50 dark:border-slate-600 dark:bg-slate-900 dark:text-slate-200"
+          >
+            <Camera className="h-3.5 w-3.5" />
+            Lưu làm mốc
+          </button>
+        </div>
 
-        <label className="flex cursor-pointer items-center justify-between rounded-lg border border-dashed border-slate-300 p-3 text-sm hover:border-indigo-400 dark:border-slate-600">
-          <span className="flex items-center gap-2 text-slate-700 dark:text-slate-200">
-            <Upload className="h-4 w-4 text-slate-400" />
-            {afterDataset ? `After: ${afterDataset.filename}` : 'Chọn snapshot XML sau (After)'}
-          </span>
-          <input
-            type="file"
-            accept=".xml"
-            className="hidden"
-            onChange={(e) => void handleUploadXml(e.target.files?.[0], 'after')}
-          />
-        </label>
+        <div className="flex items-center justify-between rounded-lg border border-slate-200 bg-slate-50 px-3 py-2.5 text-xs dark:border-slate-700 dark:bg-slate-800/50">
+          <div>
+            <div className="font-semibold text-slate-700 dark:text-slate-200">Dữ liệu hiện tại (Live Server)</div>
+            <div className="text-slate-500 dark:text-slate-400">
+              {afterDataset ? `${afterDataset.filename}${afterTime ? ` • ${afterTime}` : ''}` : 'Chưa tải dữ liệu'}
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => void handleRefreshFromServer()}
+            disabled={loadingServer}
+            className="inline-flex items-center gap-1 rounded-md bg-indigo-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-indigo-700 disabled:opacity-50"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${loadingServer ? 'animate-spin' : ''}`} />
+            {loadingServer ? 'Đang tải...' : 'Tải mới & So sánh'}
+          </button>
+        </div>
       </div>
 
       <div className="flex flex-wrap items-center gap-4 text-sm">
@@ -183,7 +247,7 @@ export function OverlapAttributionPanel({ currentDataset, cvatConnection }: Over
             type="button"
             onClick={() => void handleFetchEvents()}
             disabled={loadingEvents}
-            className="inline-flex items-center gap-1.5 rounded-md bg-indigo-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-indigo-700 disabled:opacity-50"
+            className="inline-flex items-center gap-1.5 rounded-md bg-slate-700 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-50"
           >
             <Search className="h-3.5 w-3.5" />
             {loadingEvents ? 'Đang tra cứu...' : 'Tra cứu /api/events'}
@@ -226,7 +290,7 @@ export function OverlapAttributionPanel({ currentDataset, cvatConnection }: Over
             </div>
           </div>
 
-          <div className="flex flex-wrap gap-1.5">
+          <div className="flex flex-wrap items-center gap-1.5">
             {(['all', 'overwritten', 'modified', 'added', 'removed'] as const).map((key) => (
               <button
                 key={key}
@@ -241,6 +305,9 @@ export function OverlapAttributionPanel({ currentDataset, cvatConnection }: Over
                 {key === 'all' ? `Tất cả (${diffSummary.totalDiffs})` : TYPE_LABEL[key]}
               </button>
             ))}
+            <span className="ml-auto text-xs text-slate-500">
+              Đã tải {events.length} event từ server
+            </span>
           </div>
 
           <div className="max-h-80 overflow-auto rounded-lg border border-slate-200 dark:border-slate-700">
@@ -277,7 +344,7 @@ export function OverlapAttributionPanel({ currentDataset, cvatConnection }: Over
                 {filteredItems.length === 0 && (
                   <tr>
                     <td colSpan={7} className="px-3 py-6 text-center text-slate-500">
-                      Không có thay đổi nào khớp bộ lọc.
+                      Chưa có thay đổi giữa mốc Snapshot và dữ liệu hiện tại.
                     </td>
                   </tr>
                 )}

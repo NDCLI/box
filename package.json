@@ -3,7 +3,7 @@
   "description": "Read CVAT annotations, count bounding boxes, and inspect duplicate boxes.",
   "productName": "CVAT Tools",
   "private": true,
-  "version": "1.2.87",
+  "version": "1.2.88",
   "type": "module",
   "scripts": {
     "dev": "vite --port=3000 --host=0.0.0.0",

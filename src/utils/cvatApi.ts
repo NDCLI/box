@@ -18,7 +18,7 @@ export interface ElectronCvatConnection extends Omit<DirectCvatConnection, 'mode
 
 export type CvatConnection = DirectCvatConnection | VercelCvatConnection | ElectronCvatConnection;
 
-type CvatResource = 'meta' | 'tasks' | 'task' | 'annotations' | 'taskAnnotationsCreate' | 'taskAnnotationsUpdate' | 'taskAnnotationsDelete' | 'frame' | 'jobs' | 'job' | 'jobMeta' | 'jobIssues' | 'jobAnnotations' | 'jobAnnotationsCreate' | 'jobAnnotationsUpdate' | 'jobAnnotationsDelete' | 'jobFrame' | 'labels' | 'issues' | 'issueComments';
+type CvatResource = 'meta' | 'tasks' | 'task' | 'annotations' | 'taskAnnotationsCreate' | 'taskAnnotationsUpdate' | 'taskAnnotationsDelete' | 'frame' | 'jobs' | 'job' | 'jobMeta' | 'jobIssues' | 'jobAnnotations' | 'jobAnnotationsCreate' | 'jobAnnotationsUpdate' | 'jobAnnotationsDelete' | 'jobFrame' | 'labels' | 'issues' | 'issueComments' | 'events';
 
 interface DesktopCvatResponse {
   status: number;
