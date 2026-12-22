@@ -74,7 +74,7 @@ declare global {
       installUpdate?: () => Promise<{ message?: string; available?: boolean }>;
       onUpdateProgress?: (callback: (progress: { percent: number; phase: 'download' | 'prepare' | 'restart' }) => void) => () => void;
       onUpdateAvailable?: (callback: (update: { version: string }) => void) => () => void;
-      request: (request: { resource: CvatResource; serverUrl: string; token: string; taskId?: number; jobId?: number; frameId?: string; issueId?: number; page?: number; method?: 'GET' | 'PATCH'; body?: unknown }) => Promise<DesktopCvatResponse>;
+      request: (request: { resource: CvatResource; serverUrl: string; token: string; taskId?: number; jobId?: number; frameId?: string; issueId?: number; page?: number; queryId?: string; action?: string; method?: 'GET' | 'PATCH'; body?: unknown }) => Promise<DesktopCvatResponse>;
       getStoredToken: (serverUrl?: string) => Promise<string | null>;
       saveToken: (token: string, serverUrl?: string) => Promise<void>;
       hasDefaultToken: () => Promise<boolean>;

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { CVATBox, CVATDataset } from '../../types';
 import {
   attributeDiffWithEvents,
+  attributeDiffWithJobs,
   diffSnapshots,
   extractRawEvents,
   normalizeCvatEvent,
@@ -146,5 +147,23 @@ describe('overlapAttribution', () => {
     const attributed = attributeDiffWithEvents(diff, extracted);
     expect(attributed.items[0].suspectedUser).toBe('hoa_annotator');
     expect(attributed.items[0].confidence).toBe('high');
+  });
+
+  it('falls back to job assignee when no /api/events match exists for a frame', () => {
+    const before = makeDataset([], '43895', 'frame_43895.jpg');
+    const after = makeDataset([
+      makeBox({ id: 'b10', serverShapeId: 1000, label: 'person', xtl: 10, ytl: 10, xbr: 50, ybr: 100 }),
+    ], '43895', 'frame_43895.jpg');
+
+    const diff = diffSnapshots(before, after);
+    const attributed = attributeDiffWithJobs(diff, [
+      { id: 12, start_frame: 43800, stop_frame: 43900, assignee: { username: 'nguyen_van_a' } },
+      { id: 13, start_frame: 43901, stop_frame: 44000, assignee: { username: 'other_user' } },
+    ]);
+
+    expect(attributed.attributed).toBe(1);
+    expect(attributed.items[0].suspectedUser).toBe('nguyen_van_a');
+    expect(attributed.items[0].confidence).toBe('assignee');
+    expect(attributed.items[0].reason).toContain('Job #12');
   });
 });

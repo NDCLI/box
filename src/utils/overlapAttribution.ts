@@ -1,10 +1,25 @@
 import type { CVATBox, CVATDataset, CVATFrameData } from '../types';
-import type { CvatConnection } from './cvatApi';
+import type { CvatConnection, CvatJobSummary } from './cvatApi';
 import { calculateIoU } from './parser';
 
 export type OverlapDiffType = 'overwritten' | 'modified' | 'added' | 'removed';
 
-export type AttributionConfidence = 'high' | 'medium' | 'low' | 'unknown';
+export type AttributionConfidence = 'high' | 'medium' | 'low' | 'assignee' | 'unknown';
+
+export interface CvatEventsDiagnostics {
+  status: number;
+  format: 'csv' | 'json' | 'empty' | 'text' | 'async';
+  rawCount: number;
+  withUserCount: number;
+  scopes: string[];
+  queryId?: string;
+  preview: string;
+}
+
+export interface CvatEventsResult {
+  events: CvatEventRecord[];
+  diagnostics: CvatEventsDiagnostics;
+}
 
 export interface CvatEventRecord {
   id?: number | string;
@@ -63,6 +78,8 @@ export interface FetchCvatEventsParams {
   from?: string;
   to?: string;
   page?: number;
+  queryId?: string;
+  action?: string;
 }
 
 export function parseFrameNumber(frameId: string, frameName?: string): number | null {
@@ -482,13 +499,48 @@ export function normalizeCvatEvent(raw: unknown): CvatEventRecord | null {
   };
 }
 
-/**
- * Fetches events from CVAT /api/events endpoint (direct, Electron/Tauri, or Vercel proxy).
- */
-export async function fetchCvatEvents(
+function detectEventsFormat(data: unknown): CvatEventsDiagnostics['format'] {
+  if (data === null || data === undefined) return 'empty';
+  if (Array.isArray(data)) return 'json';
+  if (typeof data === 'object') return 'json';
+  if (typeof data === 'string') {
+    const trimmed = data.trim();
+    if (!trimmed) return 'empty';
+    if (trimmed.startsWith('[') || trimmed.startsWith('{')) return 'json';
+    if (trimmed.includes(',') && (trimmed.includes('\n') || trimmed.includes('\r'))) return 'csv';
+    return 'text';
+  }
+  return 'text';
+}
+
+function buildPreview(data: unknown): string {
+  if (data === null || data === undefined) return '(empty)';
+  const text = typeof data === 'string' ? data : JSON.stringify(data);
+  const trimmed = text.trim();
+  if (!trimmed) return '(empty)';
+  return trimmed.length > 400 ? `${trimmed.slice(0, 400)}…` : trimmed;
+}
+
+function extractQueryId(data: unknown): string | undefined {
+  let obj: unknown = data;
+  if (typeof data === 'string' && data.trim().startsWith('{')) {
+    try {
+      obj = JSON.parse(data);
+    } catch {
+      return undefined;
+    }
+  }
+  if (!obj || typeof obj !== 'object') return undefined;
+  const rec = obj as Record<string, unknown>;
+  if (typeof rec.query_id === 'string' && rec.query_id.trim()) return rec.query_id.trim();
+  if (typeof rec.rq_id === 'string' && rec.rq_id.trim()) return rec.rq_id.trim();
+  return undefined;
+}
+
+async function rawFetchEventsOnce(
   connection: CvatConnection,
   params: FetchCvatEventsParams
-): Promise<CvatEventRecord[]> {
+): Promise<{ status: number; data: unknown }> {
   if (connection.mode === 'electron') {
     const bridge = window.cvatDesktop;
     if (!bridge) {
@@ -501,22 +553,10 @@ export async function fetchCvatEvents(
       taskId: params.taskId,
       jobId: params.jobId,
       page: params.page,
+      queryId: params.queryId,
+      action: params.action,
     });
-    if (response.status < 200 || response.status >= 300) {
-      const detail =
-        response.data && typeof response.data === 'object'
-          ? String(
-              (response.data as { detail?: unknown; message?: unknown }).detail ??
-                (response.data as { message?: unknown }).message ??
-                ''
-            )
-          : '';
-      if (response.status === 401 || response.status === 403) {
-        throw new Error('Token không có quyền đọc /api/events trên CVAT server.');
-      }
-      throw new Error(`CVAT /api/events trả về lỗi ${response.status}${detail ? `: ${detail}` : '.'}`);
-    }
-    return extractRawEvents(response.data).map(normalizeCvatEvent).filter((e): e is CvatEventRecord => e !== null);
+    return { status: response.status, data: response.data };
   }
 
   let url: string;
@@ -545,21 +585,110 @@ export async function fetchCvatEvents(
     if (params.from) query.set('from', params.from);
     if (params.to) query.set('to', params.to);
     if (params.page && params.page > 1) query.set('page', String(params.page));
+    if (params.queryId) query.set('query_id', params.queryId);
+    if (params.action) query.set('action', params.action);
     const qs = query.toString();
     url = `${apiBase}/events${qs ? `?${qs}` : ''}`;
     headers.Authorization = `Bearer ${connection.token.trim()}`;
   }
 
   const response = await fetch(url, { headers });
-  if (!response.ok) {
-    if (response.status === 401 || response.status === 403) {
+  const text = await response.text();
+  return { status: response.status, data: text };
+}
+
+/**
+ * Fetches events from CVAT /api/events with full diagnostics and automatic
+ * polling when CVAT returns an async query_id (HTTP 202).
+ */
+export async function fetchCvatEventsWithDiagnostics(
+  connection: CvatConnection,
+  params: FetchCvatEventsParams
+): Promise<CvatEventsResult> {
+  let { status, data } = await rawFetchEventsOnce(connection, params);
+
+  if (status < 200 || status >= 300) {
+    const detail =
+      data && typeof data === 'object'
+        ? String(
+            (data as { detail?: unknown; message?: unknown }).detail ??
+              (data as { message?: unknown }).message ??
+              ''
+          )
+        : typeof data === 'string' && data.trim().length > 0 && data.trim().length < 200
+          ? data.trim()
+          : '';
+    if (status === 401 || status === 403) {
       throw new Error('Token không có quyền đọc /api/events trên CVAT server.');
     }
-    throw new Error(`CVAT /api/events trả về lỗi ${response.status}.`);
+    throw new Error(`CVAT /api/events trả về lỗi ${status}${detail ? `: ${detail}` : '.'}`);
   }
 
-  const text = await response.text();
-  return extractRawEvents(text).map(normalizeCvatEvent).filter((e): e is CvatEventRecord => e !== null);
+  let queryId = extractQueryId(data);
+  let events = extractRawEvents(data).map(normalizeCvatEvent).filter((e): e is CvatEventRecord => e !== null);
+
+  // If CVAT returned async 202 / query_id without rows, poll briefly with query_id (+ action=download)
+  if (events.length === 0 && queryId) {
+    for (let attempt = 0; attempt < 4; attempt++) {
+      await new Promise((resolve) => setTimeout(resolve, 600));
+      const next = await rawFetchEventsOnce(connection, {
+        ...params,
+        queryId,
+        action: attempt >= 1 ? 'download' : undefined,
+      });
+      status = next.status;
+      data = next.data;
+      if (status === 200) {
+        const parsed = extractRawEvents(data).map(normalizeCvatEvent).filter((e): e is CvatEventRecord => e !== null);
+        if (parsed.length > 0) {
+          events = parsed;
+          break;
+        }
+      }
+      const nextQid = extractQueryId(data);
+      if (nextQid) queryId = nextQid;
+    }
+  }
+
+  // Fallback: if still empty and no queryId, try explicit action=download once on desktop/direct
+  if (events.length === 0 && !params.action && !queryId && connection.mode !== 'vercel') {
+    const dl = await rawFetchEventsOnce(connection, { ...params, action: 'download' });
+    if (dl.status >= 200 && dl.status < 300) {
+      const parsed = extractRawEvents(dl.data).map(normalizeCvatEvent).filter((e): e is CvatEventRecord => e !== null);
+      if (parsed.length > 0) {
+        status = dl.status;
+        data = dl.data;
+        events = parsed;
+      }
+    }
+  }
+
+  const scopes = Array.from(new Set(events.map((e) => e.scope).filter((s): s is string => Boolean(s)))).slice(0, 12);
+  const format = events.length === 0 && queryId ? 'async' : detectEventsFormat(data);
+
+  return {
+    events,
+    diagnostics: {
+      status,
+      format,
+      rawCount: events.length,
+      withUserCount: events.filter((e) => Boolean(e.user)).length,
+      scopes,
+      queryId,
+      preview: buildPreview(data),
+    },
+  };
+}
+
+/**
+ * Fetches events from CVAT /api/events endpoint (direct, Electron/Tauri, or Vercel proxy).
+ */
+export async function fetchCvatEvents(
+  connection: CvatConnection,
+  params: FetchCvatEventsParams
+): Promise<CvatEventRecord[]> {
+  const { events } = await fetchCvatEventsWithDiagnostics(connection, params);
+  return events;
 }
 
 /**
@@ -629,5 +758,35 @@ export function attributeDiffWithEvents(
     return item;
   });
 
+  return summarizeDiffItems(updated);
+}
+
+/**
+ * Fallback attribution using CVAT job assignees when /api/events does not
+ * contain a matching event for a given frame.
+ */
+export function attributeDiffWithJobs(
+  summary: OverlapDiffSummary,
+  jobs: CvatJobSummary[]
+): OverlapDiffSummary {
+  if (jobs.length === 0) return summary;
+  const updated = summary.items.map((item) => {
+    if (item.suspectedUser || item.frameNumber === null) return item;
+    const ownerJob = jobs.find(
+      (job) =>
+        typeof job.start_frame === 'number' &&
+        typeof job.stop_frame === 'number' &&
+        item.frameNumber! >= job.start_frame &&
+        item.frameNumber! <= job.stop_frame &&
+        job.assignee?.username
+    );
+    if (!ownerJob?.assignee?.username) return item;
+    return {
+      ...item,
+      suspectedUser: ownerJob.assignee.username,
+      confidence: 'assignee' as const,
+      reason: `${item.reason} (Job #${ownerJob.id})`,
+    };
+  });
   return summarizeDiffItems(updated);
 }

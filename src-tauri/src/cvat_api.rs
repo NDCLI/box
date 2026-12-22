@@ -574,6 +574,21 @@ pub fn cvat_path(request: &Value) -> Result<String, String> {
         } else if let Some(id) = task_id {
             params.push(format!("task_id={id}"));
         }
+        if let Some(qid) = request.get("queryId").and_then(Value::as_str) {
+            let clean: String = qid
+                .trim()
+                .chars()
+                .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+                .collect();
+            if !clean.is_empty() {
+                params.push(format!("query_id={clean}"));
+            }
+        }
+        if let Some(action) = request.get("action").and_then(Value::as_str) {
+            if action == "download" {
+                params.push("action=download".to_string());
+            }
+        }
         return if params.is_empty() {
             Ok("/events".to_string())
         } else {

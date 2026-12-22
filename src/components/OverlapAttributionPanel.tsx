@@ -1,18 +1,22 @@
 import { useEffect, useMemo, useState } from 'react';
-import { AlertTriangle, Camera, FileDiff, RefreshCw, Search, UserCheck } from 'lucide-react';
+import { AlertTriangle, Camera, ChevronDown, ChevronUp, FileDiff, RefreshCw, Search, UserCheck } from 'lucide-react';
 import type { CVATDataset } from '../types';
 import {
   attributeDiffWithEvents,
+  attributeDiffWithJobs,
   diffSnapshots,
-  fetchCvatEvents,
+  fetchCvatEventsWithDiagnostics,
   type CvatEventRecord,
+  type CvatEventsDiagnostics,
   type OverlapDiffSummary,
   type OverlapDiffType,
 } from '../utils/overlapAttribution';
 import {
+  listCvatJobs,
   loadCvatJobDataset,
   loadCvatTaskDataset,
   type CvatConnection,
+  type CvatJobSummary,
 } from '../utils/cvatApi';
 
 interface OverlapAttributionPanelProps {
@@ -38,6 +42,7 @@ const CONFIDENCE_LABEL: Record<string, string> = {
   high: 'Cao (Shape ID)',
   medium: 'Trung bình (Frame)',
   low: 'Thấp (Task/Job)',
+  assignee: 'Job Assignee',
   unknown: 'Chưa đối chiếu',
 };
 
@@ -50,6 +55,9 @@ export function OverlapAttributionPanel({ currentDataset, cvatConnection }: Over
   const [matchLabelOnly, setMatchLabelOnly] = useState(true);
   const [filterType, setFilterType] = useState<'all' | OverlapDiffType>('all');
   const [events, setEvents] = useState<CvatEventRecord[]>([]);
+  const [jobs, setJobs] = useState<CvatJobSummary[]>([]);
+  const [diagnostics, setDiagnostics] = useState<CvatEventsDiagnostics | null>(null);
+  const [showDiagnostics, setShowDiagnostics] = useState(false);
   const [eventsError, setEventsError] = useState('');
   const [loadingEvents, setLoadingEvents] = useState(false);
   const [loadingServer, setLoadingServer] = useState(false);
@@ -73,18 +81,45 @@ export function OverlapAttributionPanel({ currentDataset, cvatConnection }: Over
 
   const diffSummary: OverlapDiffSummary | null = useMemo(() => {
     if (!beforeDataset || !afterDataset) return null;
-    const raw = diffSnapshots(beforeDataset, afterDataset, {
+    let summary = diffSnapshots(beforeDataset, afterDataset, {
       iouThreshold: iouThreshold / 100,
       matchLabelOnly,
     });
-    return events.length > 0 ? attributeDiffWithEvents(raw, events) : raw;
-  }, [beforeDataset, afterDataset, iouThreshold, matchLabelOnly, events]);
+    if (events.length > 0) summary = attributeDiffWithEvents(summary, events);
+    if (jobs.length > 0) summary = attributeDiffWithJobs(summary, jobs);
+    return summary;
+  }, [beforeDataset, afterDataset, iouThreshold, matchLabelOnly, events, jobs]);
 
   const filteredItems = useMemo(() => {
     if (!diffSummary) return [];
     if (filterType === 'all') return diffSummary.items;
     return diffSummary.items.filter((item) => item.type === filterType);
   }, [diffSummary, filterType]);
+
+  const loadAttributionSources = async (taskId?: number, jobId?: number) => {
+    if (!cvatConnection) return;
+    const errors: string[] = [];
+
+    const jobsPromise = taskId
+      ? listCvatJobs(cvatConnection, taskId).catch((err) => {
+          errors.push(err instanceof Error ? err.message : 'Không tải được danh sách job.');
+          return [] as CvatJobSummary[];
+        })
+      : Promise.resolve([] as CvatJobSummary[]);
+
+    const eventsPromise = fetchCvatEventsWithDiagnostics(cvatConnection, { taskId, jobId }).catch((err) => {
+      errors.push(err instanceof Error ? err.message : 'Không thể tải /api/events.');
+      return null;
+    });
+
+    const [loadedJobs, eventsResult] = await Promise.all([jobsPromise, eventsPromise]);
+    setJobs(loadedJobs);
+    if (eventsResult) {
+      setEvents(eventsResult.events);
+      setDiagnostics(eventsResult.diagnostics);
+    }
+    setEventsError(errors.join(' '));
+  };
 
   const handleCaptureBaseline = () => {
     const source = afterDataset ?? currentDataset;
@@ -99,18 +134,15 @@ export function OverlapAttributionPanel({ currentDataset, cvatConnection }: Over
       setEventsError('Chưa có kết nối CVAT. Hãy mở Task/Job từ server trước.');
       return;
     }
-    const taskId = Number(taskIdInput) || undefined;
+    const taskId = Number(taskIdInput) || currentDataset?.cvatContext?.taskId || undefined;
     const jobId = Number(jobIdInput) || undefined;
     if (!taskId && !jobId) {
-      setEventsError('Vui lòng nhập Task ID hoặc Job ID để tra cứu /api/events.');
+      setEventsError('Vui lòng nhập Task ID hoặc Job ID để tra cứu.');
       return;
     }
     setLoadingEvents(true);
     try {
-      const result = await fetchCvatEvents(cvatConnection, { taskId, jobId });
-      setEvents(result);
-    } catch (error) {
-      setEventsError(error instanceof Error ? error.message : 'Không thể tải /api/events.');
+      await loadAttributionSources(taskId, jobId);
     } finally {
       setLoadingEvents(false);
     }
@@ -144,9 +176,7 @@ export function OverlapAttributionPanel({ currentDataset, cvatConnection }: Over
       setAfterDataset(fresh);
       setAfterTime(new Date().toLocaleTimeString());
 
-      // Tự động tra cứu /api/events kèm theo
-      const ev = await fetchCvatEvents(cvatConnection, { taskId, jobId });
-      setEvents(ev);
+      await loadAttributionSources(taskId, jobId);
     } catch (error) {
       setEventsError(error instanceof Error ? error.message : 'Không thể tải dữ liệu trực tiếp từ CVAT server.');
     } finally {
@@ -167,7 +197,7 @@ export function OverlapAttributionPanel({ currentDataset, cvatConnection }: Over
           </span>
         </div>
         <p className="text-xs text-slate-500 dark:text-slate-400">
-          Dữ liệu trực tiếp từ CVAT Server (Snapshot Diff + IoU/frame + /api/events)
+          Dữ liệu trực tiếp từ CVAT Server (Snapshot Diff + IoU/frame + /api/events + Job Assignee)
         </p>
       </div>
 
@@ -266,6 +296,37 @@ export function OverlapAttributionPanel({ currentDataset, cvatConnection }: Over
         </div>
       )}
 
+      {diagnostics && (
+        <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-800/40">
+          <div className="flex flex-wrap items-center gap-3">
+            <span className="font-mono text-slate-700 dark:text-slate-200">
+              /api/events: HTTP {diagnostics.status} • {diagnostics.format.toUpperCase()} • {diagnostics.rawCount} event ({diagnostics.withUserCount} có User) • {jobs.length} job
+            </span>
+            <button
+              type="button"
+              onClick={() => setShowDiagnostics((v) => !v)}
+              className="ml-auto inline-flex items-center gap-1 text-indigo-600 hover:underline dark:text-indigo-400"
+            >
+              {showDiagnostics ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
+              {showDiagnostics ? 'Ẩn phản hồi gốc' : 'Xem phản hồi gốc'}
+            </button>
+          </div>
+          {showDiagnostics && (
+            <div className="mt-2 space-y-1.5 border-t border-slate-200 pt-2 dark:border-slate-700">
+              {diagnostics.queryId && (
+                <div className="text-slate-500">query_id: <span className="font-mono">{diagnostics.queryId}</span></div>
+              )}
+              {diagnostics.scopes.length > 0 && (
+                <div className="text-slate-500">Scopes: <span className="font-mono">{diagnostics.scopes.join(', ')}</span></div>
+              )}
+              <pre className="max-h-40 overflow-auto whitespace-pre-wrap break-all rounded bg-slate-900 p-2 font-mono text-[11px] text-slate-100">
+                {diagnostics.preview}
+              </pre>
+            </div>
+          )}
+        </div>
+      )}
+
       {diffSummary && (
         <>
           <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
@@ -309,9 +370,6 @@ export function OverlapAttributionPanel({ currentDataset, cvatConnection }: Over
                 {key === 'all' ? `Tất cả (${diffSummary.totalDiffs})` : TYPE_LABEL[key]}
               </button>
             ))}
-            <span className="ml-auto text-xs text-slate-500">
-              Đã tải {events.length} event từ server ({events.filter((e) => e.user).length} có User)
-            </span>
           </div>
 
           <div className="max-h-80 overflow-auto rounded-lg border border-slate-200 dark:border-slate-700">
