@@ -547,23 +547,20 @@ export default function ViewerPage(props) {
     }
     return indices
   })
-  function jumpToNearestIssueFrame() {
+  function jumpToIssueFrame(direction) {
     const indices = issueFrameIndices()
     if (indices.length === 0) return
     const cur = viewerIndex()
-    // Prefer next frame after current, otherwise wrap to first; if multiple, pick nearest by distance
-    let best = indices[0]
-    let bestDist = Infinity
-    for (const idx of indices) {
-      if (idx === cur) continue
-      const d = Math.abs(idx - cur)
-      if (d < bestDist) {
-        bestDist = d
-        best = idx
-      }
+    let target = indices[0]
+    if (direction === 'prev') {
+      const prev = indices.filter((idx) => idx < cur)
+      target = prev.length > 0 ? prev[prev.length - 1] : indices[indices.length - 1]
+    } else {
+      const next = indices.filter((idx) => idx > cur)
+      target = next.length > 0 ? next[0] : indices[0]
     }
-    setViewerIndex(best)
-    setDisplayedViewerIndex(best)
+    setViewerIndex(target)
+    setDisplayedViewerIndex(target)
     setActiveIssueId(null)
     if (!showIssues()) {
       setShowIssues(true)
@@ -4983,30 +4980,44 @@ export default function ViewerPage(props) {
                 </div>
 
                 <div class="viewer-toolbar-actions">
-                  <button
-                    type="button"
-                    class={`viewer-sort-btn viewer-issues-btn ${showIssues() ? 'active' : ''}`}
-                    onClick={() => {
-                      const next = !showIssues()
-                      setShowIssues(next)
-                      if (!next) setActiveIssueId(null)
-                      try { localStorage.setItem('viewer-show-issues', String(next)) } catch { /* ignore */ }
-                    }}
-                    title={showIssues() ? 'Ẩn ghim issue trên ảnh' : 'Hiện ghim issue trên ảnh'}
-                    aria-pressed={showIssues()}
-                  >
-                    {currentFrameIssues().length > 0 ? `Issues (${currentFrameIssues().length})` : 'Issues'}
-                  </button>
-                  <Show when={issueFrameIndices().length > 0}>
+                  <div class="viewer-issue-nav-group" role="group" aria-label="Điều hướng Issue">
+                    <Show when={issueFrameIndices().length > 0}>
+                      <button
+                        type="button"
+                        class="viewer-sort-btn viewer-issue-step-btn"
+                        onClick={() => jumpToIssueFrame('prev')}
+                        title="Frame có issue trước đó"
+                        aria-label="Frame có issue trước đó"
+                      >
+                        ‹
+                      </button>
+                    </Show>
                     <button
                       type="button"
-                      class="viewer-sort-btn viewer-issue-jump-btn"
-                      onClick={() => jumpToNearestIssueFrame()}
-                      title={`Di chuyển nhanh tới frame gần nhất có issue (${issueFrameIndices().length} frame)`}
+                      class={`viewer-sort-btn viewer-issues-btn ${showIssues() ? 'active' : ''}`}
+                      onClick={() => {
+                        const next = !showIssues()
+                        setShowIssues(next)
+                        if (!next) setActiveIssueId(null)
+                        try { localStorage.setItem('viewer-show-issues', String(next)) } catch { /* ignore */ }
+                      }}
+                      title={showIssues() ? 'Ẩn ghim issue trên ảnh' : 'Hiện ghim issue trên ảnh'}
+                      aria-pressed={showIssues()}
                     >
-                      {`→ Issue (${issueFrameIndices().length})`}
+                      {currentFrameIssues().length > 0 ? `Issues (${currentFrameIssues().length})` : 'Issues'}
                     </button>
-                  </Show>
+                    <Show when={issueFrameIndices().length > 0}>
+                      <button
+                        type="button"
+                        class="viewer-sort-btn viewer-issue-step-btn"
+                        onClick={() => jumpToIssueFrame('next')}
+                        title={`Frame có issue tiếp theo (${issueFrameIndices().length} frame)`}
+                        aria-label="Frame có issue tiếp theo"
+                      >
+                        ›
+                      </button>
+                    </Show>
+                  </div>
                   <span
                     class={`viewer-load-status viewer-load-status-${imageLoadState()}`}
                     role="status"
