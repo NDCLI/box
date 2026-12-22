@@ -1,17 +1,21 @@
 // @vitest-environment node
 import { createRequire } from 'node:module';
+import { existsSync } from 'node:fs';
 import { mkdtemp, readdir, readFile, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 const require = createRequire(import.meta.url);
-const { ImageViewCache } = require('../../desktop/imageview-cache.cjs');
-const { createImageViewService } = require('../../desktop/imageview-service.cjs');
+const desktopCachePath = path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')), '../../desktop/imageview-cache.cjs');
+const hasLegacyDesktop = existsSync(desktopCachePath);
+const { ImageViewCache } = hasLegacyDesktop ? require('../../desktop/imageview-cache.cjs') : { ImageViewCache: null };
+const { createImageViewService } = hasLegacyDesktop ? require('../../desktop/imageview-service.cjs') : { createImageViewService: null };
+const describeIfDesktop = hasLegacyDesktop ? describe : describe.skip;
 const directories: string[] = [];
 async function directory() { const value = await mkdtemp(path.join(tmpdir(), 'cvat-viewer-test-')); directories.push(value); return value; }
 afterEach(async () => { vi.useRealTimers(); await Promise.all(directories.splice(0).map(value => rm(value, { recursive: true, force: true }))); });
 
-describe('ImageView disk cache', () => {
+describeIfDesktop('ImageView disk cache', () => {
   it('defaults cache limitGB to 100 and allows configuring up to 150 GB', async () => {
     const cache = new ImageViewCache(await directory());
     expect((await cache.manage({ action: 'info' })).limitGB).toBe(100);

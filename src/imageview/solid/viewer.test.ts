@@ -1912,6 +1912,7 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
 
     // Move mouse away and press '2' -> updates draw label to 'person'
     stage.dispatchEvent(new MouseEvent('mousemove', { clientX: 190, clientY: 190, bubbles: true, composed: true }));
+    stage.dispatchEvent(new MouseEvent('mouseleave', { bubbles: true, composed: true }));
     await flush();
     window.dispatchEvent(new KeyboardEvent('keydown', { key: '2', bubbles: true, composed: true }));
     await flush();
