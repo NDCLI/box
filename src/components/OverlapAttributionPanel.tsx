@@ -119,6 +119,8 @@ export function OverlapAttributionPanel({
   const [pollSeconds, setPollSeconds] = useState(0);
   const [onlyAnnotations, setOnlyAnnotations] = useState(false);
   const [filterUser, setFilterUser] = useState<string>('all');
+  const [frameStartInput, setFrameStartInput] = useState('');
+  const [frameEndInput, setFrameEndInput] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
   const deferredSearchQuery = useDeferredValue(searchQuery);
   const [visibleCount, setVisibleCount] = useState(INITIAL_VISIBLE_ROWS);
@@ -271,11 +273,23 @@ export function OverlapAttributionPanel({
 
   const filteredEntries = useMemo(() => {
     const q = deferredSearchQuery.trim().toLowerCase();
+    const startRaw = frameStartInput.trim();
+    const endRaw = frameEndInput.trim();
+    const hasStart = startRaw !== '' && Number.isFinite(Number(startRaw));
+    const hasEnd = endRaw !== '' && Number.isFinite(Number(endRaw));
+    const startFrame = hasStart ? Number(startRaw) : -Infinity;
+    const endFrame = hasEnd ? Number(endRaw) : Infinity;
+
     return entries.filter((ev) => {
       if (onlyAnnotations && !ev.isAnnotation) return false;
       if (filterUser !== 'all') {
         const u = ev.user?.trim() || 'Không xác định';
         if (u !== filterUser) return false;
+      }
+      if (hasStart || hasEnd) {
+        if (typeof ev.frame !== 'number' || ev.frame < startFrame || ev.frame > endFrame) {
+          return false;
+        }
       }
       if (q) {
         const baseHay = `${ev.scope ?? ''} ${ev.user ?? ''} ${ev.frame ?? ''} ${ev.shapeId ?? ''} ${ev.label ?? ''} ${ev.jobId ?? ''} ${ev.taskId ?? ''}`.toLowerCase();
@@ -286,7 +300,7 @@ export function OverlapAttributionPanel({
       }
       return true;
     });
-  }, [entries, onlyAnnotations, filterUser, deferredSearchQuery]);
+  }, [entries, onlyAnnotations, filterUser, frameStartInput, frameEndInput, deferredSearchQuery]);
 
   const visibleEntries = useMemo(
     () => filteredEntries.slice(0, visibleCount),
@@ -531,15 +545,37 @@ export function OverlapAttributionPanel({
             ))}
           </>
         )}
-        <div className="relative ml-auto">
-          <Search className="pointer-events-none absolute left-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
-          <input
-            type="text"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Tìm user, scope, frame, #box..."
-            className="w-60 rounded-md border border-slate-300 bg-white py-1 pl-7 pr-2 text-xs dark:border-slate-600 dark:bg-slate-800"
-          />
+        <div className="ml-auto flex flex-wrap items-center gap-2">
+          <div className="flex items-center gap-1 text-xs">
+            <span className="text-slate-500">Frame:</span>
+            <input
+              type="number"
+              value={frameStartInput}
+              onChange={(e) => { setFrameStartInput(e.target.value); setVisibleCount(INITIAL_VISIBLE_ROWS); }}
+              placeholder="Từ"
+              title="Lọc từ frame bắt đầu"
+              className="w-20 rounded-md border border-slate-300 bg-white px-2 py-1 text-xs dark:border-slate-600 dark:bg-slate-800"
+            />
+            <span className="text-slate-400">–</span>
+            <input
+              type="number"
+              value={frameEndInput}
+              onChange={(e) => { setFrameEndInput(e.target.value); setVisibleCount(INITIAL_VISIBLE_ROWS); }}
+              placeholder="Đến"
+              title="Lọc đến frame kết thúc"
+              className="w-20 rounded-md border border-slate-300 bg-white px-2 py-1 text-xs dark:border-slate-600 dark:bg-slate-800"
+            />
+          </div>
+          <div className="relative">
+            <Search className="pointer-events-none absolute left-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Tìm user, scope, frame, #box..."
+              className="w-56 rounded-md border border-slate-300 bg-white py-1 pl-7 pr-2 text-xs dark:border-slate-600 dark:bg-slate-800"
+            />
+          </div>
         </div>
       </div>
 
