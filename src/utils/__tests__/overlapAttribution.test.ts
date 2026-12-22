@@ -3,7 +3,9 @@ import type { CVATBox, CVATDataset } from '../../types';
 import {
   attributeDiffWithEvents,
   diffSnapshots,
+  extractRawEvents,
   normalizeCvatEvent,
+  parseEventsCsv,
   type CvatEventRecord,
 } from '../overlapAttribution';
 
@@ -109,5 +111,40 @@ describe('overlapAttribution', () => {
       shapeId: 456,
       label: 'car',
     });
+  });
+
+  it('parses CVAT /api/events CSV format with quoted JSON payloads and attributes add:annotations', () => {
+    const csv = [
+      'scope,obj_name,obj_id,timestamp,user_id,user_name,task_id,job_id,payload',
+      'add:annotations,job,55,2026-12-22T07:00:00Z,7,hoa_annotator,731,55,"{""frame"":43895,""id"":999}"',
+      'update:annotations,task,731,2026-12-22T06:50:00Z,3,reviewer_a,731,,""',
+    ].join('\n');
+
+    const rows = parseEventsCsv(csv);
+    expect(rows).toHaveLength(2);
+    expect(rows[0].user_name).toBe('hoa_annotator');
+
+    const extracted = extractRawEvents(csv).map(normalizeCvatEvent).filter((e): e is CvatEventRecord => e !== null);
+    expect(extracted[0]).toMatchObject({
+      scope: 'add:annotations',
+      user: 'hoa_annotator',
+      userId: 7,
+      taskId: 731,
+      jobId: 55,
+      frame: 43895,
+      shapeId: 999,
+    });
+    // Container obj_id (task 731) should NOT be treated as shapeId
+    expect(extracted[1].shapeId).toBeUndefined();
+
+    const before = makeDataset([], '43895', 'frame_43895.jpg');
+    const after = makeDataset([
+      makeBox({ id: 'b9', serverShapeId: 999, label: 'person', xtl: 10, ytl: 10, xbr: 50, ybr: 100 }),
+    ], '43895', 'frame_43895.jpg');
+
+    const diff = diffSnapshots(before, after);
+    const attributed = attributeDiffWithEvents(diff, extracted);
+    expect(attributed.items[0].suspectedUser).toBe('hoa_annotator');
+    expect(attributed.items[0].confidence).toBe('high');
   });
 });

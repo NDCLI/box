@@ -568,13 +568,17 @@ pub fn cvat_path(request: &Value) -> Result<String, String> {
         }
     }
     if resource == "events" {
-        let mut params = vec!["page_size=1000".to_string()];
+        let mut params = Vec::new();
         if let Some(job) = job_id {
             params.push(format!("job_id={job}"));
         } else if let Some(id) = task_id {
             params.push(format!("task_id={id}"));
         }
-        return Ok(format!("/events?{}{page_query}", params.join("&")));
+        return if params.is_empty() {
+            Ok("/events".to_string())
+        } else {
+            Ok(format!("/events?{}", params.join("&")))
+        };
     }
 
     if let Some(job) = job_id {
@@ -678,6 +682,8 @@ async fn execute_cvat_request(
     let is_frame = resource == "frame" || resource == "jobFrame";
     let accept = if is_frame {
         "*/*"
+    } else if resource == "events" {
+        "text/csv, application/json, */*"
     } else {
         "application/vnd.cvat+json, application/json"
     };

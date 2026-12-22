@@ -311,40 +311,161 @@ function summarizeDiffItems(items: BoxDiffItem[]): OverlapDiffSummary {
 /**
  * Normalizes a raw CVAT /api/events item into CvatEventRecord.
  */
+function parseNumericValue(value: unknown): number | undefined {
+  if (typeof value === 'number' && Number.isFinite(value)) return value;
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (/^-?\d+(\.\d+)?$/.test(trimmed)) {
+      const parsed = Number(trimmed);
+      if (Number.isFinite(parsed)) return parsed;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * RFC-4180 CSV parser for CVAT /api/events responses (which default to CSV).
+ */
+export function parseEventsCsv(csvText: string): Record<string, string>[] {
+  const rows: string[][] = [];
+  let row: string[] = [];
+  let field = '';
+  let inQuotes = false;
+  const text = csvText.replace(/^\uFEFF/, '');
+
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (inQuotes) {
+      if (ch === '"') {
+        if (text[i + 1] === '"') {
+          field += '"';
+          i++;
+        } else {
+          inQuotes = false;
+        }
+      } else {
+        field += ch;
+      }
+    } else if (ch === '"') {
+      inQuotes = true;
+    } else if (ch === ',') {
+      row.push(field);
+      field = '';
+    } else if (ch === '\r') {
+      if (text[i + 1] === '\n') i++;
+      row.push(field);
+      field = '';
+      if (row.some((cell) => cell.length > 0)) rows.push(row);
+      row = [];
+    } else if (ch === '\n') {
+      row.push(field);
+      field = '';
+      if (row.some((cell) => cell.length > 0)) rows.push(row);
+      row = [];
+    } else {
+      field += ch;
+    }
+  }
+  if (field.length > 0 || row.length > 0) {
+    row.push(field);
+    if (row.some((cell) => cell.length > 0)) rows.push(row);
+  }
+
+  if (rows.length < 2) return [];
+  const headers = rows[0].map((h) => h.trim());
+  const records: Record<string, string>[] = [];
+  for (let r = 1; r < rows.length; r++) {
+    const cols = rows[r];
+    const obj: Record<string, string> = {};
+    for (let c = 0; c < headers.length; c++) {
+      if (headers[c]) obj[headers[c]] = cols[c] ?? '';
+    }
+    records.push(obj);
+  }
+  return records;
+}
+
+/**
+ * Extracts raw event objects from either JSON array, paginated JSON { results }, or CSV string.
+ */
+export function extractRawEvents(data: unknown): unknown[] {
+  if (Array.isArray(data)) return data;
+  if (data && typeof data === 'object' && Array.isArray((data as { results?: unknown }).results)) {
+    return (data as { results: unknown[] }).results;
+  }
+  if (typeof data === 'string') {
+    const trimmed = data.trim();
+    if (!trimmed) return [];
+    if (trimmed.startsWith('[') || trimmed.startsWith('{')) {
+      try {
+        return extractRawEvents(JSON.parse(trimmed));
+      } catch {
+        // Fall through to CSV parser
+      }
+    }
+    if (trimmed.includes(',') && (trimmed.includes('\n') || trimmed.includes('\r'))) {
+      return parseEventsCsv(trimmed);
+    }
+  }
+  return [];
+}
+
+/**
+ * Normalizes a raw CVAT /api/events item (JSON or CSV row) into CvatEventRecord.
+ */
 export function normalizeCvatEvent(raw: unknown): CvatEventRecord | null {
   if (!raw || typeof raw !== 'object') return null;
   const obj = raw as Record<string, unknown>;
-  const payload = obj.payload && typeof obj.payload === 'object' ? (obj.payload as Record<string, unknown>) : {};
 
-  const user =
-    typeof obj.user_name === 'string'
-      ? obj.user_name
-      : typeof obj.user === 'string'
-        ? obj.user
-        : typeof obj.username === 'string'
-          ? obj.username
-          : obj.user && typeof obj.user === 'object' && typeof (obj.user as { username?: unknown }).username === 'string'
-            ? (obj.user as { username: string }).username
-            : undefined;
+  let payload: Record<string, unknown> = {};
+  if (obj.payload && typeof obj.payload === 'object') {
+    payload = obj.payload as Record<string, unknown>;
+  } else if (typeof obj.payload === 'string' && obj.payload.trim().startsWith('{')) {
+    try {
+      const parsed = JSON.parse(obj.payload);
+      if (parsed && typeof parsed === 'object') {
+        payload = parsed as Record<string, unknown>;
+      }
+    } catch {
+      payload = {};
+    }
+  }
 
   const userId =
-    typeof obj.user_id === 'number'
-      ? obj.user_id
-      : obj.user && typeof obj.user === 'object' && typeof (obj.user as { id?: unknown }).id === 'number'
-        ? (obj.user as { id: number }).id
-        : undefined;
+    parseNumericValue(obj.user_id) ??
+    (obj.user && typeof obj.user === 'object' ? parseNumericValue((obj.user as { id?: unknown }).id) : undefined);
 
-  const frameCandidate = obj.frame ?? payload.frame;
-  const frame = typeof frameCandidate === 'number' && Number.isFinite(frameCandidate) ? frameCandidate : undefined;
+  const nonEmptyStr = (v: unknown): string | undefined => {
+    if (typeof v !== 'string') return undefined;
+    const t = v.trim();
+    return t.length > 0 ? t : undefined;
+  };
 
-  const shapeCandidate = obj.obj_id ?? payload.id ?? payload.obj_id ?? payload.shape_id;
-  const shapeId = typeof shapeCandidate === 'number' && Number.isFinite(shapeCandidate) ? shapeCandidate : undefined;
+  const user =
+    nonEmptyStr(obj.user_name) ??
+    nonEmptyStr(obj.user_email) ??
+    nonEmptyStr(obj.user) ??
+    nonEmptyStr(obj.username) ??
+    (obj.user && typeof obj.user === 'object' ? nonEmptyStr((obj.user as { username?: unknown }).username) : undefined) ??
+    (userId !== undefined ? `User #${userId}` : undefined);
 
-  const labelCandidate = obj.label ?? payload.label;
-  const label = typeof labelCandidate === 'string' ? labelCandidate : undefined;
+  const frame =
+    parseNumericValue(obj.frame) ??
+    parseNumericValue(payload.frame) ??
+    parseNumericValue(payload.frame_id);
 
-  const scope = typeof obj.scope === 'string' ? obj.scope : undefined;
-  const timestamp = typeof obj.timestamp === 'string' ? obj.timestamp : typeof obj.created_date === 'string' ? obj.created_date : undefined;
+  const objName = nonEmptyStr(obj.obj_name)?.toLowerCase();
+  const isContainerObj = objName === 'task' || objName === 'job' || objName === 'project' || objName === 'cloudstorage';
+  const shapeId =
+    parseNumericValue(payload.id) ??
+    parseNumericValue(payload.obj_id) ??
+    parseNumericValue(payload.shape_id) ??
+    parseNumericValue(payload.object_id) ??
+    (!isContainerObj ? parseNumericValue(obj.obj_id) : undefined);
+
+  const label = nonEmptyStr(obj.label) ?? nonEmptyStr(payload.label);
+  const scope = nonEmptyStr(obj.scope);
+  const timestamp = nonEmptyStr(obj.timestamp) ?? nonEmptyStr(obj.created_date);
 
   return {
     id: typeof obj.id === 'number' || typeof obj.id === 'string' ? obj.id : undefined,
@@ -352,8 +473,8 @@ export function normalizeCvatEvent(raw: unknown): CvatEventRecord | null {
     timestamp,
     user,
     userId,
-    taskId: typeof obj.task_id === 'number' ? obj.task_id : undefined,
-    jobId: typeof obj.job_id === 'number' ? obj.job_id : undefined,
+    taskId: parseNumericValue(obj.task_id),
+    jobId: parseNumericValue(obj.job_id),
     frame,
     shapeId,
     label,
@@ -362,7 +483,7 @@ export function normalizeCvatEvent(raw: unknown): CvatEventRecord | null {
 }
 
 /**
- * Fetches events from CVAT /api/events endpoint (direct or Vercel proxy).
+ * Fetches events from CVAT /api/events endpoint (direct, Electron/Tauri, or Vercel proxy).
  */
 export async function fetchCvatEvents(
   connection: CvatConnection,
@@ -395,18 +516,12 @@ export async function fetchCvatEvents(
       }
       throw new Error(`CVAT /api/events trả về lỗi ${response.status}${detail ? `: ${detail}` : '.'}`);
     }
-    const data = response.data;
-    const rawList = Array.isArray(data)
-      ? data
-      : data && typeof data === 'object' && Array.isArray((data as { results?: unknown }).results)
-        ? (data as { results: unknown[] }).results
-        : [];
-    return rawList.map(normalizeCvatEvent).filter((e): e is CvatEventRecord => e !== null);
+    return extractRawEvents(response.data).map(normalizeCvatEvent).filter((e): e is CvatEventRecord => e !== null);
   }
 
   let url: string;
   const headers: Record<string, string> = {
-    Accept: 'application/vnd.cvat+json, application/json',
+    Accept: 'text/csv, application/json, */*',
   };
 
   if (connection.mode === 'vercel') {
@@ -422,7 +537,7 @@ export async function fetchCvatEvents(
   } else {
     const base = connection.serverUrl.trim().replace(/\/+$/, '');
     const apiBase = base.endsWith('/api') ? base : `${base}/api`;
-    const query = new URLSearchParams({ page_size: '1000' });
+    const query = new URLSearchParams();
     if (params.taskId) query.set('task_id', String(params.taskId));
     if (params.jobId) query.set('job_id', String(params.jobId));
     if (params.scope) query.set('scope', params.scope);
@@ -430,7 +545,8 @@ export async function fetchCvatEvents(
     if (params.from) query.set('from', params.from);
     if (params.to) query.set('to', params.to);
     if (params.page && params.page > 1) query.set('page', String(params.page));
-    url = `${apiBase}/events?${query.toString()}`;
+    const qs = query.toString();
+    url = `${apiBase}/events${qs ? `?${qs}` : ''}`;
     headers.Authorization = `Bearer ${connection.token.trim()}`;
   }
 
@@ -442,19 +558,13 @@ export async function fetchCvatEvents(
     throw new Error(`CVAT /api/events trả về lỗi ${response.status}.`);
   }
 
-  const data = (await response.json()) as unknown;
-  const rawList = Array.isArray(data)
-    ? data
-    : data && typeof data === 'object' && Array.isArray((data as { results?: unknown }).results)
-      ? (data as { results: unknown[] }).results
-      : [];
-
-  return rawList.map(normalizeCvatEvent).filter((e): e is CvatEventRecord => e !== null);
+  const text = await response.text();
+  return extractRawEvents(text).map(normalizeCvatEvent).filter((e): e is CvatEventRecord => e !== null);
 }
 
 /**
  * Correlates Snapshot Diff items with CVAT /api/events records
- * to attribute suspected users who overwrote, modified, added, or removed boxes.
+ * to attribute users who overwrote, modified, added, or removed boxes.
  */
 export function attributeDiffWithEvents(
   summary: OverlapDiffSummary,
@@ -471,14 +581,14 @@ export function attributeDiffWithEvents(
 
     for (const ev of events) {
       if (!ev.user) continue;
-      const scopeOk = !ev.scope || /create|update|delete|shape|object|annotation/i.test(ev.scope);
+      const scopeOk = !ev.scope || /add|create|update|delete|save|draw|paste|shape|object|annotation/i.test(ev.scope);
       if (!scopeOk) continue;
 
       if (ev.shapeId !== undefined && targetShapeIds.has(ev.shapeId)) {
         exactMatches.push(ev);
       } else if (ev.frame !== undefined && item.frameNumber !== null && ev.frame === item.frameNumber) {
         frameMatches.push(ev);
-      } else if (ev.scope && /update:annotations|create:annotations|delete:annotations/i.test(ev.scope)) {
+      } else if (ev.scope && /(add|create|update|delete|save):annotations/i.test(ev.scope)) {
         generalMatches.push(ev);
       }
     }

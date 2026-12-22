@@ -310,7 +310,7 @@ export function OverlapAttributionPanel({ currentDataset, cvatConnection }: Over
               </button>
             ))}
             <span className="ml-auto text-xs text-slate-500">
-              Đã tải {events.length} event từ server
+              Đã tải {events.length} event từ server ({events.filter((e) => e.user).length} có User)
             </span>
           </div>
 
@@ -322,7 +322,7 @@ export function OverlapAttributionPanel({ currentDataset, cvatConnection }: Over
                   <th className="px-3 py-2">Frame</th>
                   <th className="px-3 py-2">Label</th>
                   <th className="px-3 py-2">IoU</th>
-                  <th className="px-3 py-2">Người nghi vấn</th>
+                  <th className="px-3 py-2">User</th>
                   <th className="px-3 py-2">Độ tin cậy</th>
                   <th className="px-3 py-2">Chi tiết</th>
                 </tr>
