@@ -29,8 +29,9 @@ import { useLocale } from './i18n/LocaleProvider';
 import { AnprProject } from './components/AnprProject';
 import { DpmSsegProject, type DpmPreviewRequest } from './components/DpmSsegProject';
 import { getLabelColor } from './constants/colors';
-import { LayoutDashboard, CarFront, Settings, Images, House, ChevronsLeft, ChevronsRight, ScanSearch, Download } from 'lucide-react';
+import { LayoutDashboard, CarFront, Settings, Images, House, ChevronsLeft, ChevronsRight, ScanSearch, Download, FileDiff } from 'lucide-react';
 import SettingsPanel from './components/SettingsPanel';
+import OverlapAttributionPanel from './components/OverlapAttributionPanel';
 import DriveUploadModal from './components/DriveUploadModal';
 import { createCvatSource, createZipSource } from './imageview/sources';
 import type { ViewerFocusTarget, ViewerHandle } from './imageview/types';
@@ -46,7 +47,7 @@ interface PendingDeletePayload {
 
 export default function App() {
   const { locale } = useLocale();
-  const [project, setProject] = useState<'count' | 'anpr' | 'dpm' | 'imageview' | 'settings'>('count');
+  const [project, setProject] = useState<'count' | 'anpr' | 'dpm' | 'imageview' | 'overlap' | 'settings'>('count');
   const [imageViewVisited, setImageViewVisited] = useState(false);
   const [dpmVisited, setDpmVisited] = useState(false);
   const [availableUpdate, setAvailableUpdate] = useState<string | null>(null);
@@ -886,6 +887,15 @@ export default function App() {
           <div className="project-sidebar-group-label">{locale === 'vi' ? 'Hệ thống' : 'System'}</div>
           <button
             type="button"
+            title={locale === 'vi' ? 'Phát hiện vẽ đè box (Beta)' : 'Overlap Attribution (Beta)'}
+            className={project === 'overlap' ? 'active' : ''}
+            onClick={() => setProject(project === 'overlap' ? 'count' : 'overlap')}
+          >
+            <FileDiff />
+            <span>{locale === 'vi' ? 'Vẽ đè (Beta)' : 'Overlap (Beta)'}</span>
+          </button>
+          <button
+            type="button"
             title={locale === 'vi' ? 'Cài đặt (Ctrl+,)' : 'Settings (Ctrl+,)'}
             data-dot={availableUpdate ? 'update' : undefined}
             className={project === 'settings' ? 'active' : ''}
@@ -898,7 +908,7 @@ export default function App() {
 
         <main className={`app-main ${project === 'imageview' ? 'app-main-preview' : ''}`}>
           {/* Upload Zone (kept mounted via hidden so CVAT task/job lists survive close) */}
-          <div hidden={Boolean(fp.dataset) || project === 'settings'} data-testid="shared-source" className="w-full">
+          <div hidden={Boolean(fp.dataset) || project === 'settings' || project === 'overlap'} data-testid="shared-source" className="w-full">
             <UploadZone
               isDragging={fp.isDragging}
               fileInputRef={fp.fileInputRef}
@@ -975,6 +985,11 @@ export default function App() {
 
           {project === 'imageview' || project === 'dpm' ? null : project === 'settings' ? (
             <SettingsPanel />
+          ) : project === 'overlap' ? (
+            <OverlapAttributionPanel
+              currentDataset={fp.dataset}
+              cvatConnection={cvatFrameSource?.connection ?? null}
+            />
           ) : project === 'anpr' ? (
             <AnprProject locale={locale} dataset={fp.dataset} />
           ) : (
