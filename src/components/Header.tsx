@@ -10,7 +10,7 @@ const appIconUrl = `${import.meta.env.BASE_URL}app-icon.svg`;
 interface HeaderProps {
   dataset?: CVATDataset | null;
   cvatFrameSource?: CvatFrameSource | null;
-  activeProject?: 'count' | 'anpr' | 'dpm' | 'imageview' | 'settings';
+  activeProject?: 'count' | 'anpr' | 'dpm' | 'imageview' | 'overlap' | 'settings';
 }
 
 function formatServerHost(serverUrl: string): string {
