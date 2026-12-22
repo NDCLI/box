@@ -32,6 +32,7 @@ import { getLabelColor } from './constants/colors';
 import { LayoutDashboard, CarFront, Settings, Images, House, ChevronsLeft, ChevronsRight, ScanSearch, Download, FileDiff } from 'lucide-react';
 import SettingsPanel from './components/SettingsPanel';
 import OverlapAttributionPanel from './components/OverlapAttributionPanel';
+import type { BoxDiffItem } from './utils/overlapAttribution';
 import DriveUploadModal from './components/DriveUploadModal';
 import { createCvatSource, createZipSource } from './imageview/sources';
 import type { ViewerFocusTarget, ViewerHandle } from './imageview/types';
@@ -757,6 +758,32 @@ export default function App() {
     setProject('imageview');
   }, [fp.dataset]);
 
+  const handleOpenOverlapItem = useCallback((item: BoxDiffItem) => {
+    const boxes = [item.afterBox, item.beforeBox].filter((b): b is CVATBox => Boolean(b));
+    if (boxes.length === 0) return;
+    const xtl = Math.min(...boxes.map((b) => Math.min(b.xtl, b.xbr)));
+    const ytl = Math.min(...boxes.map((b) => Math.min(b.ytl, b.ybr)));
+    const xbr = Math.max(...boxes.map((b) => Math.max(b.xtl, b.xbr)));
+    const ybr = Math.max(...boxes.map((b) => Math.max(b.ytl, b.ybr)));
+    const boxIds = Array.from(
+      new Set(
+        boxes
+          .map((b) => b.serverShapeId)
+          .filter((id): id is number => Number.isInteger(id))
+      )
+    );
+
+    setViewerFocusTarget({
+      frameId: item.frameNumber ?? item.frameId,
+      frameName: item.frameName,
+      bounds: { xtl, ytl, xbr, ybr },
+      boxIds,
+      paddingPx: 48,
+    });
+    setImageViewVisited(true);
+    setProject('imageview');
+  }, []);
+
   const duplicateBadge = detection.duplicateGroups.length > 0
     ? (detection.duplicateGroups.length > 999 ? '999+' : String(detection.duplicateGroups.length))
     : undefined;
@@ -989,6 +1016,7 @@ export default function App() {
             <OverlapAttributionPanel
               currentDataset={fp.dataset}
               cvatConnection={cvatFrameSource?.connection ?? null}
+              onOpenInImageView={handleOpenOverlapItem}
             />
           ) : project === 'anpr' ? (
             <AnprProject locale={locale} dataset={fp.dataset} />

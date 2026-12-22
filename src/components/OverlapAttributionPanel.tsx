@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useState } from 'react';
-import { AlertTriangle, Camera, ChevronDown, ChevronUp, FileDiff, RefreshCw, Search, UserCheck } from 'lucide-react';
+import { AlertTriangle, Camera, ChevronDown, ChevronUp, Crosshair, FileDiff, RefreshCw, Search, UserCheck } from 'lucide-react';
 import type { CVATDataset } from '../types';
 import {
   attributeDiffWithEvents,
   attributeDiffWithJobs,
   diffSnapshots,
   fetchCvatEventsWithDiagnostics,
+  type BoxDiffItem,
   type CvatEventRecord,
   type CvatEventsDiagnostics,
   type OverlapDiffSummary,
@@ -22,6 +23,7 @@ import {
 interface OverlapAttributionPanelProps {
   currentDataset?: CVATDataset | null;
   cvatConnection?: CvatConnection | null;
+  onOpenInImageView?: (item: BoxDiffItem) => void;
 }
 
 const TYPE_BADGE: Record<OverlapDiffType, string> = {
@@ -46,7 +48,7 @@ const CONFIDENCE_LABEL: Record<string, string> = {
   unknown: 'Chưa đối chiếu',
 };
 
-export function OverlapAttributionPanel({ currentDataset, cvatConnection }: OverlapAttributionPanelProps) {
+export function OverlapAttributionPanel({ currentDataset, cvatConnection, onOpenInImageView }: OverlapAttributionPanelProps) {
   const [beforeDataset, setBeforeDataset] = useState<CVATDataset | null>(currentDataset ?? null);
   const [afterDataset, setAfterDataset] = useState<CVATDataset | null>(currentDataset ?? null);
   const [beforeTime, setBeforeTime] = useState<string | null>(currentDataset ? new Date().toLocaleTimeString() : null);
@@ -383,11 +385,25 @@ export function OverlapAttributionPanel({ currentDataset, cvatConnection }: Over
                   <th className="px-3 py-2">User</th>
                   <th className="px-3 py-2">Độ tin cậy</th>
                   <th className="px-3 py-2">Chi tiết</th>
+                  {onOpenInImageView && <th className="px-3 py-2 text-right">ImageView</th>}
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200 dark:divide-slate-700">
-                {filteredItems.map((item) => (
-                  <tr key={item.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/50">
+                {filteredItems.map((item) => {
+                  const canFocus = Boolean(onOpenInImageView && (item.afterBox || item.beforeBox));
+                  const shapeIds = Array.from(
+                    new Set(
+                      [item.afterBox?.serverShapeId, item.beforeBox?.serverShapeId].filter(
+                        (id): id is number => Number.isInteger(id)
+                      )
+                    )
+                  );
+                  return (
+                  <tr
+                    key={item.id}
+                    onClick={canFocus ? () => onOpenInImageView?.(item) : undefined}
+                    className={`hover:bg-slate-50 dark:hover:bg-slate-800/50 ${canFocus ? 'cursor-pointer' : ''}`}
+                  >
                     <td className="px-3 py-2">
                       <span className={`inline-block rounded border px-1.5 py-0.5 font-medium ${TYPE_BADGE[item.type]}`}>
                         {TYPE_LABEL[item.type]}
@@ -401,11 +417,33 @@ export function OverlapAttributionPanel({ currentDataset, cvatConnection }: Over
                     </td>
                     <td className="px-3 py-2 text-slate-500">{CONFIDENCE_LABEL[item.confidence]}</td>
                     <td className="px-3 py-2 text-slate-600 dark:text-slate-300">{item.reason}</td>
+                    {onOpenInImageView && (
+                      <td className="px-3 py-2 text-right">
+                        <button
+                          type="button"
+                          disabled={!canFocus}
+                          title={
+                            shapeIds.length > 0
+                              ? `Mở và chọn đúng box #${shapeIds.join(', #')} trên ImageView`
+                              : 'Zoom tới vị trí box trên ImageView'
+                          }
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onOpenInImageView(item);
+                          }}
+                          className="inline-flex items-center gap-1 rounded-md border border-indigo-500/30 bg-indigo-500/10 px-2 py-1 text-[11px] font-medium text-indigo-600 hover:bg-indigo-500/20 disabled:opacity-40 dark:text-indigo-300"
+                        >
+                          <Crosshair className="h-3.5 w-3.5" />
+                          {shapeIds.length > 0 ? `#${shapeIds[0]}` : 'Zoom'}
+                        </button>
+                      </td>
+                    )}
                   </tr>
-                ))}
+                  );
+                })}
                 {filteredItems.length === 0 && (
                   <tr>
-                    <td colSpan={7} className="px-3 py-6 text-center text-slate-500">
+                    <td colSpan={onOpenInImageView ? 8 : 7} className="px-3 py-6 text-center text-slate-500">
                       Chưa có thay đổi giữa mốc Snapshot và dữ liệu hiện tại.
                     </td>
                   </tr>
