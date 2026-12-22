@@ -62,6 +62,22 @@ export default async function handler(req, res) {
     upstreamPath = `/jobs/${jobId}`;
   } else if (resource === 'jobAnnotations' && jobId) {
     upstreamPath = `/jobs/${jobId}/annotations`;
+  } else if (resource === 'events') {
+    const params = new URLSearchParams();
+    if (taskId) params.set('task_id', String(taskId));
+    if (jobId) params.set('job_id', String(jobId));
+    const scope = readQueryValue(req.query.scope);
+    if (scope) params.set('scope', String(scope));
+    const userId = readTaskId(req.query.userId);
+    if (userId) params.set('user_id', String(userId));
+    const from = readQueryValue(req.query.from);
+    if (from) params.set('from', String(from));
+    const to = readQueryValue(req.query.to);
+    if (to) params.set('to', String(to));
+    const pageNum = readTaskId(req.query.page) ?? 1;
+    params.set('page_size', '1000');
+    if (pageNum > 1) params.set('page', String(pageNum));
+    upstreamPath = `/events?${params.toString()}`;
   } else if (resource === 'frame' && taskId) {
     const frameId = readQueryValue(req.query.frameId);
     if (!/^\d+$/.test(frameId ?? '')) return res.status(400).json({ error: 'Frame ID không hợp lệ.' });
