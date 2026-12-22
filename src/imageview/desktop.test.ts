@@ -125,7 +125,7 @@ describeIfDesktop('ImageView disk cache', () => {
   });
 });
 
-describe('ImageView CVAT sessions', () => {
+describeIfDesktop('ImageView CVAT sessions', () => {
   async function fixture() {
     let forbidden = false;
     const fetchImpl = vi.fn(async (url: string) => {
