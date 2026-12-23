@@ -1,9 +1,15 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Eye, EyeOff, Loader2, Maximize2, RotateCcw, ScanSearch, Scissors, Trash2 } from 'lucide-react';
+import { CheckCircle2, Eye, EyeOff, Loader2, Maximize2, RotateCcw, ScanSearch, Scissors, Trash2 } from 'lucide-react';
 import type { CVATBox, CVATDataset, CVATFrameData } from '../types';
 import type { MaskFrame, MaskOverlapPair } from '../utils/maskOverlap';
 import { getMaskSpans } from '../utils/maskOverlap';
 import { subtractMaskFromMask } from '../utils/maskOverlapRules';
+import {
+  getMaskPairSignature,
+  getReviewedStorageKey,
+  loadReviewedSignatures,
+  saveReviewedSignatures,
+} from '../utils/reviewedItems';
 import type { Locale } from '../i18n/LocaleProvider';
 import { useFrameImage, type CvatFrameSource } from '../hooks/useFrameImage';
 import type { Entry } from '@zip.js/zip.js';
@@ -55,13 +61,43 @@ export function DpmSsegProject({ dataset, locale, zipEntries, manualImages, cvat
   const previewViewportRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [previewZoom, setPreviewZoom] = useState({ scale: 1, x: 0, y: 0 });
+  const reviewedStorageKey = useMemo(() => getReviewedStorageKey('dpm', dataset), [dataset]);
+  const [reviewedSigs, setReviewedSigs] = useState<Set<string>>(() => loadReviewedSignatures(getReviewedStorageKey('dpm', dataset)));
+
+  useEffect(() => {
+    setReviewedSigs(loadReviewedSignatures(reviewedStorageKey));
+  }, [reviewedStorageKey]);
+
+  const markPairReviewed = (pair: MaskOverlapPair) => {
+    const sig = getMaskPairSignature(pair);
+    setReviewedSigs((prev) => {
+      const next = new Set(prev);
+      next.add(sig);
+      saveReviewedSignatures(reviewedStorageKey, next);
+      return next;
+    });
+  };
+
+  const resetReviewedPairs = () => {
+    const next = new Set<string>();
+    setReviewedSigs(next);
+    saveReviewedSignatures(reviewedStorageKey, next);
+  };
 
   const from = start === '' ? bounds.min : start;
   const to = end === '' ? bounds.max : end;
   const frames = useMemo(() => (dataset?.frames ?? []).filter((frame) => Number(frame.id) >= from && Number(frame.id) <= to), [dataset, from, to]);
   const maskCount = useMemo(() => frames.reduce((sum, frame) => sum + frame.boxes.filter((box) => box.shapeType === 'mask' && !box.outside).length, 0), [frames]);
   const pairKey = (pair: MaskOverlapPair) => `${pair.frameId}:${pair.first.id}:${pair.second.id}`;
-  const visibleResults = useMemo(() => (results ?? []).slice(0, 1000), [results]);
+  const rawResults = results ?? [];
+  const reviewedCount = useMemo(
+    () => rawResults.filter((pair) => reviewedSigs.has(getMaskPairSignature(pair))).length,
+    [rawResults, reviewedSigs]
+  );
+  const visibleResults = useMemo(
+    () => rawResults.filter((pair) => !reviewedSigs.has(getMaskPairSignature(pair))).slice(0, 1000),
+    [rawResults, reviewedSigs]
+  );
   const selectedPairIndex = useMemo(() => {
     if (!visibleResults.length) return -1;
     const idx = visibleResults.findIndex((pair) => pairKey(pair) === selectedPairKey);
@@ -607,6 +643,26 @@ export function DpmSsegProject({ dataset, locale, zipEntries, manualImages, cvat
                         className="dt-btn dt-btn-secondary dt-btn-sm h-6 px-2"
                       >
                         <RotateCcw className="h-3 w-3" /> {Math.round(previewZoom.scale * 100)}%
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => markPairReviewed(selectedPair)}
+                      className="dt-btn dt-btn-secondary dt-btn-sm h-6 px-2"
+                      title={en ? 'Mark as reviewed and hide (reappears only if changed and still overlapping)' : 'Đánh dấu đã kiểm tra và ẩn (chỉ hiện lại nếu thay đổi và vẫn còn lỗi)'}
+                    >
+                      <CheckCircle2 className="h-3 w-3 text-emerald-500" />
+                      {en ? 'Reviewed' : 'Đã kiểm tra'}
+                    </button>
+                    {reviewedCount > 0 && (
+                      <button
+                        type="button"
+                        onClick={resetReviewedPairs}
+                        className="dt-btn dt-btn-secondary dt-btn-sm h-6 px-2 text-[11px]"
+                        title={en ? `Show ${reviewedCount} reviewed items again` : `Hiện lại ${reviewedCount} mục đã kiểm tra`}
+                      >
+                        <RotateCcw className="h-3 w-3" />
+                        {en ? `Restore (${reviewedCount})` : `Hiện lại (${reviewedCount})`}
                       </button>
                     )}
                     <button

@@ -19,7 +19,7 @@ import {
   Loader2,
   ShieldAlert,
 } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   type CVATDataset,
   type CVATFrameData,
@@ -34,6 +34,12 @@ import { getLabelColor } from '../constants/colors';
 import { useLocale } from '../i18n/LocaleProvider';
 import IssueBadgePopover from './IssueBadgePopover';
 import { formatIssueTimestamp } from '../utils/issueMatching';
+import {
+  getDuplicateGroupSignature,
+  getReviewedStorageKey,
+  loadReviewedSignatures,
+  saveReviewedSignatures,
+} from '../utils/reviewedItems';
 
 type QuickViewBox = { x: number; y: number; width: number; height: number };
 
@@ -128,6 +134,37 @@ export default function DuplicateList({
 }: DuplicateListProps) {
   const { locale } = useLocale();
   const vi = locale === 'vi';
+  const reviewedStorageKey = useMemo(() => getReviewedStorageKey('dup', dataset), [dataset]);
+  const [reviewedSigs, setReviewedSigs] = useState<Set<string>>(() => loadReviewedSignatures(getReviewedStorageKey('dup', dataset)));
+
+  useEffect(() => {
+    setReviewedSigs(loadReviewedSignatures(reviewedStorageKey));
+  }, [reviewedStorageKey]);
+
+  const markGroupReviewed = (group: DuplicateGroup) => {
+    const sig = getDuplicateGroupSignature(group);
+    setReviewedSigs((prev) => {
+      const next = new Set(prev);
+      next.add(sig);
+      saveReviewedSignatures(reviewedStorageKey, next);
+      return next;
+    });
+  };
+
+  const resetReviewedGroups = () => {
+    const next = new Set<string>();
+    setReviewedSigs(next);
+    saveReviewedSignatures(reviewedStorageKey, next);
+  };
+
+  const visiblePaginatedGroups = useMemo(
+    () => paginatedGroups.filter((group) => !reviewedSigs.has(getDuplicateGroupSignature(group))),
+    [paginatedGroups, reviewedSigs]
+  );
+  const reviewedGroupCount = useMemo(
+    () => filteredDuplicateGroups.filter((group) => reviewedSigs.has(getDuplicateGroupSignature(group))).length,
+    [filteredDuplicateGroups, reviewedSigs]
+  );
   const [viewMode, setViewMode] = useState<'table' | 'cards'>('table');
   const [quickViewBox, setQuickViewBox] = useState<QuickViewBox | null>(null);
   const quickDragRef = useRef<{
@@ -543,7 +580,7 @@ export default function DuplicateList({
                   </tr>
                 </thead>
                 <tbody>
-                  {paginatedGroups.map((group, index) => {
+                  {visiblePaginatedGroups.map((group, index) => {
                     const isSelected = selectedGroupId === group.id;
                     const absoluteIndex = (currentPage - 1) * itemsPerPage + index + 1;
                     const markedInGroup = group.boxes.filter((b) => selectionByBoxId[b.id] === 'delete').length;
@@ -627,7 +664,7 @@ export default function DuplicateList({
               </table>
             ) : (
               <div className="grid grid-cols-1 gap-2.5 p-3 sm:grid-cols-2">
-                {paginatedGroups.map((group, index) => {
+                {visiblePaginatedGroups.map((group, index) => {
                   const isSelected = selectedGroupId === group.id;
                   const absoluteIndex = (currentPage - 1) * itemsPerPage + index + 1;
                   return (
@@ -780,6 +817,24 @@ export default function DuplicateList({
                     className="dt-btn dt-btn-secondary dt-btn-sm"
                   >
                     <RotateCcw className="h-3 w-3" /> Đặt lại
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => markGroupReviewed(quickReviewGroup)}
+                  className="dt-btn dt-btn-secondary dt-btn-sm"
+                  title={vi ? 'Đánh dấu đã kiểm tra và ẩn (chỉ hiện lại nếu box thay đổi và vẫn bị trùng)' : 'Mark as reviewed and hide (reappears only if boxes change and remain duplicated)'}
+                >
+                  <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" /> {vi ? 'Đã kiểm tra' : 'Reviewed'}
+                </button>
+                {reviewedGroupCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={resetReviewedGroups}
+                    className="dt-btn dt-btn-secondary dt-btn-sm"
+                    title={vi ? `Hiện lại ${reviewedGroupCount} mục đã kiểm tra` : `Show ${reviewedGroupCount} reviewed items again`}
+                  >
+                    <RotateCcw className="h-3 w-3" /> {vi ? `Hiện lại (${reviewedGroupCount})` : `Restore (${reviewedGroupCount})`}
                   </button>
                 )}
                 <button
