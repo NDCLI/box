@@ -22,9 +22,11 @@ import {
 } from '../utils/overlapAttribution';
 import {
   listCvatJobs,
+  listCvatTasks,
   loadCvatJobDataset,
   type CvatConnection,
   type CvatJobSummary,
+  type CvatTaskSummary,
 } from '../utils/cvatApi';
 
 interface OverlapAttributionPanelProps {
@@ -111,6 +113,7 @@ export function OverlapAttributionPanel({
 }: OverlapAttributionPanelProps) {
   const [rawEvents, setRawEvents] = useState<CvatEventRecord[]>([]);
   const [extraJobDatasets, setExtraJobDatasets] = useState<Record<number, CVATDataset>>({});
+  const [tasks, setTasks] = useState<CvatTaskSummary[]>([]);
   const [jobs, setJobs] = useState<CvatJobSummary[]>([]);
   const [showJobs, setShowJobs] = useState(false);
   const [diagnostics, setDiagnostics] = useState<CvatEventsDiagnostics | null>(null);
@@ -136,15 +139,55 @@ export function OverlapAttributionPanel({
 
   const fetchingRef = useRef(false);
   const autoLoadedRef = useRef(false);
+  const syncedDatasetKeyRef = useRef<string>('');
 
+  // Sync Task/Job inputs ONLY when a new dataset is opened (never overwrite when user clears Job ID)
   useEffect(() => {
-    if (currentDataset?.cvatContext?.taskId && !taskIdInput) {
-      setTaskIdInput(String(currentDataset.cvatContext.taskId));
+    const ctx = currentDataset?.cvatContext;
+    if (!ctx) return;
+    const key = `${ctx.taskId ?? ''}:${ctx.jobId ?? ''}`;
+    if (syncedDatasetKeyRef.current === key) return;
+    syncedDatasetKeyRef.current = key;
+    if (ctx.taskId) setTaskIdInput(String(ctx.taskId));
+    setJobIdInput(ctx.jobId ? String(ctx.jobId) : '');
+  }, [currentDataset]);
+
+  // Load Task list for dropdown when connected to CVAT
+  useEffect(() => {
+    if (!cvatConnection) return;
+    let cancelled = false;
+    void listCvatTasks(cvatConnection)
+      .then((list) => {
+        if (!cancelled) setTasks(list);
+      })
+      .catch(() => {
+        // Silent fallback: user can still type Task ID manually
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [cvatConnection]);
+
+  // Load Job list for the selected Task ID so user can pick from dropdown
+  useEffect(() => {
+    if (!cvatConnection) return;
+    const tid = Number(taskIdInput);
+    if (!Number.isInteger(tid) || tid < 1) {
+      setJobs([]);
+      return;
     }
-    if (currentDataset?.cvatContext?.jobId && !jobIdInput) {
-      setJobIdInput(String(currentDataset.cvatContext.jobId));
-    }
-  }, [currentDataset, taskIdInput, jobIdInput]);
+    let cancelled = false;
+    void listCvatJobs(cvatConnection, tid)
+      .then((list) => {
+        if (!cancelled) setJobs(list);
+      })
+      .catch(() => {
+        // Silent fallback
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [cvatConnection, taskIdInput]);
 
   const fetchServerLogs = useCallback(async () => {
     if (fetchingRef.current) return;
@@ -370,20 +413,55 @@ export function OverlapAttributionPanel({
 
       {/* Controls */}
       <div className="flex flex-wrap items-center gap-2.5 rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs dark:border-slate-700 dark:bg-slate-800/50">
-        <input
-          type="number"
-          placeholder="Task ID"
-          value={taskIdInput}
-          onChange={(e) => setTaskIdInput(e.target.value)}
-          className="w-24 rounded-md border border-slate-300 bg-white px-2 py-1.5 dark:border-slate-600 dark:bg-slate-900"
-        />
-        <input
-          type="number"
-          placeholder="Job ID"
-          value={jobIdInput}
-          onChange={(e) => setJobIdInput(e.target.value)}
-          className="w-24 rounded-md border border-slate-300 bg-white px-2 py-1.5 dark:border-slate-600 dark:bg-slate-900"
-        />
+        <div className="flex items-center gap-1">
+          <input
+            type="number"
+            list="overlap-task-list"
+            placeholder="Task ID"
+            title="Chọn Task từ danh sách hoặc nhập tay Task ID"
+            value={taskIdInput}
+            onChange={(e) => {
+              setTaskIdInput(e.target.value);
+              setJobIdInput('');
+            }}
+            className="w-28 rounded-md border border-slate-300 bg-white px-2 py-1.5 dark:border-slate-600 dark:bg-slate-900"
+          />
+          <datalist id="overlap-task-list">
+            {tasks.map((t) => (
+              <option key={t.id} value={t.id}>
+                {`#${t.id} — ${t.name}`}
+              </option>
+            ))}
+          </datalist>
+        </div>
+        <div className="flex items-center gap-1">
+          <input
+            type="number"
+            list="overlap-job-list"
+            placeholder="Cả Task (Job ID)"
+            title="Để trống để đọc log cả Task, hoặc chọn/nhập Job ID"
+            value={jobIdInput}
+            onChange={(e) => setJobIdInput(e.target.value)}
+            className="w-36 rounded-md border border-slate-300 bg-white px-2 py-1.5 dark:border-slate-600 dark:bg-slate-900"
+          />
+          <datalist id="overlap-job-list">
+            {jobs.map((j) => (
+              <option key={j.id} value={j.id}>
+                {`Job #${j.id} (${j.start_frame ?? '?'}–${j.stop_frame ?? '?'})${j.assignee?.username ? ` • ${j.assignee.username}` : ''}`}
+              </option>
+            ))}
+          </datalist>
+          {jobIdInput && (
+            <button
+              type="button"
+              onClick={() => setJobIdInput('')}
+              title="Xóa Job ID để đọc log cả Task"
+              className="rounded border border-slate-300 bg-white px-1.5 py-1 text-[11px] text-slate-500 hover:bg-slate-100 hover:text-slate-800 dark:border-slate-600 dark:bg-slate-900 dark:text-slate-300"
+            >
+              ×
+            </button>
+          )}
+        </div>
         <select
           value={pollSeconds}
           onChange={(e) => setPollSeconds(Number(e.target.value))}
