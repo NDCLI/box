@@ -109,7 +109,7 @@ export default function DuplicateList({
   onDeleteGroup,
   canDelete,
   currentPage,
-  totalPages,
+  totalPages: _totalPages,
   onPageChange,
   itemsPerPage,
   settings,
