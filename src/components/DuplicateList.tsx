@@ -157,14 +157,24 @@ export default function DuplicateList({
     saveReviewedSignatures(reviewedStorageKey, next);
   };
 
-  const visiblePaginatedGroups = useMemo(
-    () => paginatedGroups.filter((group) => !reviewedSigs.has(getDuplicateGroupSignature(group))),
-    [paginatedGroups, reviewedSigs]
-  );
-  const reviewedGroupCount = useMemo(
-    () => filteredDuplicateGroups.filter((group) => reviewedSigs.has(getDuplicateGroupSignature(group))).length,
+  const unreviewedGroups = useMemo(
+    () => filteredDuplicateGroups.filter((group) => !reviewedSigs.has(getDuplicateGroupSignature(group))),
     [filteredDuplicateGroups, reviewedSigs]
   );
+  const reviewedGroupCount = filteredDuplicateGroups.length - unreviewedGroups.length;
+  const pageSize = Math.max(1, itemsPerPage);
+  const effectiveTotalPages = Math.max(1, Math.ceil(unreviewedGroups.length / pageSize));
+  const effectivePage = Math.min(Math.max(1, currentPage), effectiveTotalPages);
+  const visiblePaginatedGroups = useMemo(
+    () => unreviewedGroups.slice((effectivePage - 1) * pageSize, effectivePage * pageSize),
+    [unreviewedGroups, effectivePage, pageSize]
+  );
+
+  useEffect(() => {
+    if (currentPage > effectiveTotalPages) {
+      onPageChange(effectiveTotalPages);
+    }
+  }, [currentPage, effectiveTotalPages, onPageChange]);
   const [viewMode, setViewMode] = useState<'table' | 'cards'>('table');
   const [quickViewBox, setQuickViewBox] = useState<QuickViewBox | null>(null);
   const quickDragRef = useRef<{
@@ -753,25 +763,25 @@ export default function DuplicateList({
         </div>
 
         {/* Pagination footer */}
-        {totalPages > 1 && (
+        {effectiveTotalPages > 1 && (
           <div className="flex shrink-0 items-center justify-between border-t border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] px-3 py-2">
             <button
               type="button"
-              onClick={() => onPageChange(Math.max(1, currentPage - 1))}
-              disabled={currentPage === 1}
+              onClick={() => onPageChange(Math.max(1, effectivePage - 1))}
+              disabled={effectivePage === 1}
               className="dt-btn dt-btn-secondary dt-btn-sm"
             >
               <ChevronLeft className="h-3.5 w-3.5" />
             </button>
 
             <span className="dt-mono text-xs font-medium text-[var(--text-secondary)]">
-              Trang {currentPage} / {totalPages}
+              {vi ? 'Trang' : 'Page'} {effectivePage} / {effectiveTotalPages}
             </span>
 
             <button
               type="button"
-              onClick={() => onPageChange(Math.min(totalPages, currentPage + 1))}
-              disabled={currentPage === totalPages}
+              onClick={() => onPageChange(Math.min(effectiveTotalPages, effectivePage + 1))}
+              disabled={effectivePage === effectiveTotalPages}
               className="dt-btn dt-btn-secondary dt-btn-sm"
             >
               <ChevronRight className="h-3.5 w-3.5" />
