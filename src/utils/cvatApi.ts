@@ -107,6 +107,11 @@ declare global {
       gdriveSignIn?: () => Promise<GDriveStatus>;
       gdriveSignOut?: () => Promise<GDriveStatus>;
       gdriveUploadZip?: (request: GDriveUploadZipInput) => Promise<GDriveUploadResult>;
+      exportPickFolder?: (initialDir?: string) => Promise<string | null>;
+      exportPickSaveZip?: (request?: { defaultName?: string; initialDir?: string }) => Promise<string | null>;
+      exportWriteRelativeFile?: (request: { baseDir: string; relativePath: string; data: Uint8Array }) => Promise<{ path: string; bytes: number }>;
+      exportSaveBinaryFile?: (request: { targetPath: string; data: Uint8Array; append?: boolean }) => Promise<{ path: string; bytes: number }>;
+      exportOpenPath?: (path: string) => Promise<{ opened: string }>;
     };
   }
 }
@@ -271,6 +276,58 @@ export async function getCvatJobTaskId(connection: CvatConnection, jobId: number
   const job = await cvatFetch<CvatJob>(connection, `/jobs/${jobId}`);
   if (!Number.isSafeInteger(job.task_id) || job.task_id! < 1) throw new Error('Job không có Task ID hợp lệ.');
   return job.task_id!;
+}
+
+export interface CvatTaskMetadataBundle {
+  task: CvatTask;
+  meta: ViewerMeta;
+  labels: CvatLabel[];
+  jobs: CvatJobSummary[];
+}
+
+export async function loadCvatTaskMetadataBundle(
+  connection: CvatConnection,
+  taskId: number,
+): Promise<CvatTaskMetadataBundle> {
+  const scope = cacheScopePrefix(connection);
+  const task = await cvatFetch<CvatTask>(connection, `/tasks/${taskId}`);
+  const updated = task.updated_date ?? '';
+  const sizeKey = task.size ?? '';
+
+  const [meta, labels, jobs] = await Promise.all([
+    cachedDesktopFetch(
+      connection,
+      scope ? `${scope}|task:${taskId}|meta|${sizeKey}` : null,
+      () => cvatFetch<ViewerMeta>(connection, `/tasks/${taskId}/data/meta`),
+    ),
+    cachedDesktopFetch(
+      connection,
+      scope && updated ? `${scope}|task:${taskId}|labels|${updated}` : null,
+      () => listCvatTaskLabels(connection, taskId),
+    ),
+    listCvatJobs(connection, taskId),
+  ]);
+
+  return {
+    task,
+    meta,
+    labels: labels.length > 0 ? labels : normalizeLabels(task.labels),
+    jobs,
+  };
+}
+
+export async function loadCvatJobShapesCached(
+  connection: CvatConnection,
+  jobId: number,
+  updatedDate?: string,
+): Promise<CvatShape[]> {
+  const scope = cacheScopePrefix(connection);
+  const anns = await cachedDesktopFetch(
+    connection,
+    scope && updatedDate ? `${scope}|job:${jobId}|annotations|${updatedDate}` : null,
+    () => cvatFetch<CvatAnnotations>(connection, `/jobs/${jobId}/annotations`),
+  );
+  return Array.isArray(anns.shapes) ? anns.shapes : [];
 }
 
 async function requestDesktop(

@@ -276,6 +276,38 @@ export function createTauriDesktopBridge(win: Window = window): NonNullable<Wind
         },
       });
     },
+    exportPickFolder: (initialDir?: string) =>
+      invoke<string | null>('export_pick_folder', { initialDir: initialDir ?? null }),
+    exportPickSaveZip: (request?: { defaultName?: string; initialDir?: string }) =>
+      invoke<string | null>('export_pick_save_zip', { request: request ?? null }),
+    exportWriteRelativeFile: (request: { baseDir: string; relativePath: string; data: Uint8Array }) => {
+      const u8 = toUint8Array(request.data);
+      if (!u8) {
+        return Promise.reject(new Error('Dữ liệu tệp xuất không hợp lệ.'));
+      }
+      return invoke<{ path: string; bytes: number }>('export_write_relative_file', {
+        request: {
+          baseDir: request.baseDir,
+          relativePath: request.relativePath,
+          dataBase64: encodeBase64(u8),
+        },
+      });
+    },
+    exportSaveBinaryFile: (request: { targetPath: string; data: Uint8Array; append?: boolean }) => {
+      const u8 = toUint8Array(request.data);
+      if (!u8) {
+        return Promise.reject(new Error('Dữ liệu tệp lưu không hợp lệ.'));
+      }
+      return invoke<{ path: string; bytes: number }>('export_save_binary_file', {
+        request: {
+          targetPath: request.targetPath,
+          dataBase64: encodeBase64(u8),
+          append: Boolean(request.append),
+        },
+      });
+    },
+    exportOpenPath: (path: string) =>
+      invoke<{ opened: string }>('export_open_path', { path }),
   };
 }
 

@@ -10,7 +10,7 @@ const appIconUrl = `${import.meta.env.BASE_URL}app-icon.svg`;
 interface HeaderProps {
   dataset?: CVATDataset | null;
   cvatFrameSource?: CvatFrameSource | null;
-  activeProject?: 'count' | 'anpr' | 'dpm' | 'imageview' | 'overlap' | 'settings';
+  activeProject?: 'count' | 'anpr' | 'dpm' | 'imageview' | 'overlap' | 'downloader' | 'settings';
 }
 
 function formatServerHost(serverUrl: string): string {
@@ -29,6 +29,7 @@ function Header({ dataset, cvatFrameSource, activeProject }: HeaderProps) {
 
   const sectionLabel = (() => {
     if (activeProject === 'settings') return vi ? 'Cài đặt' : 'Settings';
+    if (activeProject === 'downloader') return vi ? 'Tải ảnh lân cận theo tên' : 'Sorted Image Downloader';
     if (activeProject === 'overlap') return vi ? 'Theo dõi hoạt động (Beta)' : 'Activity Monitor (Beta)';
     if (!dataset) return vi ? 'Nguồn dữ liệu' : 'Data Source';
     if (activeProject === 'anpr') return vi ? 'ANPR biển số' : 'ANPR Plates';

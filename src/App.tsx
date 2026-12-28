@@ -29,9 +29,10 @@ import { useLocale } from './i18n/LocaleProvider';
 import { AnprProject } from './components/AnprProject';
 import { DpmSsegProject, type DpmPreviewRequest } from './components/DpmSsegProject';
 import { getLabelColor } from './constants/colors';
-import { LayoutDashboard, CarFront, Settings, Images, House, ChevronsLeft, ChevronsRight, ScanSearch, Download, Activity } from 'lucide-react';
+import { LayoutDashboard, CarFront, Settings, Images, House, ChevronsLeft, ChevronsRight, ScanSearch, Download, Activity, FolderDown } from 'lucide-react';
 import SettingsPanel from './components/SettingsPanel';
 import OverlapAttributionPanel from './components/OverlapAttributionPanel';
+import NeighborImageDownloaderPanel from './components/NeighborImageDownloaderPanel';
 import type { BoxDiffItem } from './utils/overlapAttribution';
 import DriveUploadModal from './components/DriveUploadModal';
 import { createCvatSource, createZipSource } from './imageview/sources';
@@ -48,10 +49,11 @@ interface PendingDeletePayload {
 
 export default function App() {
   const { locale } = useLocale();
-  const [project, setProject] = useState<'count' | 'anpr' | 'dpm' | 'imageview' | 'overlap' | 'settings'>('count');
+  const [project, setProject] = useState<'count' | 'anpr' | 'dpm' | 'imageview' | 'overlap' | 'downloader' | 'settings'>('count');
   const [imageViewVisited, setImageViewVisited] = useState(false);
   const [dpmVisited, setDpmVisited] = useState(false);
   const [overlapVisited, setOverlapVisited] = useState(false);
+  const [downloaderVisited, setDownloaderVisited] = useState(false);
   const [availableUpdate, setAvailableUpdate] = useState<string | null>(null);
   const [installingUpdate, setInstallingUpdate] = useState(false);
   const [updateProgress, setUpdateProgress] = useState<{ percent: number; phase: 'download' | 'prepare' | 'restart' }>({ percent: 0, phase: 'download' });
@@ -864,7 +866,7 @@ export default function App() {
               <button
                 type="button"
                 title={locale === 'vi' ? 'Trang chính' : 'Home'}
-                className={project !== 'settings' ? 'active' : ''}
+                className={project !== 'settings' && project !== 'overlap' && project !== 'downloader' ? 'active' : ''}
                 onClick={() => setProject('count')}
               >
                 <House />
@@ -919,6 +921,15 @@ export default function App() {
           <div className="project-sidebar-group-label">{locale === 'vi' ? 'Hệ thống' : 'System'}</div>
           <button
             type="button"
+            title={locale === 'vi' ? 'Tải ảnh lân cận theo tên & Metadata' : 'Sorted Neighbor Image Downloader'}
+            className={project === 'downloader' ? 'active' : ''}
+            onClick={() => { setDownloaderVisited(true); setProject(project === 'downloader' ? 'count' : 'downloader'); }}
+          >
+            <FolderDown />
+            <span>{locale === 'vi' ? 'Tải ảnh theo tên' : 'Name Downloader'}</span>
+          </button>
+          <button
+            type="button"
             title={locale === 'vi' ? 'Theo dõi hoạt động CVAT (Beta)' : 'CVAT Activity Monitor (Beta)'}
             className={project === 'overlap' ? 'active' : ''}
             onClick={() => { setOverlapVisited(true); setProject(project === 'overlap' ? 'count' : 'overlap'); }}
@@ -940,7 +951,7 @@ export default function App() {
 
         <main className={`app-main ${project === 'imageview' ? 'app-main-preview' : ''}`}>
           {/* Upload Zone (kept mounted via hidden so CVAT task/job lists survive close) */}
-          <div hidden={Boolean(fp.dataset) || project === 'settings' || project === 'overlap'} data-testid="shared-source" className="w-full">
+          <div hidden={Boolean(fp.dataset) || project === 'settings' || project === 'overlap' || project === 'downloader'} data-testid="shared-source" className="w-full">
             <UploadZone
               isDragging={fp.isDragging}
               fileInputRef={fp.fileInputRef}
@@ -965,7 +976,7 @@ export default function App() {
             onDismissSuccess={() => fp.setSuccessMsg(null)}
           />
 
-          {fp.dataset && project !== 'settings' && (
+          {fp.dataset && project !== 'settings' && project !== 'downloader' && (
             <FileInfoBar
               cacheBadge={<JobCacheBadge dataset={fp.dataset} source={cvatFrameSource} />}
               compact={project === 'imageview'}
@@ -1015,6 +1026,21 @@ export default function App() {
             </div>
           )}
 
+          {downloaderVisited && (
+            <div hidden={project !== 'downloader'}>
+              <NeighborImageDownloaderPanel
+                currentDataset={fp.dataset}
+                cvatConnection={cvatFrameSource?.connection ?? null}
+                onOpenZipFileInApp={async (zipFile) => {
+                  setCvatFrameSource(null);
+                  await fp.loadUploadedFile(zipFile);
+                  setImageViewVisited(true);
+                  setProject('imageview');
+                }}
+              />
+            </div>
+          )}
+
           {overlapVisited && (
             <div hidden={project !== 'overlap'}>
               <OverlapAttributionPanel
@@ -1025,7 +1051,7 @@ export default function App() {
             </div>
           )}
 
-          {project === 'imageview' || project === 'dpm' || project === 'overlap' ? null : project === 'settings' ? (
+          {project === 'imageview' || project === 'dpm' || project === 'overlap' || project === 'downloader' ? null : project === 'settings' ? (
             <SettingsPanel />
           ) : project === 'anpr' ? (
             <AnprProject locale={locale} dataset={fp.dataset} />

@@ -5,6 +5,10 @@ export type Locale = 'en' | 'vi';
 const STORAGE_KEY = 'cvat-tools-locale';
 
 const english: Record<string, string> = {
+  'Tải ảnh theo tên': 'Name Downloader',
+  'Tải ảnh lân cận theo tên': 'Sorted Image Downloader',
+  'Tải ảnh lân cận theo tên & Metadata': 'Sorted Neighbor Image Downloader',
+  'Tải ảnh lân cận theo tên & giữ nguyên Metadata': 'Sorted Neighbor Image & Metadata Downloader',
   'Mở rộng thanh bên': 'Expand sidebar',
   'Điều hướng Issue': 'Issue navigation',
   'Frame có issue trước đó': 'Previous frame with issue',

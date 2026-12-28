@@ -47,7 +47,7 @@ describe('tauri-bridge', () => {
     expect(typeof installedBridge?.viewerFrameUrl).toBe('function');
   });
 
-  it('maps all 24 desktop methods 1-for-1 to Tauri v2 commands and events', async () => {
+  it('maps all desktop methods 1-for-1 to Tauri v2 commands and events', async () => {
     const invoke = vi.fn(async (cmd: string, args?: Record<string, unknown>) => {
       if (cmd === 'cvat_request') {
         const req = args?.request as { resource?: string };
@@ -98,6 +98,12 @@ describe('tauri-bridge', () => {
       if (cmd === 'gdrive_upload_zip') {
         return { id: 'f1', name: 'export.zip', webViewLink: 'https://drive.google.com/file/d/f1', updated: false };
       }
+      if (cmd === 'export_pick_folder') return 'D:/CVAT_Exports';
+      if (cmd === 'export_pick_save_zip') return 'D:/CVAT_Exports/bundle.zip';
+      if (cmd === 'export_write_relative_file' || cmd === 'export_save_binary_file') {
+        return { path: 'D:/CVAT_Exports/file.bin', bytes: 4 };
+      }
+      if (cmd === 'export_open_path') return { opened: 'D:/CVAT_Exports' };
       return null;
     });
 
@@ -274,6 +280,42 @@ describe('tauri-bridge', () => {
       },
     });
     expect(decodeBase64(encodeBase64(zipBytes))).toEqual(zipBytes);
+
+    // Neighbor image exporter commands
+    await expect(bridge.exportPickFolder!('D:/Init')).resolves.toBe('D:/CVAT_Exports');
+    expect(invoke).toHaveBeenCalledWith('export_pick_folder', { initialDir: 'D:/Init' });
+
+    await expect(bridge.exportPickSaveZip!({ defaultName: 'job_1.zip' })).resolves.toBe('D:/CVAT_Exports/bundle.zip');
+    expect(invoke).toHaveBeenCalledWith('export_pick_save_zip', { request: { defaultName: 'job_1.zip' } });
+
+    await bridge.exportWriteRelativeFile!({
+      baseDir: 'D:/CVAT_Exports',
+      relativePath: 'images/001.jpg',
+      data: new Uint8Array([1, 2, 3, 4]),
+    });
+    expect(invoke).toHaveBeenCalledWith('export_write_relative_file', {
+      request: {
+        baseDir: 'D:/CVAT_Exports',
+        relativePath: 'images/001.jpg',
+        dataBase64: encodeBase64(new Uint8Array([1, 2, 3, 4])),
+      },
+    });
+
+    await bridge.exportSaveBinaryFile!({
+      targetPath: 'D:/CVAT_Exports/bundle.zip',
+      data: new Uint8Array([1, 2, 3, 4]),
+      append: true,
+    });
+    expect(invoke).toHaveBeenCalledWith('export_save_binary_file', {
+      request: {
+        targetPath: 'D:/CVAT_Exports/bundle.zip',
+        dataBase64: encodeBase64(new Uint8Array([1, 2, 3, 4])),
+        append: true,
+      },
+    });
+
+    await bridge.exportOpenPath!('D:/CVAT_Exports');
+    expect(invoke).toHaveBeenCalledWith('export_open_path', { path: 'D:/CVAT_Exports' });
   });
 
   it('parses binary ArrayBuffer, cancelled 1-byte ArrayBuffer, and JSON base64 viewer_frame responses', () => {

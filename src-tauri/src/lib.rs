@@ -1,5 +1,6 @@
 pub mod cvat_api;
 pub mod dpapi;
+pub mod exporter;
 pub mod gdrive;
 pub mod imageview;
 
@@ -104,6 +105,11 @@ pub fn run() {
             gdrive::gdrive_auth_start,
             gdrive::gdrive_auth_signout,
             gdrive::gdrive_upload_zip,
+            exporter::export_pick_folder,
+            exporter::export_pick_save_zip,
+            exporter::export_write_relative_file,
+            exporter::export_save_binary_file,
+            exporter::export_open_path,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

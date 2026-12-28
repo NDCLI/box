@@ -33,6 +33,7 @@ export interface UseFileProcessorReturn {
   // Handlers
   handleUploadClick: () => void;
   handleFileChange: (e: React.ChangeEvent<HTMLInputElement>) => Promise<void>;
+  loadUploadedFile: (file: File) => Promise<void>;
   handleDragOver: (e: React.DragEvent) => void;
   handleDragLeave: () => void;
   handleDrop: (e: React.DragEvent) => Promise<void>;
@@ -243,6 +244,10 @@ export function useFileProcessor(
     }
   }, [xmlContent, xmlFilename]);
 
+  const loadUploadedFile = useCallback(async (uploaded: File) => {
+    await processUploadedFiles([uploaded]);
+  }, [processUploadedFiles]);
+
   return {
     file,
     isDragging,
@@ -260,6 +265,7 @@ export function useFileProcessor(
     fileInputRef,
     handleUploadClick,
     handleFileChange,
+    loadUploadedFile,
     handleDragOver,
     handleDragLeave,
     handleDrop,
