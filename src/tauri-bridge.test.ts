@@ -83,7 +83,13 @@ describe('tauri-bridge', () => {
       if (cmd === 'cvat_token_get') return 'stored-pat';
       if (cmd === 'cvat_token_has_default') return true;
       if (cmd === 'cvat_backup_save') return { path: 'C:/backup.json' };
-      if (cmd === 'gdrive_status' || cmd === 'gdrive_config_set' || cmd === 'gdrive_auth_start' || cmd === 'gdrive_auth_signout') {
+      if (
+        cmd === 'gdrive_status' ||
+        cmd === 'gdrive_config_set' ||
+        cmd === 'gdrive_auth_start' ||
+        cmd === 'gdrive_auth_signout' ||
+        cmd === 'gdrive_ensure_valid'
+      ) {
         return {
           configured: true,
           connected: true,
@@ -264,6 +270,9 @@ describe('tauri-bridge', () => {
 
     await bridge.gdriveSignOut!();
     expect(invoke).toHaveBeenCalledWith('gdrive_auth_signout');
+
+    await bridge.gdriveEnsureValid!();
+    expect(invoke).toHaveBeenCalledWith('gdrive_ensure_valid');
 
     const zipBytes = new Uint8Array([80, 75, 3, 4, 1, 2, 3]);
     await bridge.gdriveUploadZip!({

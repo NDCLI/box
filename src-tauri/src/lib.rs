@@ -104,6 +104,7 @@ pub fn run() {
             gdrive::gdrive_config_set,
             gdrive::gdrive_auth_start,
             gdrive::gdrive_auth_signout,
+            gdrive::gdrive_ensure_valid,
             gdrive::gdrive_upload_zip,
             gdrive::gdrive_upload_zip_file,
             exporter::export_pick_folder,

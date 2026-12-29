@@ -1672,6 +1672,18 @@ pub async fn gdrive_auth_signout(
 }
 
 #[tauri::command]
+pub async fn gdrive_ensure_valid(
+    _app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<Value, String> {
+    let endpoints = GoogleEndpoints::default();
+    let now_ms = now_epoch_ms();
+    let _ = ensure_access_token_inner(&state.gdrive, &state.http_client, &endpoints, now_ms).await?;
+    let current = state.gdrive.load_state().await;
+    Ok(format_status(&current, now_ms))
+}
+
+#[tauri::command]
 pub async fn gdrive_upload_zip(
     payload: Value,
     _app: AppHandle,

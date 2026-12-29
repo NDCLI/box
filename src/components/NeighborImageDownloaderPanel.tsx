@@ -12,6 +12,7 @@ import {
   ListChecks,
   LoaderCircle,
   Lock,
+  LogIn,
   PauseCircle,
   Search,
   Server,
@@ -52,8 +53,9 @@ const DEFAULT_SERVERS = [
 ];
 
 const RADIUS_PRESETS = [0, 3, 5, 10, 20, 50];
+const OUTPUT_MODE_STORAGE_KEY = 'cvat-neighbor-output-mode-v2';
 
-type OutputMode = 'zip' | 'folder' | 'both' | 'drive';
+type OutputMode = 'drive' | 'zip' | 'folder' | 'both';
 
 interface NeighborImageDownloaderPanelProps {
   currentDataset?: CVATDataset | null;
@@ -166,14 +168,15 @@ export default function NeighborImageDownloaderPanel({
   const [includeNeighborAnnotations, setIncludeNeighborAnnotations] = useState(true);
   const [outputMode, setOutputMode] = useState<OutputMode>(() => {
     try {
-      const saved = localStorage.getItem('cvat-neighbor-output-mode');
-      return saved === 'folder' || saved === 'both' || saved === 'zip' || saved === 'drive' ? saved : 'zip';
+      const saved = localStorage.getItem(OUTPUT_MODE_STORAGE_KEY);
+      return saved === 'folder' || saved === 'both' || saved === 'zip' || saved === 'drive' ? saved : 'drive';
     } catch {
-      return 'zip';
+      return 'drive';
     }
   });
   const [uploadToDriveAlso, setUploadToDriveAlso] = useState<boolean>(false);
   const [gdriveStatus, setGdriveStatus] = useState<GDriveStatus | null>(null);
+  const [isDriveSigningIn, setIsDriveSigningIn] = useState<boolean>(false);
   const [driveFolderUrl, setDriveFolderUrl] = useState<string>('');
   const [driveFilenameInput, setDriveFilenameInput] = useState<string>('');
   const [driveOverwrite, setDriveOverwrite] = useState<boolean>(true);
@@ -416,8 +419,24 @@ export default function NeighborImageDownloaderPanel({
   const handleOutputModeChange = (mode: OutputMode) => {
     setOutputMode(mode);
     try {
-      localStorage.setItem('cvat-neighbor-output-mode', mode);
+      localStorage.setItem(OUTPUT_MODE_STORAGE_KEY, mode);
     } catch {}
+  };
+
+  const handleQuickDriveSignIn = async () => {
+    if (!desktop?.gdriveSignIn || isDriveSigningIn) return;
+    setIsDriveSigningIn(true);
+    setError(null);
+    try {
+      const updated = await desktop.gdriveSignIn();
+      setGdriveStatus(updated);
+      setDriveFolderUrl((prev) => prev || updated.defaultFolderUrl || '');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+      refreshGDriveStatus();
+    } finally {
+      setIsDriveSigningIn(false);
+    }
   };
 
   const handlePickFolder = async () => {
@@ -462,13 +481,51 @@ export default function NeighborImageDownloaderPanel({
     const needsZipBuild = needsLocalZip || needsDrive;
 
     if (needsDrive) {
-      const latestDrive = desktop?.gdriveStatus ? await desktop.gdriveStatus().catch(() => gdriveStatus) : gdriveStatus;
+      let latestDrive = desktop?.gdriveStatus ? await desktop.gdriveStatus().catch(() => gdriveStatus) : gdriveStatus;
       if (latestDrive) setGdriveStatus(latestDrive);
-      if (!latestDrive?.configured || !latestDrive?.connected) {
+      if (!latestDrive?.configured) {
         setError(
           vi
-            ? 'Chưa đăng nhập Google Drive. Hãy bấm "Cài đặt Google Drive" để kết nối tài khoản trước khi tải lên.'
-            : 'Google Drive is not connected. Open Google Drive Settings to sign in first.',
+            ? 'Chưa cấu hình Google OAuth Client ID. Hãy bấm "Cài đặt Google Drive" để nhập Client ID trước.'
+            : 'Google OAuth Client ID is not configured. Open Google Drive Settings first.',
+        );
+        return;
+      }
+      // Pre-validate & refresh Google Drive token BEFORE downloading any CVAT images so an expired token never wastes download time!
+      if (desktop?.gdriveEnsureValid) {
+        try {
+          latestDrive = await desktop.gdriveEnsureValid();
+          setGdriveStatus(latestDrive);
+        } catch {
+          // Token expired/revoked or not signed in -> trigger browser sign-in right away before fetching CVAT images
+          if (desktop.gdriveSignIn) {
+            try {
+              setIsDriveSigningIn(true);
+              latestDrive = await desktop.gdriveSignIn();
+              setGdriveStatus(latestDrive);
+            } catch (signInErr) {
+              setIsDriveSigningIn(false);
+              refreshGDriveStatus();
+              setError(signInErr instanceof Error ? signInErr.message : String(signInErr));
+              return;
+            } finally {
+              setIsDriveSigningIn(false);
+            }
+          } else {
+            refreshGDriveStatus();
+            setError(
+              vi
+                ? 'Phiên Google Drive đã hết hạn. Hãy đăng nhập lại Google Drive trước khi tải.'
+                : 'Google Drive session expired. Please sign in to Google Drive again.',
+            );
+            return;
+          }
+        }
+      } else if (!latestDrive?.connected) {
+        setError(
+          vi
+            ? 'Chưa đăng nhập Google Drive. Hãy bấm "Đăng nhập Drive" trước khi tải lên.'
+            : 'Not signed in to Google Drive. Click "Sign in Drive" first.',
         );
         return;
       }
@@ -1341,10 +1398,10 @@ export default function NeighborImageDownloaderPanel({
             <div className="grid grid-cols-2 gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1 sm:grid-cols-4">
               {(
                 [
+                  { id: 'drive', label: 'Google Drive', icon: CloudUpload },
                   { id: 'zip', label: vi ? '.ZIP máy' : 'Local .ZIP', icon: FileArchive },
                   { id: 'folder', label: vi ? 'Thư mục' : 'Folder', icon: FolderOpen },
                   { id: 'both', label: vi ? 'ZIP + Thư mục' : 'Both local', icon: FolderDown },
-                  { id: 'drive', label: 'Google Drive', icon: CloudUpload },
                 ] as const
               ).map(({ id, label, icon: Icon }) => (
                 <button
@@ -1417,17 +1474,34 @@ export default function NeighborImageDownloaderPanel({
                       </span>
                     )}
                   </span>
-                  {onOpenSettings && (
-                    <button
-                      type="button"
-                      disabled={isRunning}
-                      onClick={onOpenSettings}
-                      className="inline-flex items-center gap-1 text-[11px] font-semibold text-[var(--accent-text)] hover:underline"
-                    >
-                      <Settings className="h-3 w-3" />
-                      <span>{isDriveReady ? (vi ? 'Đổi tài khoản' : 'Settings') : (vi ? 'Cài đặt Google Drive' : 'Configure Drive')}</span>
-                    </button>
-                  )}
+                  <div className="flex items-center gap-2">
+                    {gdriveStatus?.configured && !isDriveReady && desktop?.gdriveSignIn && (
+                      <button
+                        type="button"
+                        disabled={isRunning || isDriveSigningIn}
+                        onClick={() => void handleQuickDriveSignIn()}
+                        className="inline-flex items-center gap-1 rounded bg-[var(--accent-primary)] px-2 py-0.5 text-[11px] font-semibold text-white hover:opacity-90 disabled:opacity-50"
+                      >
+                        {isDriveSigningIn ? (
+                          <LoaderCircle className="h-3 w-3 animate-spin" />
+                        ) : (
+                          <LogIn className="h-3 w-3" />
+                        )}
+                        <span>{isDriveSigningIn ? (vi ? 'Đang mở…' : 'Signing in…') : (vi ? 'Đăng nhập lại' : 'Sign in')}</span>
+                      </button>
+                    )}
+                    {onOpenSettings && (
+                      <button
+                        type="button"
+                        disabled={isRunning}
+                        onClick={onOpenSettings}
+                        className="inline-flex items-center gap-1 text-[11px] font-semibold text-[var(--accent-text)] hover:underline"
+                      >
+                        <Settings className="h-3 w-3" />
+                        <span>{isDriveReady ? (vi ? 'Cài đặt' : 'Settings') : (vi ? 'Cài đặt Drive' : 'Configure Drive')}</span>
+                      </button>
+                    )}
+                  </div>
                 </div>
 
                 <input

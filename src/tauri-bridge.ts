@@ -262,6 +262,7 @@ export function createTauriDesktopBridge(win: Window = window): NonNullable<Wind
       invoke<GDriveStatus>('gdrive_config_set', { config: config ?? null }),
     gdriveSignIn: () => invoke<GDriveStatus>('gdrive_auth_start'),
     gdriveSignOut: () => invoke<GDriveStatus>('gdrive_auth_signout'),
+    gdriveEnsureValid: () => invoke<GDriveStatus>('gdrive_ensure_valid'),
     gdriveUploadZip: (payload: GDriveUploadZipInput & { bytes?: Uint8Array | ArrayBuffer }) => {
       const rawBytes = payload.data ?? payload.bytes;
       const u8 = toUint8Array(rawBytes);

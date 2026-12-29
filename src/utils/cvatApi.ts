@@ -122,6 +122,7 @@ declare global {
       gdriveSaveConfig?: (config: GDriveSaveConfigInput) => Promise<GDriveStatus>;
       gdriveSignIn?: () => Promise<GDriveStatus>;
       gdriveSignOut?: () => Promise<GDriveStatus>;
+      gdriveEnsureValid?: () => Promise<GDriveStatus>;
       gdriveUploadZip?: (request: GDriveUploadZipInput) => Promise<GDriveUploadResult>;
       gdriveUploadZipFile?: (request: GDriveUploadZipFileInput) => Promise<GDriveUploadResult>;
       onGDriveUploadProgress?: (callback: (progress: GDriveUploadProgress) => void) => () => void;
