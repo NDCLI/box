@@ -220,6 +220,7 @@ export function computeCutsForOtherMasks<T extends MaskLike>(
   activeMask: T | null,
   otherMasks: T[],
   settings: MaskOverlapSettings,
+  originalSizes?: WeakMap<T, number>,
 ): { cuts: MaskCutEntry<T>[]; skipped: MaskCutSkipped<T>[] } {
   const cuts: MaskCutEntry<T>[] = [];
   const skipped: MaskCutSkipped<T>[] = [];
@@ -257,12 +258,16 @@ export function computeCutsForOtherMasks<T extends MaskLike>(
 
     if (removedPixels === 0) continue;
 
-    const removedPercent = originalPixels > 0 ? (removedPixels / originalPixels) * 100 : 100;
+    // Carry a baseline through successive strokes of this mask editing session.
+    // Undo restores the preceding box object and therefore its own baseline.
+    const baseline = originalSizes?.get(other) ?? originalPixels;
+    const cumulativeLoss = baseline - (originalPixels - removedPixels);
+    const removedPercent = (cumulativeLoss / baseline) * 100;
     if (removedPixels >= originalPixels) {
       skipped.push({ targetBox: other, reason: 'empty', removedPercent: 100 });
       continue;
     }
-    if (!safeRemoval(originalPixels, removedPixels, settings.maxCutPercent)) {
+    if (!safeRemoval(baseline, cumulativeLoss, settings.maxCutPercent)) {
       skipped.push({ targetBox: other, reason: 'exceeds_threshold', removedPercent });
       continue;
     }
@@ -273,18 +278,16 @@ export function computeCutsForOtherMasks<T extends MaskLike>(
       continue;
     }
 
-    cuts.push({
-      targetBox: other,
-      nextBox: {
-        ...other,
-        xtl: encoded.xtl,
-        ytl: encoded.ytl,
-        xbr: encoded.xbr,
-        ybr: encoded.ybr,
-        maskRle: encoded.maskRle,
-      },
-      removedPixels,
-    });
+    const nextBox = {
+      ...other,
+      xtl: encoded.xtl,
+      ytl: encoded.ytl,
+      xbr: encoded.xbr,
+      ybr: encoded.ybr,
+      maskRle: encoded.maskRle,
+    };
+    originalSizes?.set(nextBox, baseline);
+    cuts.push({ targetBox: other, nextBox, removedPixels });
   }
 
   return { cuts, skipped };

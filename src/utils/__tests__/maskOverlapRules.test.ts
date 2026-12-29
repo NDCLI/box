@@ -143,6 +143,17 @@ describe('mask loss regressions', () => {
     expect(result.cuts[0].removedPixels).toBe(1);
   });
 
+  it('limits the cumulative loss across separate strokes before finishing a mask', () => {
+    const baseline = new WeakMap<typeof road, number>();
+    const first = computeCutsForOtherMasks(expandMaskToFrameBuffer(car, 20, 20), 20, 20,
+      'car', null, [road], cut, baseline);
+    const second = computeCutsForOtherMasks(expandMaskToFrameBuffer(truck, 20, 20), 20, 20,
+      'car', null, [first.cuts[0].nextBox], cut, baseline);
+    expect(first.cuts[0].removedPixels).toBe(40);
+    expect(second.cuts).toHaveLength(0);
+    expect(second.skipped[0].removedPercent).toBe(64);
+  });
+
   it('does not cut hidden, locked, malformed or unknown masks', () => {
     for (const mask of [{ ...road, hidden: true }, { ...road, lock: true }, { ...road, outside: true },
       { ...road, serverPayload: { locked: true } }, { ...road, maskRle: [0, 99] }, { ...road, label: 'label_12' }]) {

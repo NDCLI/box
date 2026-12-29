@@ -211,6 +211,8 @@ export default function ViewerPage(props) {
   const [activeFocusMask, setActiveFocusMask] = createSignal(null)
   const [hiddenFocusMaskIds, setHiddenFocusMaskIds] = createSignal(new Set())
   let focusMaskCanvasRef = null
+  let maskSessionSizes = new WeakMap()
+  let polygonAnchor = null
   let maskLayerCanvasRef = null
   let strokeCanvas = null
   const [peekMask, setPeekMask] = createSignal(false)
@@ -336,6 +338,7 @@ export default function ViewerPage(props) {
 
   function updateAnnotationsInPlace(nextAnnotations) {
     if (!nextAnnotations) return
+    exitMaskEditMode()
     cancelActiveResize()
     cancelActiveMarquee()
     batch(() => {
@@ -774,6 +777,7 @@ export default function ViewerPage(props) {
   }
 
   function clearMaskPolyDraft() {
+    polygonAnchor = null
     setMaskPolyPoints([])
   }
 
@@ -789,6 +793,7 @@ export default function ViewerPage(props) {
     setPeekMask(false)
     setSelectedBoxIndices([])
     if (keepDrawing) {
+      maskSessionSizes = new WeakMap()
       setMaskTool('brush')
       setCopyNotice({ type: 'info', text: 'Sẵn sàng vẽ mask mới. Ctrl+S để lưu các thay đổi.' })
     } else exitMaskEditMode()
@@ -817,6 +822,7 @@ export default function ViewerPage(props) {
   }
 
   function exitMaskEditMode() {
+    maskSessionSizes = new WeakMap()
     setPeekMask(false)
     cancelActiveMaskPaint()
     clearMaskPolyDraft()
@@ -875,12 +881,16 @@ export default function ViewerPage(props) {
   function commitMaskBufferEdit({ buffer, width, height, targetBox, image, imageKey, targetIndex, value, actionName }) {
     const overlapCfg = maskOverlapSettings()
     const frameMasks = currentVisibleMaskBoxes()
-    if (editBusy() || isFrameLockedByJob() || !canEditMask() || image !== displayedImage() ||
+    if (editBusy() || isFrameLockedByJob() || !canEditMask() || visibleFocusMask() || image !== displayedImage() ||
         imageKey !== currentImageKey() || targetIndex !== displayedViewerIndex() ||
         (targetBox && (!canResizeBox() || protectedMask(targetBox) || isBoxHidden(targetBox) ||
           !currentBoxes().includes(targetBox) || !validMask(targetBox, width, height)))) {
       setCopyNotice({ type: 'info', text: 'Không thể sửa mask bị khóa, ẩn, thiếu dữ liệu hoặc đã thay đổi.' })
       return false
+    }
+    if (targetBox && value === 1) {
+      const pixelsBefore = targetBox.maskRle.reduce((count, run, i) => i % 2 ? count + run : count, 0)
+      if (buffer.reduce((count, v) => count + v, 0) === pixelsBefore) return false
     }
     const activeLabel = targetBox ? targetBox.label : (activeLabelOption()?.name || '')
     const fitting = overlapCfg.fitHead && activeLabel.trim().toLowerCase() === 'head'
@@ -894,7 +904,7 @@ export default function ViewerPage(props) {
     } else if (value === 1 && overlapCfg.mode === 'clip_new') {
       clippedPixels = clipBufferAgainstOtherMasks(buffer, width, height, activeLabel, targetBox, frameMasks, overlapCfg, review)
     } else if (value === 1 && canResizeBox() && overlapCfg.mode === 'cut_others') {
-      cutResult = computeCutsForOtherMasks(buffer, width, height, activeLabel, targetBox, frameMasks, overlapCfg)
+      cutResult = computeCutsForOtherMasks(buffer, width, height, activeLabel, targetBox, frameMasks, overlapCfg, maskSessionSizes)
     }
 
     const encoded = encodeGridToMaskRle(buffer, width, height, 0, 0)
@@ -1023,6 +1033,12 @@ export default function ViewerPage(props) {
   function commitMaskPolygonDraft() {
     const pts = maskPolyPoints()
     const tool = maskTool()
+    if (!polygonAnchor || polygonAnchor.image !== displayedImage() || polygonAnchor.target !== selectedBox() ||
+        polygonAnchor.job !== workingJobId() || editBusy()) {
+      clearMaskPolyDraft()
+      setCopyNotice({ type: 'info', text: 'Đã dừng polygon vì frame hoặc đối tượng thay đổi.' })
+      return false
+    }
     if ((tool !== 'poly_add' && tool !== 'poly_sub') || pts.length < 3) return false
     const img = displayedImage()
     const imgW = Math.round(img?.width || 0)
@@ -1082,38 +1098,36 @@ export default function ViewerPage(props) {
   const canEditMask = () => canDrawBox() && (props.source.supportsMask === true || hasMaskAnnotations())
 
   function toggleMaskTool(tool) {
-    if (!canEditMask()) return
+    if (!canEditMask() || isFrameLockedByJob() || editBusy()) return
     setPeekMask(false)
-    const current = maskTool()
-    const next = current === tool ? null : tool
+    if (maskTool() === tool) return
+    if (maskPolyPoints().length) {
+      setCopyNotice({ type: 'info', text: 'Nhấn N để khép polygon hoặc Esc để bỏ trước khi đổi công cụ.' })
+      return
+    }
     cancelActiveDraw()
     cancelActiveMarquee()
     cancelActiveMaskPaint()
     clearMaskPolyDraft()
     setDrawMode(false)
     setMarqueeMode(false)
-    setMaskTool(next)
-    if (next) {
-      if (!showBoxes()) setShowBoxes(true)
-      const sel = selectedBox()
-      if ((tool === 'eraser' || tool === 'poly_sub') && (!sel || sel.shapeType !== 'mask')) {
-        setCopyNotice({ type: 'info', text: 'Chọn 1 mask trên ảnh rồi dùng tẩy / polygon trừ.' })
-      } else if (tool === 'brush') {
-        const msg = sel && sel.shapeType === 'mask'
-          ? `Đang sửa mask "${sel.label}" · Kéo cọ tô, [ ] đổi cỡ cọ, Shift+DblClick để sửa nhanh.`
-          : `Đang vẽ mask mới "${activeLabelOption()?.name || ''}" · Kéo cọ tô, [ ] đổi cỡ cọ.`
-        setCopyNotice({ type: 'info', text: msg })
-      } else if (tool === 'poly_add') {
-        const msg = sel && sel.shapeType === 'mask'
-          ? `Polygon + trên "${sel.label}" · Click đặt đỉnh, Enter/DblClick/click điểm đầu để khép.`
-          : `Polygon + mask mới "${activeLabelOption()?.name || ''}" · Click đặt đỉnh, Enter/DblClick/click điểm đầu để khép.`
-        setCopyNotice({ type: 'info', text: msg })
-      } else if (tool === 'poly_sub') {
-        setCopyNotice({ type: 'info', text: `Polygon − trừ khỏi "${sel.label}" · Click đặt đỉnh, Enter/DblClick để cắt.` })
-      }
-    } else {
-      setMaskRulesOpen(false)
-      setCursorImagePos(null)
+    setMaskTool(tool)
+    if (!showBoxes()) setShowBoxes(true)
+    const sel = selectedBox()
+    if ((tool === 'eraser' || tool === 'poly_sub') && (!sel || sel.shapeType !== 'mask')) {
+      setCopyNotice({ type: 'info', text: 'Chọn 1 mask trên ảnh rồi dùng tẩy / polygon trừ.' })
+    } else if (tool === 'brush') {
+      const msg = sel && sel.shapeType === 'mask'
+        ? `Đang sửa mask "${sel.label}" · Kéo cọ tô, [ ] đổi cỡ cọ, Shift+DblClick để sửa nhanh.`
+        : `Đang vẽ mask mới "${activeLabelOption()?.name || ''}" · Kéo cọ tô, [ ] đổi cỡ cọ.`
+      setCopyNotice({ type: 'info', text: msg })
+    } else if (tool === 'poly_add') {
+      const msg = sel && sel.shapeType === 'mask'
+        ? `Polygon + trên "${sel.label}" · Click đặt đỉnh, Enter/DblClick/click điểm đầu để khép.`
+        : `Polygon + mask mới "${activeLabelOption()?.name || ''}" · Click đặt đỉnh, Enter/DblClick/click điểm đầu để khép.`
+      setCopyNotice({ type: 'info', text: msg })
+    } else if (tool === 'poly_sub') {
+      setCopyNotice({ type: 'info', text: `Polygon − trừ khỏi "${sel.label}" · Click đặt đỉnh, Enter/DblClick để cắt.` })
     }
   }
 
@@ -2008,7 +2022,7 @@ export default function ViewerPage(props) {
       }
 
       const isSpaceKey = event.code === 'Space' || event.key === ' ' || event.key === 'Spacebar'
-      const spaceConfiguredForDraw = currentShortcuts.spaceToDraw || currentShortcuts.drawBox === ' '
+      const spaceConfiguredForDraw = !maskTool() && (currentShortcuts.spaceToDraw || currentShortcuts.drawBox === ' ')
 
       if (isSpaceKey) {
         if (drawMode()) {
@@ -2041,7 +2055,8 @@ export default function ViewerPage(props) {
       if ((event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === 'z') {
         event.preventDefault()
         event.stopPropagation()
-        if (event.shiftKey) void handleRedo()
+        if (maskPolyPoints().length && !event.shiftKey) setMaskPolyPoints(prev => prev.slice(0, -1))
+        else if (event.shiftKey) void handleRedo()
         else void handleUndo()
         return
       }
@@ -2471,7 +2486,7 @@ export default function ViewerPage(props) {
   }
 
   function handleViewerDoubleClick(event) {
-    if (event?.shiftKey && canEditMask() && !isFrameLockedByJob()) {
+    if (!maskTool() && event?.shiftKey && canEditMask() && !isFrameLockedByJob()) {
       const pt = toImageCoords(event.clientX, event.clientY, { clampToImage: true })
       if (pt) {
         if (!showBoxes()) setShowBoxes(true)
@@ -2562,7 +2577,7 @@ export default function ViewerPage(props) {
         return
       }
       const pt = toImageCoords(event.clientX, event.clientY, { clampToImage: true })
-      if (!pt) return
+      if (!pt || editBusy() || visibleFocusMask()) return
       const pts = maskPolyPoints()
       // Snap-close if clicking near the first vertex
       if (pts.length >= 3) {
@@ -2581,6 +2596,7 @@ export default function ViewerPage(props) {
         setCopyNotice({ type: 'error', text: 'Chưa có nhãn để vẽ mask.' })
         return
       }
+      if (!pts.length) polygonAnchor = { image: displayedImage(), target: sel, job: workingJobId() }
       setMaskPolyPoints((prev) => [...prev, { x: pt.x, y: pt.y }])
       setCursorImagePos(pt)
       return
@@ -2603,7 +2619,7 @@ export default function ViewerPage(props) {
       const imgW = Math.round(img?.width || 0)
       const imgH = Math.round(img?.height || 0)
       const pt = toImageCoords(event.clientX, event.clientY, { clampToImage: true })
-      if (!img || imgW <= 0 || imgH <= 0 || !pt) return
+      if (!img || imgW <= 0 || imgH <= 0 || !pt || editBusy() || visibleFocusMask()) return
 
       const tool = maskTool()
       const sel = selectedBox()
@@ -2624,7 +2640,7 @@ export default function ViewerPage(props) {
         : new Uint8Array(imgW * imgH)
       const value = tool === 'eraser' ? 0 : 1
       const paintLabel = targetMask ? targetMask.label : activeLabelOption().name
-      const paintColor = getLabelColor(paintLabel)
+      const paintColor = targetMask ? getShapeDisplayColor(targetMask, currentBoxes().indexOf(targetMask)) : getLabelColor(paintLabel)
 
       cancelActiveMaskPaint()
       activeMaskPaintState = {
@@ -2696,7 +2712,7 @@ export default function ViewerPage(props) {
         })
       }
 
-      const onWindowMouseUp = () => finishStroke()
+      const onWindowMouseUp = () => batch(finishStroke)
       window.addEventListener('blur', cancelActiveMaskPaint, { once: true })
       window.addEventListener('mousemove', onWindowMouseMove)
       window.addEventListener('mouseup', onWindowMouseUp, { once: true })
@@ -3732,6 +3748,13 @@ export default function ViewerPage(props) {
 
   createEffect(() => {
     viewerIndex()
+    displayedImage()
+    workingJobId()
+    maskSessionSizes = new WeakMap()
+    cancelActiveMaskPaint()
+    clearMaskPolyDraft()
+    setHeadPreview(null)
+    setPeekMask(false)
     setSelectedBoxIndices([])
     setHoveredBoxIndex(null)
     setCopyDialogOpen(false)
@@ -3760,7 +3783,7 @@ export default function ViewerPage(props) {
       setCopyDialogOpen(false)
       setDrawMode(false)
       setMarqueeMode(false)
-      setMaskTool(null)
+      exitMaskEditMode()
       cancelActiveDraw()
       cancelActiveResize()
       cancelActiveMarquee()
@@ -3773,6 +3796,7 @@ export default function ViewerPage(props) {
     if (!canDrawBox()) return
     const next = typeof force === 'boolean' ? force : !drawMode()
     if (next && isFrameLockedByJob()) return
+    if (next && maskTool()) exitMaskEditMode()
     setDrawMode(next)
     if (next) {
       setShowBoxes(true)
@@ -3791,6 +3815,7 @@ export default function ViewerPage(props) {
     if (!canEditAnnotations()) return
     const next = typeof force === 'boolean' ? force : !marqueeMode()
     if (next && isFrameLockedByJob()) return
+    if (next && maskTool()) exitMaskEditMode()
     if (next) {
       setShowBoxes(true)
       if (drawMode()) toggleDrawMode(false)
@@ -4503,7 +4528,7 @@ export default function ViewerPage(props) {
   function runHistoryStep(direction) {
     const isUndo = direction === 'undo'
     const stack = isUndo ? undoStack() : redoStack()
-    if (stack.length === 0 || editBusy()) return
+    if (stack.length === 0 || editBusy() || isMaskPainting() || maskPolyPoints().length) return
     const action = stack[stack.length - 1]
     if (action.kind === 'update' ? !canResizeBox() : !canEditAnnotations()) return
     setCopyNotice(null)
@@ -4555,6 +4580,17 @@ export default function ViewerPage(props) {
     }
 
     focusActionFrame(action)
+    if (maskTool() && action.navigateIndex === displayedViewerIndex()) {
+      const updated = action.kind === 'update' ? action : action.updates?.[0]
+      const created = action.kind === 'create' ? action.items?.[0] : action.creates?.[0]
+      const target = created ? (!isUndo && created.box) : (isUndo ? updated?.beforeBox : updated?.afterBox)
+      if (target?.shapeType === 'mask') {
+        const index = currentBoxes().findIndex(b => b === target ||
+          (Number.isInteger(target.serverShapeId) && b.serverShapeId === target.serverShapeId) ||
+          (target.localId && target.localId === b.localId))
+        if (index >= 0) setSelectedBoxIndices([index])
+      }
+    }
     setCopyNotice({
       type: 'info',
       text: `${isUndo ? 'Đã hoàn tác' : 'Đã làm lại'}: ${action.label}.`,
@@ -4854,6 +4890,10 @@ export default function ViewerPage(props) {
   }
 
   async function syncPendingChanges({ reason = 'manual' } = {}) {
+    if (isMaskPainting() || maskPolyPoints().length) {
+      if (reason === 'manual') setCopyNotice({ type: 'info', text: 'Hãy hoàn tất nét cọ hoặc polygon trước khi lưu.' })
+      return false
+    }
     if (syncBusy() || !canEditAnnotations()) return false
     const diff = dirtySummary()
     if (diff.total === 0) {
@@ -5406,11 +5446,7 @@ export default function ViewerPage(props) {
                         class={`viewer-mode-btn ${!drawMode() && !marqueeMode() && !maskTool() ? 'active' : ''}`}
                         onClick={() => {
                           if (drawMode()) toggleDrawMode(false)
-                          if (maskTool()) {
-                            cancelActiveMaskPaint()
-                            setMaskTool(null)
-                            setCursorImagePos(null)
-                          }
+                          if (maskTool()) exitMaskEditMode()
                           toggleMarqueeMode(false)
                         }}
                         aria-label="Chọn"
@@ -5519,7 +5555,7 @@ export default function ViewerPage(props) {
                           aria-label="Trừ mask bằng polygon"
                           aria-pressed={maskTool() === 'poly_sub'}
                           disabled={isFrameLockedByJob()}
-                          title="Cắt / trừ vùng mask bằng Polygon (Shift+P)"
+                          title="Cắt / trừ vùng mask bằng Polygon (R hoặc Shift+P)"
                         >
                           <svg viewBox="0 0 18 18" width="15" height="15" fill="none" aria-hidden="true">
                             <path d="M7.5 3 2.5 7l1.8 6.5h6.4l1.1-4" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" stroke-linecap="round" />
@@ -5983,7 +6019,7 @@ export default function ViewerPage(props) {
                     onMouseDown={(e) => e.stopPropagation()}
                     onDblClick={(e) => e.stopPropagation()}
                   >
-                    <button type="button" class="viewer-mask-ft-btn is-handle" title="Kéo thanh công cụ" aria-label="Kéo thanh công cụ" onPointerDown={moveMaskToolbar} onDblClick={() => setToolbarPosition(null)}>⠿</button>
+                    <button type="button" class="viewer-mask-ft-btn is-handle" title="Kéo thanh công cụ, nhấp đúp để đặt lại" aria-label="Kéo thanh công cụ" onPointerDown={moveMaskToolbar} onDblClick={() => setToolbarPosition(null)}>⠿</button>
                     <button
                       type="button"
                       class="viewer-mask-ft-btn is-done"
@@ -6002,7 +6038,7 @@ export default function ViewerPage(props) {
                       class={`viewer-mask-ft-btn ${maskTool() === 'brush' ? 'active' : ''}`}
                       onClick={() => toggleMaskTool('brush')}
                       aria-label="Cọ vẽ mask"
-                      title="Cọ vẽ / tô thêm mask (B)"
+                      title="Cọ vẽ (B) · Shift + cuộn đổi cỡ · Space + kéo để di chuyển"
                     >
                       <svg viewBox="0 0 16 16" width="15" height="15" fill="none" aria-hidden="true">
                         <path d="M11.8 2.2a1.7 1.7 0 0 1 2.4 2.4l-6.6 6.6-2.8.4.4-2.8 6.6-6.6Z" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round" />
@@ -6039,7 +6075,7 @@ export default function ViewerPage(props) {
                       class={`viewer-mask-ft-btn ${maskTool() === 'poly_sub' ? 'active' : ''}`}
                       onClick={() => toggleMaskTool('poly_sub')}
                       aria-label="Trừ bằng Polygon"
-                      title="Cắt / trừ vùng mask bằng Polygon (Shift+P)"
+                      title="Cắt / trừ vùng mask bằng Polygon (R hoặc Shift+P)"
                     >
                       <svg viewBox="0 0 18 18" width="16" height="16" fill="none" aria-hidden="true">
                         <path d="M7.5 3 2.5 7l1.8 6.5h6.4l1.1-4" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" stroke-linecap="round" />

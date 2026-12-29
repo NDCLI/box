@@ -4098,6 +4098,13 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
     await flush();
 
     expect(shadow.querySelector('.viewer-mask-poly-draft')).not.toBeNull();
+    // A polygon in progress consumes Ctrl+Z without rolling back saved objects.
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', ctrlKey: true, bubbles: true }));
+    await flush();
+    expect(shadow.querySelector('.viewer-mask-poly-draft')).not.toBeNull();
+    expect(handle.getEditState?.()?.count).toBe(0);
+    stage.dispatchEvent(new MouseEvent('mousedown', { button: 0, clientX: 40, clientY: 60, bubbles: true, composed: true }));
+    await flush();
     // Commit via Done ✓ button
     (floatingBar!.querySelector('.viewer-mask-ft-btn.is-done') as HTMLButtonElement).click();
     await flush();

@@ -3,7 +3,7 @@ import { CheckCircle2, Eye, EyeOff, Loader2, Maximize2, RotateCcw, ScanSearch, S
 import type { CVATBox, CVATDataset, CVATFrameData } from '../types';
 import type { MaskFrame, MaskOverlapPair } from '../utils/maskOverlap';
 import { getMaskSpans } from '../utils/maskOverlap';
-import { subtractMaskFromMask } from '../utils/maskOverlapRules';
+import { protectedMask, subtractMaskFromMask } from '../utils/maskOverlapRules';
 import {
   getMaskPairSignature,
   getReviewedStorageKey,
@@ -56,6 +56,7 @@ export function DpmSsegProject({ dataset, locale, zipEntries, manualImages, cvat
   const [inlineHideB, setInlineHideB] = useState(false);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [trimPreview, setTrimPreview] = useState<{ target: CVATBox; cutter: CVATBox; removed: number; remaining: number } | null>(null);
   const [trimmingTarget, setTrimmingTarget] = useState<string | null>(null);
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const previewViewportRef = useRef<HTMLDivElement | null>(null);
@@ -122,6 +123,11 @@ export function DpmSsegProject({ dataset, locale, zipEntries, manualImages, cvat
     setDeleteError(null);
   }, [selectedPair?.frameId, selectedPair?.first.id, selectedPair?.second.id]);
 
+  useEffect(() => {
+    setTrimPreview(null);
+    setConfirmDeleteId(null);
+  }, [previewMaskA, previewMaskB, inlineHideA, inlineHideB]);
+
   const openPairInImageView = (pair: MaskOverlapPair) => {
     if (!onOpenPreview || !dataset) return;
     const frame = dataset.frames.find((item) => item.id === pair.frameId);
@@ -133,7 +139,8 @@ export function DpmSsegProject({ dataset, locale, zipEntries, manualImages, cvat
   };
 
   const handleInlineDeleteMask = async (box: CVATBox) => {
-    if (!onDeleteShape) return;
+    if (!onDeleteShape || protectedMask(box) || (box === previewMaskA ? inlineHideA : inlineHideB)) return;
+    setTrimPreview(null);
     if (confirmDeleteId !== box.id) {
       setConfirmDeleteId(box.id);
       setDeleteError(null);
@@ -153,7 +160,8 @@ export function DpmSsegProject({ dataset, locale, zipEntries, manualImages, cvat
   };
 
   const handleTrimOverlap = async (targetMask: CVATBox, cutterMask: CVATBox, targetTag: 'A' | 'B', cutterTag: 'A' | 'B') => {
-    if (!onUpdateShape || !previewFrame) return;
+    if (!onUpdateShape || !previewFrame || inlineHideA || inlineHideB) return;
+    setConfirmDeleteId(null);
     const width = Math.max(1, Math.round(preview.imageDimensions?.width ?? previewFrame.width));
     const height = Math.max(1, Math.round(preview.imageDimensions?.height ?? previewFrame.height));
     const result = subtractMaskFromMask(targetMask, cutterMask, width, height);
@@ -165,6 +173,13 @@ export function DpmSsegProject({ dataset, locale, zipEntries, manualImages, cvat
       );
       return;
     }
+    if (trimPreview?.target !== targetMask || trimPreview.cutter !== cutterMask ||
+        trimPreview.removed !== result.removedPixels || trimPreview.remaining !== result.remainingPixels) {
+      setTrimPreview({ target: targetMask, cutter: cutterMask, removed: result.removedPixels, remaining: result.remainingPixels });
+      setDeleteError(null);
+      return;
+    }
+    setTrimPreview(null);
     setTrimmingTarget(targetMask.id);
     setDeleteError(null);
     try {
@@ -734,30 +749,34 @@ export function DpmSsegProject({ dataset, locale, zipEntries, manualImages, cvat
                           <>
                             <button
                               type="button"
-                              disabled={deletingId !== null || trimmingTarget !== null}
+                              disabled={inlineHideA || inlineHideB || deletingId !== null || trimmingTarget !== null}
                               onClick={() => void handleTrimOverlap(previewMaskA, previewMaskB, 'A', 'B')}
                               className="dt-btn dt-btn-secondary dt-btn-sm h-6 px-2 text-[10.5px]"
                               title={en ? 'Subtract Mask B pixels from Mask A (keep B intact)' : 'Trừ phần giao của B ra khỏi Mask A (giữ nguyên B)'}
                             >
                               {trimmingTarget === previewMaskA.id ? <Loader2 className="h-3 w-3 animate-spin" /> : <Scissors className="h-3 w-3" />}
-                              {en ? 'Trim A' : 'Trừ khỏi A'}
+                              {trimPreview?.target === previewMaskA ? (
+                                (en ? 'Confirm removal · ' : 'Xác nhận bỏ · ') + trimPreview.removed + ' px'
+                              ) : (en ? 'Trim A' : 'Trừ khỏi A')}
                             </button>
                             <button
                               type="button"
-                              disabled={deletingId !== null || trimmingTarget !== null}
+                              disabled={inlineHideA || inlineHideB || deletingId !== null || trimmingTarget !== null}
                               onClick={() => void handleTrimOverlap(previewMaskB, previewMaskA, 'B', 'A')}
                               className="dt-btn dt-btn-secondary dt-btn-sm h-6 px-2 text-[10.5px]"
                               title={en ? 'Subtract Mask A pixels from Mask B (keep A intact)' : 'Trừ phần giao của A ra khỏi Mask B (giữ nguyên A)'}
                             >
                               {trimmingTarget === previewMaskB.id ? <Loader2 className="h-3 w-3 animate-spin" /> : <Scissors className="h-3 w-3" />}
-                              {en ? 'Trim B' : 'Trừ khỏi B'}
+                              {trimPreview?.target === previewMaskB ? (
+                                (en ? 'Confirm removal · ' : 'Xác nhận bỏ · ') + trimPreview.removed + ' px'
+                              ) : (en ? 'Trim B' : 'Trừ khỏi B')}
                             </button>
                           </>
                         )}
                       {onDeleteShape && [previewMaskA, previewMaskB].map((box, idx) => {
                         const isConfirm = confirmDeleteId === box.id;
                         const isDeleting = deletingId === box.id;
-                        const canDel = box.annotationKind === 'shape' && Number.isInteger(box.serverShapeId);
+                        const canDel = !protectedMask(box) && !(idx === 0 ? inlineHideA : inlineHideB) && box.annotationKind === 'shape' && Number.isInteger(box.serverShapeId);
                         if (!canDel) return null;
                         const tag = idx === 0 ? 'A' : 'B';
                         return (
