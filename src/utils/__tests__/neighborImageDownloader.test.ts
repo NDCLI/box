@@ -7,6 +7,7 @@ import {
   ensureImageExtension,
   sanitizeRelativeImagePath,
   selectJobAndNameNeighbors,
+  selectWholeTaskSorted,
 } from '../neighborImageDownloader';
 
 describe('neighborImageDownloader', () => {
@@ -163,11 +164,82 @@ describe('neighborImageDownloader', () => {
     });
   });
 
+  it('selects whole task sorted by name and emits <task> metadata when anchorJob is null', () => {
+    const catalog = buildTaskFrameCatalog({
+      task: { id: 10, name: 'Traffic Cam', size: 9, mode: 'annotation' },
+      meta: mockMeta,
+      jobs: mockJobs,
+    });
+    const summary = selectWholeTaskSorted(catalog);
+    expect(summary.scope).toBe('whole_task');
+    expect(summary.anchorJobId).toBeNull();
+    expect(summary.totalSelectedCount).toBe(9);
+    expect(summary.touchedJobIds).toEqual([101, 102, 103]);
+    expect(summary.selectedFrames.map((f) => f.name)).toEqual([
+      'sub/cam_01.jpg',
+      'sub/cam_02.jpg',
+      'sub/cam_03.jpg',
+      'sub/cam_04.jpg',
+      'sub/cam_05.jpg',
+      'sub/cam_06.jpg',
+      'sub/cam_07.jpg',
+      'sub/cam_08.jpg',
+      'sub/cam_09.jpg',
+    ]);
+
+    const relPaths = new Map(
+      summary.selectedFrames.map((f) => [
+        f.frameId,
+        ensureImageExtension(sanitizeRelativeImagePath(f.name, f.frameId), 'image/jpeg'),
+      ]),
+    );
+    const labels = [{ id: 1, name: 'car', color: '#ff0000' }];
+    const shapes = [
+      { id: 500, frame: 3, label_id: 1, type: 'rectangle', points: [10, 20, 100, 200] },
+    ];
+
+    const xml = buildNeighborSubsetCvatXml({
+      task: { id: 10, name: 'Traffic Cam', mode: 'annotation' },
+      anchorJob: null,
+      jobs: mockJobs,
+      labels,
+      selectedFrames: summary.selectedFrames,
+      relativePathByFrameId: relPaths,
+      shapes,
+    });
+    expect(xml).toContain('<task>');
+    expect(xml).toContain('<id>10</id>');
+    expect(xml).toContain('<segments>');
+    expect(xml).not.toContain('distance_from_job=');
+
+    const manifest = buildNeighborExportManifest({
+      serverUrl: 'http://10.43.2.147:8080',
+      task: { id: 10, name: 'Traffic Cam', size: 9, mode: 'annotation' },
+      meta: mockMeta,
+      anchorJob: null,
+      jobs: mockJobs,
+      labels,
+      summary,
+      includeNeighborAnnotations: true,
+      relativePathByFrameId: relPaths,
+      shapes,
+      exportedAt: '2026-12-28T10:00:00.000Z',
+    });
+    expect(manifest.anchorJob).toBeNull();
+    expect(manifest.selection.scope).toBe('whole_task');
+    expect(manifest.selection.totalExportedFrames).toBe(9);
+    expect(manifest.jobs.every((j) => !j.isAnchorJob)).toBe(true);
+    expect(manifest.frames.every((f) => !f.inAnchorJob)).toBe(true);
+  });
+
   it('sanitizes relative paths safely against directory traversal', () => {
     expect(sanitizeRelativeImagePath('../../etc/passwd', 5)).toBe('images/etc/passwd');
     expect(sanitizeRelativeImagePath('camA\\2026:12\\001.png', 1)).toBe('images/camA/2026_12/001.png');
     expect(buildNeighborExportBundleName('Task: Highway / North', 10, 102, 5)).toBe(
       'Task_Highway_North_job_102_sorted_neighbors_pm5',
+    );
+    expect(buildNeighborExportBundleName('Task: Highway / North', 10, null)).toBe(
+      'Task_Highway_North_task_10_all_sorted',
     );
   });
 });

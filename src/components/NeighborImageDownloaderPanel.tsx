@@ -43,6 +43,8 @@ import {
   ensureImageExtension,
   sanitizeRelativeImagePath,
   selectJobAndNameNeighbors,
+  selectWholeTaskSorted,
+  type DownloadScope,
   type NeighborSelectedFrame,
 } from '../utils/neighborImageDownloader';
 import StatusPill from './ui/StatusPill';
@@ -54,6 +56,7 @@ const DEFAULT_SERVERS = [
 
 const RADIUS_PRESETS = [0, 3, 5, 10, 20, 50];
 const OUTPUT_MODE_STORAGE_KEY = 'cvat-neighbor-output-mode-v2';
+const DOWNLOAD_SCOPE_STORAGE_KEY = 'cvat-neighbor-download-scope';
 
 type OutputMode = 'drive' | 'zip' | 'folder' | 'both';
 
@@ -157,6 +160,14 @@ export default function NeighborImageDownloaderPanel({
   const [error, setError] = useState<string | null>(null);
 
   // ── Neighbor selection & server-friendly throttling options ──
+  const [downloadScope, setDownloadScope] = useState<DownloadScope>(() => {
+    try {
+      const saved = localStorage.getItem(DOWNLOAD_SCOPE_STORAGE_KEY);
+      return saved === 'whole_task' ? 'whole_task' : 'job_neighbors';
+    } catch {
+      return 'job_neighbors';
+    }
+  });
   const [neighborRadius, setNeighborRadius] = useState<number>(() => {
     try {
       const saved = Number(localStorage.getItem('cvat-neighbor-radius'));
@@ -390,9 +401,13 @@ export default function NeighborImageDownloaderPanel({
   }, [bundle, jobIdInput]);
 
   const selectionSummary = useMemo(() => {
-    if (!bundle || !selectedAnchorJob || catalog.length === 0) return null;
+    if (!bundle || catalog.length === 0) return null;
+    if (downloadScope === 'whole_task') {
+      return selectWholeTaskSorted(catalog);
+    }
+    if (!selectedAnchorJob) return null;
     return selectJobAndNameNeighbors(catalog, selectedAnchorJob, neighborRadius);
-  }, [bundle, selectedAnchorJob, catalog, neighborRadius]);
+  }, [bundle, downloadScope, selectedAnchorJob, catalog, neighborRadius]);
 
   const filteredPreviewFrames = useMemo(() => {
     if (!selectionSummary) return [];
@@ -407,6 +422,16 @@ export default function NeighborImageDownloaderPanel({
       return true;
     });
   }, [selectionSummary, previewFilterRole, previewSearch]);
+
+  const handleScopeChange = (scope: DownloadScope) => {
+    setDownloadScope(scope);
+    if (scope === 'whole_task') {
+      setPreviewFilterRole('all');
+    }
+    try {
+      localStorage.setItem(DOWNLOAD_SCOPE_STORAGE_KEY, scope);
+    } catch {}
+  };
 
   const handleRadiusChange = (val: number) => {
     const clamped = Math.max(0, Math.min(500, Math.floor(Number.isFinite(val) ? val : 0)));
@@ -479,7 +504,9 @@ export default function NeighborImageDownloaderPanel({
   const isDriveReady = Boolean(gdriveStatus?.configured && gdriveStatus?.connected);
 
   const handleStartDownload = async () => {
-    if (isRunning || !bundle || !selectedAnchorJob || !selectionSummary) return;
+    if (isRunning || !bundle || !selectionSummary) return;
+    if (downloadScope === 'job_neighbors' && !selectedAnchorJob) return;
+    const effectiveAnchorJob = downloadScope === 'whole_task' ? null : selectedAnchorJob;
     if (selectionSummary.selectedFrames.length === 0) {
       setError(vi ? 'Không có ảnh nào trong phạm vi đã chọn.' : 'No images in the selected range.');
       return;
@@ -560,7 +587,7 @@ export default function NeighborImageDownloaderPanel({
     const bundleName = buildNeighborExportBundleName(
       bundle.task.name,
       bundle.task.id,
-      selectedAnchorJob.id,
+      effectiveAnchorJob?.id ?? null,
       selectionSummary.radius,
     );
     const customDriveName = driveFilenameInput.trim();
@@ -599,10 +626,11 @@ export default function NeighborImageDownloaderPanel({
     });
 
     try {
-      // 1. Collect annotations (always include anchor Job; optionally include touched neighbor Jobs with gentle spacing)
-      const jobsToFetchAnnotations = includeNeighborAnnotations
-        ? bundle.jobs.filter((j) => selectionSummary.touchedJobIds.includes(j.id))
-        : bundle.jobs.filter((j) => j.id === selectedAnchorJob.id);
+      // 1. Collect annotations (whole Task: all Jobs with active frames; neighbor mode: anchor Job + optionally touched neighbor Jobs)
+      const jobsToFetchAnnotations =
+        downloadScope === 'whole_task' || includeNeighborAnnotations
+          ? bundle.jobs.filter((j) => selectionSummary.touchedJobIds.includes(j.id))
+          : bundle.jobs.filter((j) => effectiveAnchorJob != null && j.id === effectiveAnchorJob.id);
 
       setDownloadState({
         phase: 'annotations',
@@ -827,7 +855,7 @@ export default function NeighborImageDownloaderPanel({
 
       const xmlText = buildNeighborSubsetCvatXml({
         task: bundle.task,
-        anchorJob: selectedAnchorJob,
+        anchorJob: effectiveAnchorJob,
         jobs: bundle.jobs,
         labels: bundle.labels,
         selectedFrames: frames,
@@ -839,11 +867,11 @@ export default function NeighborImageDownloaderPanel({
         serverUrl: serverUrl.trim(),
         task: bundle.task,
         meta: bundle.meta,
-        anchorJob: selectedAnchorJob,
+        anchorJob: effectiveAnchorJob,
         jobs: bundle.jobs,
         labels: bundle.labels,
         summary: selectionSummary,
-        includeNeighborAnnotations,
+        includeNeighborAnnotations: downloadScope === 'whole_task' ? true : includeNeighborAnnotations,
         relativePathByFrameId,
         shapes: allShapes,
       });
@@ -1143,8 +1171,8 @@ export default function NeighborImageDownloaderPanel({
               </h2>
               <p className="text-xs text-[var(--text-secondary)]">
                 {vi
-                  ? 'Sắp xếp tên toàn bộ ảnh của Task trên máy, chỉ tải đúng ảnh của Job đã chọn + ±N ảnh liền trước/sau (không tải cả Task, tự điều tiết chống quá tải server).'
-                  : 'Sorts Task filenames locally and downloads only your selected Job + ±N before/after neighbors with full image & Job metadata.'}
+                  ? 'Sắp xếp tên toàn bộ ảnh của Task trên máy. Hỗ trợ tải theo Job + ±N ảnh liền trước/sau hoặc tải cả Task (điều tiết tự động chống quá tải server).'
+                  : 'Sorts Task filenames locally. Download either a selected Job + ±N before/after neighbors or the entire Task with full image & Job metadata.'}
               </p>
             </div>
           </div>
@@ -1280,12 +1308,16 @@ export default function NeighborImageDownloaderPanel({
                     void handleAnalyzeMetadata();
                   }
                 }}
-                disabled={isLoadingMeta || isRunning}
-                placeholder={vi ? 'Job ID hoặc dán link Job' : 'Job ID or Job URL'}
+                disabled={isLoadingMeta || isRunning || downloadScope === 'whole_task'}
+                placeholder={
+                  downloadScope === 'whole_task'
+                    ? (vi ? 'Không cần (tải cả Task)' : 'Not needed (Whole Task)')
+                    : (vi ? 'Job ID hoặc dán link Job' : 'Job ID or Job URL')
+                }
                 aria-label="Job ID"
-                className="dt-input w-32 shrink-0 dt-mono text-xs"
+                className="dt-input w-40 shrink-0 dt-mono text-xs disabled:opacity-60"
               />
-              {bundle && bundle.jobs.length > 0 && (
+              {bundle && bundle.jobs.length > 0 && downloadScope === 'job_neighbors' && (
                 <select
                   value={bundle.jobs.some((j) => String(j.id) === jobIdInput.trim()) ? jobIdInput.trim() : ''}
                   onChange={(e) => {
@@ -1346,57 +1378,99 @@ export default function NeighborImageDownloaderPanel({
         </div>
 
         <div className="grid gap-4 p-4 lg:grid-cols-3">
-          {/* Column 1: ±N Radius */}
+          {/* Column 1: Scope toggle (Job + ±N Neighbors vs Whole Task) */}
           <div className="space-y-2.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] p-3">
-            <div className="flex items-center justify-between gap-2">
-              <label htmlFor="neighbor-radius-input" className="text-xs font-semibold text-[var(--text-primary)]">
-                {vi ? 'Số ảnh trước & sau theo tên (±N)' : 'Before & after by name (±N)'}
-              </label>
-              <input
-                id="neighbor-radius-input"
-                type="number"
-                min={0}
-                max={500}
-                step={1}
-                disabled={isRunning}
-                value={neighborRadius}
-                onChange={(e) => handleRadiusChange(Number(e.target.value))}
-                className="dt-input dt-input-sm dt-mono w-20 text-right font-semibold"
-              />
-            </div>
-
-            <div className="flex flex-wrap gap-1.5">
-              {RADIUS_PRESETS.map((preset) => (
+            <div className="grid grid-cols-2 gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1">
+              {(
+                [
+                  { id: 'job_neighbors', label: vi ? 'Theo Job (±N)' : 'Job + Neighbors (±N)' },
+                  { id: 'whole_task', label: vi ? 'Tải cả Task' : 'Whole Task' },
+                ] as const
+              ).map(({ id, label }) => (
                 <button
-                  key={preset}
+                  key={id}
                   type="button"
                   disabled={isRunning}
-                  onClick={() => handleRadiusChange(preset)}
-                  className={`rounded-md px-2.5 py-1 font-mono text-xs font-semibold transition-colors ${
-                    neighborRadius === preset
+                  onClick={() => handleScopeChange(id)}
+                  className={`rounded-md px-2 py-1.5 text-[11px] font-semibold transition-colors ${
+                    downloadScope === id
                       ? 'bg-[var(--accent-primary)] text-white'
-                      : 'border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                      : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
                   }`}
                 >
-                  {preset === 0 ? (vi ? 'Chỉ Job (0)' : 'Job only (0)') : `±${preset}`}
+                  {label}
                 </button>
               ))}
             </div>
 
-            <label className="flex items-start gap-2 pt-1 text-xs text-[var(--text-secondary)]">
-              <input
-                type="checkbox"
-                checked={includeNeighborAnnotations}
-                disabled={isRunning}
-                onChange={(e) => setIncludeNeighborAnnotations(e.target.checked)}
-                className="mt-0.5"
-              />
-              <span>
-                {vi
-                  ? 'Kèm cả box/annotation của các ảnh lân cận (chỉ đọc đúng các Job có chứa ảnh lân cận, không tải cả Task)'
-                  : 'Include annotations of neighbor images (fetches only touched Jobs, never the whole Task)'}
-              </span>
-            </label>
+            {downloadScope === 'job_neighbors' ? (
+              <>
+                <div className="flex items-center justify-between gap-2">
+                  <label htmlFor="neighbor-radius-input" className="text-xs font-semibold text-[var(--text-primary)]">
+                    {vi ? 'Số ảnh trước & sau theo tên (±N)' : 'Before & after by name (±N)'}
+                  </label>
+                  <input
+                    id="neighbor-radius-input"
+                    type="number"
+                    min={0}
+                    max={500}
+                    step={1}
+                    disabled={isRunning}
+                    value={neighborRadius}
+                    onChange={(e) => handleRadiusChange(Number(e.target.value))}
+                    className="dt-input dt-input-sm dt-mono w-20 text-right font-semibold"
+                  />
+                </div>
+
+                <div className="flex flex-wrap gap-1.5">
+                  {RADIUS_PRESETS.map((preset) => (
+                    <button
+                      key={preset}
+                      type="button"
+                      disabled={isRunning}
+                      onClick={() => handleRadiusChange(preset)}
+                      className={`rounded-md px-2.5 py-1 font-mono text-xs font-semibold transition-colors ${
+                        neighborRadius === preset
+                          ? 'bg-[var(--accent-primary)] text-white'
+                          : 'border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                      }`}
+                    >
+                      {preset === 0 ? (vi ? 'Chỉ Job (0)' : 'Job only (0)') : `±${preset}`}
+                    </button>
+                  ))}
+                </div>
+
+                <label className="flex items-start gap-2 pt-1 text-xs text-[var(--text-secondary)]">
+                  <input
+                    type="checkbox"
+                    checked={includeNeighborAnnotations}
+                    disabled={isRunning}
+                    onChange={(e) => setIncludeNeighborAnnotations(e.target.checked)}
+                    className="mt-0.5"
+                  />
+                  <span>
+                    {vi
+                      ? 'Kèm cả box/annotation của các ảnh lân cận (chỉ đọc đúng các Job có chứa ảnh lân cận, không tải cả Task)'
+                      : 'Include annotations of neighbor images (fetches only touched Jobs, never the whole Task)'}
+                  </span>
+                </label>
+              </>
+            ) : (
+              <div className="space-y-2 pt-0.5 text-xs">
+                <p className="text-[var(--text-secondary)]">
+                  {vi
+                    ? 'Tải toàn bộ ảnh của Task (sắp xếp theo tên) kèm đầy đủ annotation & metadata của tất cả các Job. Thích hợp cho các Task nhẹ.'
+                    : 'Downloads every active frame of the Task (sorted by name) together with annotations & metadata from all Jobs. Ideal for lighter Tasks.'}
+                </p>
+                {selectionSummary && selectionSummary.totalSelectedCount > 3000 && (
+                  <p className="rounded-md border border-[var(--status-warning-border)] bg-[var(--status-warning-subtle)] px-2.5 py-2 text-[11px] font-medium text-[var(--status-warning-text)]">
+                    {vi
+                      ? `Task này có ${selectionSummary.totalSelectedCount.toLocaleString()} ảnh (khá lớn). Nên giữ 1–2 luồng và độ trễ ≥150ms để tránh gây quá tải server CVAT.`
+                      : `This Task has ${selectionSummary.totalSelectedCount.toLocaleString()} frames (large). Keep concurrency at 1–2 workers and delay ≥150ms to protect the CVAT server.`}
+                  </p>
+                )}
+              </div>
+            )}
           </div>
 
           {/* Column 2: Output Format (ZIP / Folder / Both / Google Drive) */}
@@ -1531,7 +1605,11 @@ export default function NeighborImageDownloaderPanel({
                     value={driveFilenameInput}
                     onChange={(e) => setDriveFilenameInput(e.target.value)}
                     disabled={isRunning}
-                    placeholder={vi ? 'Tên file .zip trên Drive (trống = tự đặt theo Job)' : 'Custom .zip name (optional)'}
+                    placeholder={
+                      downloadScope === 'whole_task'
+                        ? (vi ? 'Tên file .zip trên Drive (trống = tự đặt theo Task)' : 'Custom .zip name (optional, defaults to Task)')
+                        : (vi ? 'Tên file .zip trên Drive (trống = tự đặt theo Job)' : 'Custom .zip name (optional)')
+                    }
                     className="dt-input dt-input-sm min-w-0 flex-1 dt-mono text-[11px]"
                   />
                   <label className="flex shrink-0 items-center gap-1.5 text-[11px] text-[var(--text-secondary)]">
@@ -1605,7 +1683,7 @@ export default function NeighborImageDownloaderPanel({
       </div>
 
       {/* Step 3: Summary Metrics + Download Action + Preview List */}
-      {bundle && selectionSummary && selectedAnchorJob && (
+      {bundle && selectionSummary && (downloadScope === 'whole_task' || selectedAnchorJob) && (
         <div className="dt-panel overflow-hidden">
           <div className="dt-panel-header flex-wrap gap-2 bg-[var(--bg-surface-elevated)]">
             <div className="flex flex-wrap items-center gap-2 text-xs">
@@ -1613,9 +1691,15 @@ export default function NeighborImageDownloaderPanel({
                 Task #{bundle.task.id}: {bundle.task.name}
               </span>
               <span className="text-[var(--border-strong)]">·</span>
-              <span className="dt-mono rounded border border-[var(--accent-border)] bg-[var(--accent-subtle)] px-2 py-0.5 font-semibold text-[var(--accent-text)]">
-                Job #{selectedAnchorJob.id} (Frame {selectedAnchorJob.start_frame}–{selectedAnchorJob.stop_frame})
-              </span>
+              {downloadScope === 'whole_task' ? (
+                <span className="dt-mono rounded border border-[var(--accent-border)] bg-[var(--accent-subtle)] px-2 py-0.5 font-semibold text-[var(--accent-text)]">
+                  {vi ? `Cả Task (${bundle.jobs.length} Jobs)` : `Whole Task (${bundle.jobs.length} Jobs)`}
+                </span>
+              ) : (
+                <span className="dt-mono rounded border border-[var(--accent-border)] bg-[var(--accent-subtle)] px-2 py-0.5 font-semibold text-[var(--accent-text)]">
+                  Job #{selectedAnchorJob!.id} (Frame {selectedAnchorJob!.start_frame}–{selectedAnchorJob!.stop_frame})
+                </span>
+              )}
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
@@ -1656,62 +1740,114 @@ export default function NeighborImageDownloaderPanel({
 
           <div className="space-y-4 p-4">
             {/* Stat cards */}
-            <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-              <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] p-3">
-                <div className="text-[11px] text-[var(--text-secondary)]">
-                  {vi ? 'Tổng ảnh cả Task' : 'Total Task frames'}
+            {downloadScope === 'whole_task' ? (
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] p-3">
+                  <div className="text-[11px] text-[var(--text-secondary)]">
+                    {vi ? 'Tổng ảnh cả Task' : 'Total Task frames'}
+                  </div>
+                  <div className="mt-0.5 dt-mono text-base font-bold text-[var(--text-primary)]">
+                    {selectionSummary.totalTaskFrames.toLocaleString()}
+                  </div>
+                  <div className="text-[10px] text-[var(--text-muted)]">
+                    {vi ? 'Đã sắp xếp theo tên ảnh' : 'Sorted by image name'}
+                  </div>
                 </div>
-                <div className="mt-0.5 dt-mono text-base font-bold text-[var(--text-primary)]">
-                  {selectionSummary.totalTaskFrames.toLocaleString()}
-                </div>
-                <div className="text-[10px] text-[var(--text-muted)]">
-                  {vi
-                    ? `Bỏ qua ${(selectionSummary.totalTaskFrames - selectionSummary.totalSelectedCount).toLocaleString()} ảnh không cần`
-                    : `Skipping ${(selectionSummary.totalTaskFrames - selectionSummary.totalSelectedCount).toLocaleString()} unneeded frames`}
-                </div>
-              </div>
 
-              <div className="rounded-lg border border-[var(--accent-border)] bg-[var(--accent-subtle)] p-3">
-                <div className="text-[11px] text-[var(--accent-text)]">
-                  {vi ? `Ảnh thuộc Job #${selectedAnchorJob.id}` : `Anchor Job #${selectedAnchorJob.id} frames`}
+                <div className="rounded-lg border border-[var(--accent-border)] bg-[var(--accent-subtle)] p-3">
+                  <div className="text-[11px] text-[var(--accent-text)]">
+                    {vi ? 'Tổng số Job' : 'Total Jobs'}
+                  </div>
+                  <div className="mt-0.5 dt-mono text-base font-bold text-[var(--accent-text)]">
+                    {bundle.jobs.length.toLocaleString()}
+                  </div>
+                  <div className="truncate dt-mono text-[10px] text-[var(--accent-text)] opacity-80" title={selectionSummary.touchedJobIds.map((id) => `#${id}`).join(', ')}>
+                    {selectionSummary.touchedJobIds.map((id) => `#${id}`).join(', ')}
+                  </div>
                 </div>
-                <div className="mt-0.5 dt-mono text-base font-bold text-[var(--accent-text)]">
-                  {selectionSummary.anchorJobFrameCount.toLocaleString()}
-                </div>
-                <div className="text-[10px] text-[var(--accent-text)] opacity-80">
-                  Frame {selectedAnchorJob.start_frame} → {selectedAnchorJob.stop_frame}
-                </div>
-              </div>
 
-              <div className="rounded-lg border border-[var(--status-warning-border)] bg-[var(--status-warning-subtle)] p-3">
-                <div className="text-[11px] text-[var(--status-warning-text)]">
-                  {vi ? `Ảnh lân cận theo tên (±${selectionSummary.radius})` : `Name neighbors (±${selectionSummary.radius})`}
+                <div className="rounded-lg border border-[var(--status-success-border)] bg-[var(--status-success-subtle)] p-3">
+                  <div className="text-[11px] text-[var(--status-success-text)]">
+                    {vi ? 'Tổng cần tải' : 'Total to export'}
+                  </div>
+                  <div className="mt-0.5 dt-mono text-base font-bold text-[var(--status-success-text)]">
+                    {selectionSummary.totalSelectedCount.toLocaleString()}
+                  </div>
+                  <div className="text-[10px] text-[var(--status-success-text)] opacity-85">
+                    {vi ? '100% ảnh & annotation của Task' : '100% Task frames & annotations'}
+                  </div>
                 </div>
-                <div className="mt-0.5 dt-mono text-base font-bold text-[var(--status-warning-text)]">
-                  +{selectionSummary.neighborTotalCount.toLocaleString()}
-                </div>
-                <div className="text-[10px] text-[var(--status-warning-text)] opacity-85">
-                  {vi
-                    ? `Trước: ${selectionSummary.neighborBeforeCount} · Sau: ${selectionSummary.neighborAfterCount}`
-                    : `Before: ${selectionSummary.neighborBeforeCount} · After: ${selectionSummary.neighborAfterCount}`}
-                </div>
-              </div>
 
-              <div className="rounded-lg border border-[var(--status-success-border)] bg-[var(--status-success-subtle)] p-3">
-                <div className="text-[11px] text-[var(--status-success-text)]">
-                  {vi ? 'Tổng cần tải / Số Job liên quan' : 'Total to export / Touched Jobs'}
-                </div>
-                <div className="mt-0.5 dt-mono text-base font-bold text-[var(--status-success-text)]">
-                  {selectionSummary.totalSelectedCount.toLocaleString()}{' '}
-                  <span className="text-xs font-normal">
-                    ({selectionSummary.touchedJobIds.length} / {bundle.jobs.length} jobs)
-                  </span>
-                </div>
-                <div className="truncate dt-mono text-[10px] text-[var(--status-success-text)] opacity-85" title={selectionSummary.touchedJobIds.map((id) => `#${id}`).join(', ')}>
-                  {selectionSummary.touchedJobIds.map((id) => `#${id}`).join(', ')}
+                <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] p-3">
+                  <div className="text-[11px] text-[var(--text-secondary)]">
+                    {vi ? 'Điều tiết tải' : 'Rate limiting'}
+                  </div>
+                  <div className="mt-0.5 dt-mono text-base font-bold text-[var(--text-primary)]">
+                    {concurrency}× · {requestDelayMs}ms
+                  </div>
+                  <div className="text-[10px] text-[var(--text-muted)]">
+                    {vi ? 'Tái dùng cache RAM/đĩa' : 'Reuses RAM/disk cache'}
+                  </div>
                 </div>
               </div>
-            </div>
+            ) : (
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] p-3">
+                  <div className="text-[11px] text-[var(--text-secondary)]">
+                    {vi ? 'Tổng ảnh cả Task' : 'Total Task frames'}
+                  </div>
+                  <div className="mt-0.5 dt-mono text-base font-bold text-[var(--text-primary)]">
+                    {selectionSummary.totalTaskFrames.toLocaleString()}
+                  </div>
+                  <div className="text-[10px] text-[var(--text-muted)]">
+                    {vi
+                      ? `Bỏ qua ${(selectionSummary.totalTaskFrames - selectionSummary.totalSelectedCount).toLocaleString()} ảnh không cần`
+                      : `Skipping ${(selectionSummary.totalTaskFrames - selectionSummary.totalSelectedCount).toLocaleString()} unneeded frames`}
+                  </div>
+                </div>
+
+                <div className="rounded-lg border border-[var(--accent-border)] bg-[var(--accent-subtle)] p-3">
+                  <div className="text-[11px] text-[var(--accent-text)]">
+                    {vi ? `Ảnh thuộc Job #${selectedAnchorJob!.id}` : `Anchor Job #${selectedAnchorJob!.id} frames`}
+                  </div>
+                  <div className="mt-0.5 dt-mono text-base font-bold text-[var(--accent-text)]">
+                    {selectionSummary.anchorJobFrameCount.toLocaleString()}
+                  </div>
+                  <div className="text-[10px] text-[var(--accent-text)] opacity-80">
+                    Frame {selectedAnchorJob!.start_frame} → {selectedAnchorJob!.stop_frame}
+                  </div>
+                </div>
+
+                <div className="rounded-lg border border-[var(--status-warning-border)] bg-[var(--status-warning-subtle)] p-3">
+                  <div className="text-[11px] text-[var(--status-warning-text)]">
+                    {vi ? `Ảnh lân cận theo tên (±${selectionSummary.radius})` : `Name neighbors (±${selectionSummary.radius})`}
+                  </div>
+                  <div className="mt-0.5 dt-mono text-base font-bold text-[var(--status-warning-text)]">
+                    +{selectionSummary.neighborTotalCount.toLocaleString()}
+                  </div>
+                  <div className="text-[10px] text-[var(--status-warning-text)] opacity-85">
+                    {vi
+                      ? `Trước: ${selectionSummary.neighborBeforeCount} · Sau: ${selectionSummary.neighborAfterCount}`
+                      : `Before: ${selectionSummary.neighborBeforeCount} · After: ${selectionSummary.neighborAfterCount}`}
+                  </div>
+                </div>
+
+                <div className="rounded-lg border border-[var(--status-success-border)] bg-[var(--status-success-subtle)] p-3">
+                  <div className="text-[11px] text-[var(--status-success-text)]">
+                    {vi ? 'Tổng cần tải / Số Job liên quan' : 'Total to export / Touched Jobs'}
+                  </div>
+                  <div className="mt-0.5 dt-mono text-base font-bold text-[var(--status-success-text)]">
+                    {selectionSummary.totalSelectedCount.toLocaleString()}{' '}
+                    <span className="text-xs font-normal">
+                      ({selectionSummary.touchedJobIds.length} / {bundle.jobs.length} jobs)
+                    </span>
+                  </div>
+                  <div className="truncate dt-mono text-[10px] text-[var(--status-success-text)] opacity-85" title={selectionSummary.touchedJobIds.map((id) => `#${id}`).join(', ')}>
+                    {selectionSummary.touchedJobIds.map((id) => `#${id}`).join(', ')}
+                  </div>
+                </div>
+              </div>
+            )}
 
             {/* Live Progress / Completion Card */}
             {downloadState && (
@@ -1838,12 +1974,13 @@ export default function NeighborImageDownloaderPanel({
                   <span className="font-semibold text-[var(--text-secondary)]">
                     {vi ? 'Danh sách ảnh đã sắp theo tên:' : 'Name-sorted frame preview:'}
                   </span>
-                  {(
-                    [
-                      { id: 'all', label: `${vi ? 'Tất cả' : 'All'} (${selectionSummary.totalSelectedCount})` },
-                      { id: 'job', label: `Job #${selectedAnchorJob.id} (${selectionSummary.anchorJobFrameCount})` },
-                      { id: 'neighbor', label: `${vi ? 'Lân cận ngoài Job' : 'Neighbors'} (${selectionSummary.neighborTotalCount})` },
-                    ] as const
+                  {(downloadScope === 'whole_task'
+                    ? ([{ id: 'all', label: `${vi ? 'Tất cả' : 'All'} (${selectionSummary.totalSelectedCount})` }] as const)
+                    : ([
+                        { id: 'all', label: `${vi ? 'Tất cả' : 'All'} (${selectionSummary.totalSelectedCount})` },
+                        { id: 'job', label: `Job #${selectedAnchorJob!.id} (${selectionSummary.anchorJobFrameCount})` },
+                        { id: 'neighbor', label: `${vi ? 'Lân cận ngoài Job' : 'Neighbors'} (${selectionSummary.neighborTotalCount})` },
+                      ] as const)
                   ).map((tab) => (
                     <button
                       key={tab.id}

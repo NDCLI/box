@@ -21,10 +21,13 @@ export interface NeighborSelectedFrame extends TaskFrameCatalogItem {
   nearestJobImageName: string;
 }
 
+export type DownloadScope = 'job_neighbors' | 'whole_task';
+
 export interface NeighborSelectionSummary {
-  anchorJobId: number;
-  anchorJobStartFrame: number;
-  anchorJobStopFrame: number;
+  scope: DownloadScope;
+  anchorJobId: number | null;
+  anchorJobStartFrame: number | null;
+  anchorJobStopFrame: number | null;
   radius: number;
   totalTaskFrames: number;
   anchorJobFrameCount: number;
@@ -57,8 +60,9 @@ export interface NeighborExportManifest {
     stopFrame: number;
     assignee?: string | null;
     updatedDate?: string;
-  };
+  } | null;
   selection: {
+    scope: DownloadScope;
     sortOrder: 'name-localeCompare';
     neighborRadius: number;
     includeNeighborAnnotations: boolean;
@@ -246,6 +250,7 @@ export function selectJobAndNameNeighbors(
 
   if (anchorIndices.length === 0) {
     return {
+      scope: 'job_neighbors',
       anchorJobId: anchorJob.id,
       anchorJobStartFrame: startFrame,
       anchorJobStopFrame: stopFrame,
@@ -350,6 +355,7 @@ export function selectJobAndNameNeighbors(
   }
 
   return {
+    scope: 'job_neighbors',
     anchorJobId: anchorJob.id,
     anchorJobStartFrame: startFrame,
     anchorJobStopFrame: stopFrame,
@@ -360,6 +366,42 @@ export function selectJobAndNameNeighbors(
     neighborAfterCount,
     neighborTotalCount: selectedFrames.length - anchorJobFrameCount,
     totalSelectedCount: selectedFrames.length,
+    touchedJobIds: [...touchedJobSet].sort((a, b) => a - b),
+    selectedFrames,
+  };
+}
+
+/**
+ * Sorts the entire active Task frame catalog by image name (matching ImageView's exact
+ * `sortByImageName` ordering) and selects every frame in the Task.
+ */
+export function selectWholeTaskSorted(catalog: TaskFrameCatalogItem[]): NeighborSelectionSummary {
+  const sorted = sortByImageName(catalog);
+  const touchedJobSet = new Set<number>();
+  const selectedFrames: NeighborSelectedFrame[] = sorted.map((item, i) => {
+    if (item.jobId !== null) touchedJobSet.add(item.jobId);
+    return {
+      ...item,
+      sortedIndex: i,
+      role: 'job',
+      distanceFromJob: 0,
+      nearestJobFrameId: item.frameId,
+      nearestJobImageName: item.name,
+    };
+  });
+
+  return {
+    scope: 'whole_task',
+    anchorJobId: null,
+    anchorJobStartFrame: null,
+    anchorJobStopFrame: null,
+    radius: 0,
+    totalTaskFrames: sorted.length,
+    anchorJobFrameCount: sorted.length,
+    neighborBeforeCount: 0,
+    neighborAfterCount: 0,
+    neighborTotalCount: 0,
+    totalSelectedCount: sorted.length,
     touchedJobIds: [...touchedJobSet].sort((a, b) => a - b),
     selectedFrames,
   };
@@ -446,7 +488,7 @@ function renderShapeXmlNode(
  */
 export function buildNeighborSubsetCvatXml(params: {
   task: { id: number; name: string; mode?: string };
-  anchorJob: { id: number; start_frame?: number; stop_frame?: number; assignee?: { username?: string } | null };
+  anchorJob?: { id: number; start_frame?: number; stop_frame?: number; assignee?: { username?: string } | null } | null;
   jobs: CvatJobSummary[];
   labels: ExportLabel[];
   selectedFrames: NeighborSelectedFrame[];
@@ -481,23 +523,31 @@ export function buildNeighborSubsetCvatXml(params: {
     .filter((j) => touchedIds.has(j.id))
     .sort((a, b) => (a.start_frame ?? 0) - (b.start_frame ?? 0));
 
+  const metaTag = anchorJob ? 'job' : 'task';
   const lines: string[] = [
     '<?xml version="1.0" encoding="utf-8"?>',
     '<annotations>',
     '  <version>1.1</version>',
     '  <meta>',
-    '    <job>',
-    `      <id>${anchorJob.id}</id>`,
-    `      <task_id>${task.id}</task_id>`,
-    `      <name>${escapeXml(task.name || `task_${task.id}`)}</name>`,
-    `      <size>${framesByIdOrder.length}</size>`,
-    `      <mode>${escapeXml(task.mode || 'annotation')}</mode>`,
-    `      <start_frame>${anchorJob.start_frame ?? 0}</start_frame>`,
-    `      <stop_frame>${anchorJob.stop_frame ?? 0}</stop_frame>`,
+    `    <${metaTag}>`,
   ];
 
-  if (anchorJob.assignee?.username) {
-    lines.push(`      <assignee>${escapeXml(anchorJob.assignee.username)}</assignee>`);
+  if (anchorJob) {
+    lines.push(`      <id>${anchorJob.id}</id>`);
+    lines.push(`      <task_id>${task.id}</task_id>`);
+    lines.push(`      <name>${escapeXml(task.name || `task_${task.id}`)}</name>`);
+    lines.push(`      <size>${framesByIdOrder.length}</size>`);
+    lines.push(`      <mode>${escapeXml(task.mode || 'annotation')}</mode>`);
+    lines.push(`      <start_frame>${anchorJob.start_frame ?? 0}</start_frame>`);
+    lines.push(`      <stop_frame>${anchorJob.stop_frame ?? 0}</stop_frame>`);
+    if (anchorJob.assignee?.username) {
+      lines.push(`      <assignee>${escapeXml(anchorJob.assignee.username)}</assignee>`);
+    }
+  } else {
+    lines.push(`      <id>${task.id}</id>`);
+    lines.push(`      <name>${escapeXml(task.name || `task_${task.id}`)}</name>`);
+    lines.push(`      <size>${framesByIdOrder.length}</size>`);
+    lines.push(`      <mode>${escapeXml(task.mode || 'annotation')}</mode>`);
   }
 
   if (segments.length > 0) {
@@ -535,7 +585,7 @@ export function buildNeighborSubsetCvatXml(params: {
     lines.push('        </label>');
   }
   lines.push('      </labels>');
-  lines.push('    </job>');
+  lines.push(`    </${metaTag}>`);
   lines.push('  </meta>');
 
   for (const frame of framesByIdOrder) {
@@ -552,8 +602,7 @@ export function buildNeighborSubsetCvatXml(params: {
       `width="${frame.width}"`,
       `height="${frame.height}"`,
       ...(frame.jobId !== null ? [`job_id="${frame.jobId}"`] : []),
-      `role="${frame.role}"`,
-      `distance_from_job="${frame.distanceFromJob}"`,
+      ...(anchorJob ? [`role="${frame.role}"`, `distance_from_job="${frame.distanceFromJob}"`] : []),
     ].join(' ');
 
     if (rendered.length === 0) {
@@ -573,7 +622,7 @@ export function buildNeighborExportManifest(params: {
   serverUrl: string;
   task: { id: number; name: string; size?: number; mode?: string; updated_date?: string };
   meta: ViewerMeta;
-  anchorJob: CvatJobSummary;
+  anchorJob?: CvatJobSummary | null;
   jobs: CvatJobSummary[];
   labels: ExportLabel[];
   summary: NeighborSelectionSummary;
@@ -626,14 +675,17 @@ export function buildNeighborExportManifest(params: {
       updatedDate: task.updated_date,
       chunksUpdatedDate: meta.chunks_updated_date,
     },
-    anchorJob: {
-      id: anchorJob.id,
-      startFrame: anchorJob.start_frame ?? 0,
-      stopFrame: anchorJob.stop_frame ?? 0,
-      assignee: anchorJob.assignee?.username ?? null,
-      updatedDate: anchorJob.updated_date,
-    },
+    anchorJob: anchorJob
+      ? {
+          id: anchorJob.id,
+          startFrame: anchorJob.start_frame ?? 0,
+          stopFrame: anchorJob.stop_frame ?? 0,
+          assignee: anchorJob.assignee?.username ?? null,
+          updatedDate: anchorJob.updated_date,
+        }
+      : null,
     selection: {
+      scope: summary.scope,
       sortOrder: 'name-localeCompare',
       neighborRadius: summary.radius,
       includeNeighborAnnotations,
@@ -644,7 +696,7 @@ export function buildNeighborExportManifest(params: {
       touchedJobIds: summary.touchedJobIds,
     },
     jobs: jobs
-      .filter((j) => countByJob.has(j.id) || j.id === anchorJob.id)
+      .filter((j) => countByJob.has(j.id) || (anchorJob != null && j.id === anchorJob.id))
       .sort((a, b) => (a.start_frame ?? 0) - (b.start_frame ?? 0))
       .map((j) => ({
         id: j.id,
@@ -652,7 +704,7 @@ export function buildNeighborExportManifest(params: {
         stopFrame: j.stop_frame,
         assignee: j.assignee?.username ?? null,
         updatedDate: j.updated_date,
-        isAnchorJob: j.id === anchorJob.id,
+        isAnchorJob: anchorJob != null && j.id === anchorJob.id,
         exportedFrameCount: countByJob.get(j.id) ?? 0,
       })),
     labels: labels.map((l) => ({
@@ -674,7 +726,7 @@ export function buildNeighborExportManifest(params: {
       height: f.height,
       sourceJobId: f.jobId,
       sourceJobAssignee: f.jobAssignee ?? null,
-      inAnchorJob: f.role === 'job',
+      inAnchorJob: anchorJob != null && f.role === 'job',
       role: f.role,
       distanceFromJob: f.distanceFromJob,
       nearestJobFrameId: f.nearestJobFrameId,
@@ -687,8 +739,8 @@ export function buildNeighborExportManifest(params: {
 export function buildNeighborExportBundleName(
   taskName: string | undefined,
   taskId: number,
-  jobId: number,
-  radius: number,
+  jobId?: number | null,
+  radius?: number,
 ): string {
   const raw = (taskName || '').trim();
   const safeTask =
@@ -697,5 +749,8 @@ export function buildNeighborExportBundleName(
       .replace(/\s+/g, '_')
       .replace(/_+/g, '_')
       .replace(/^[._]+|[._]+$/g, '') || `task_${taskId}`;
-  return `${safeTask}_job_${jobId}_sorted_neighbors_pm${Math.max(0, Math.floor(radius))}`;
+  if (jobId == null) {
+    return `${safeTask}_task_${taskId}_all_sorted`;
+  }
+  return `${safeTask}_job_${jobId}_sorted_neighbors_pm${Math.max(0, Math.floor(radius ?? 0))}`;
 }
