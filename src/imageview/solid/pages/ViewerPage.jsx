@@ -17,6 +17,8 @@ import {
   DEFAULT_ALLOWED_OVERLAP_PAIRS,
   DEFAULT_MASK_OVERLAP_SETTINGS,
   fitHeadBuffer,
+  protectedMask,
+  validMask,
   clipBufferAgainstOtherMasks,
   computeCutsForOtherMasks,
   loadMaskOverlapSettings,
@@ -222,6 +224,7 @@ export default function ViewerPage(props) {
   let shortcutsBtnRef = null
   const [colorSettings, setColorSettings] = createSignal(loadSavedColorSettings())
   const [appearanceSettings, setAppearanceSettings] = createSignal(loadSavedAppearanceSettings())
+  const [headPreview, setHeadPreview] = createSignal(null)
   const [maskOverlapSettings, setMaskOverlapSettings] = createSignal(loadMaskOverlapSettings())
   const [maskRulesOpen, setMaskRulesOpen] = createSignal(false)
   const [newPairA, setNewPairA] = createSignal('')
@@ -760,72 +763,85 @@ export default function ViewerPage(props) {
     clearMaskPolyDraft()
     setMaskTool(null)
     setMaskRulesOpen(false)
+    setHeadPreview(null)
     setCursorImagePos(null)
   }
 
-  function fitFrameHeads() {
+  function previewFrameHeads() {
+    setHeadPreview(null)
     const image = displayedImage()
     const width = Math.round(image?.width || 0)
     const height = Math.round(image?.height || 0)
-    if (!width || !height || isMaskPainting() || maskPolyPoints().length) return
-    const imageKey = resolveAnnotationKey(image, viewerAnnotations()) ?? image.key
+    if (!width || !height || !canResizeBox() || isFrameLockedByJob() || editBusy() ||
+        isMaskPainting() || maskPolyPoints().length) return
+    const imageKey = currentImageKey()
     const masks = currentVisibleMaskBoxes()
     const updates = []
+    const review = { reasons: [] }
+    const cfg = maskOverlapSettings()
     for (const beforeBox of masks) {
-      if (beforeBox.label.trim().toLowerCase() !== 'head' || beforeBox.lock || beforeBox.locked) continue
+      if (beforeBox.label?.trim().toLowerCase() !== 'head' || protectedMask(beforeBox) ||
+          !validMask(beforeBox, width, height)) continue
       const buffer = expandMaskToFrameBuffer(beforeBox, width, height)
-      if (!buffer || !fitHeadBuffer(buffer, width, height, masks)) continue
+      const removed = fitHeadBuffer(buffer, width, height, masks, cfg.maxCutPercent, beforeBox, review)
+      if (!removed) continue
       const encoded = encodeGridToMaskRle(buffer, width, height, 0, 0)
-      if (encoded) updates.push({ imageKey, image, beforeBox, afterBox: { ...beforeBox, ...encoded } })
+      if (encoded) updates.push({ imageKey, image, beforeBox, afterBox: { ...beforeBox, ...encoded }, removed })
     }
     if (!updates.length) {
-      setCopyNotice({ type: 'info', text: 'Không có đầu cần cắt hoặc chưa ghép được người rõ ràng.' })
+      setCopyNotice({ type: 'info', text: review.reasons[0] || 'Không có đầu cần cắt hoặc chưa ghép được người rõ ràng.' })
       return
     }
-    for (const u of updates) replaceBoxInAnnotations(imageKey, u.beforeBox, u.afterBox)
-    pushHistory({ kind: 'batch', label: 'Cắt đầu theo người', creates: [], updates, deletes: [], navigateIndex: displayedViewerIndex() })
+    setHeadPreview({ image, masks, cfg, updates, job: workingJobId(), skipped: review.reasons.length })
+  }
+
+  function applyFrameHeads() {
+    const plan = headPreview()
+    setHeadPreview(null)
+    if (!plan || plan.image !== displayedImage() || plan.job !== workingJobId() ||
+        isFrameLockedByJob() || !canResizeBox() || editBusy() || isMaskPainting() || maskPolyPoints().length ||
+        plan.cfg !== maskOverlapSettings() || plan.masks !== currentVisibleMaskBoxes() ||
+        plan.updates.some(u => protectedMask(u.beforeBox) || u.imageKey !== currentImageKey())) {
+      setCopyNotice({ type: 'info', text: 'Frame hoặc mask đã thay đổi. Hãy xem trước lại.' })
+      return
+    }
+    const updates = plan.updates
+    batch(() => {
+      for (const u of updates) replaceBoxInAnnotations(u.imageKey, u.beforeBox, u.afterBox)
+      pushHistory({ kind: 'batch', label: 'Cắt đầu theo người', creates: [], updates, deletes: [], navigateIndex: displayedViewerIndex() })
+    })
     setCopyNotice({ type: 'success', text: `Đã cắt ${updates.length} mask đầu. Ctrl+Z để hoàn tác, Ctrl+S để lưu.` })
   }
 
   function commitMaskBufferEdit({ buffer, width, height, targetBox, image, imageKey, targetIndex, value, actionName }) {
-    let overlapCfg = maskOverlapSettings()
+    const overlapCfg = maskOverlapSettings()
     const frameMasks = currentVisibleMaskBoxes()
+    if (editBusy() || isFrameLockedByJob() || !canEditMask() || image !== displayedImage() ||
+        imageKey !== currentImageKey() || targetIndex !== displayedViewerIndex() ||
+        (targetBox && (!canResizeBox() || protectedMask(targetBox) || isBoxHidden(targetBox) ||
+          !currentBoxes().includes(targetBox) || !validMask(targetBox, width, height)))) {
+      setCopyNotice({ type: 'info', text: 'Không thể sửa mask bị khóa, ẩn, thiếu dữ liệu hoặc đã thay đổi.' })
+      return false
+    }
     const activeLabel = targetBox ? targetBox.label : (activeLabelOption()?.name || '')
     const fitting = overlapCfg.fitHead && activeLabel.trim().toLowerCase() === 'head'
-    const trimmed = fitting ? fitHeadBuffer(buffer, width, height, frameMasks) : 0
-    if (fitting && !overlapCfg.allowedPairs.includes('head|person')) {
-      overlapCfg = { ...overlapCfg, allowedPairs: [...overlapCfg.allowedPairs, 'head|person'] }
-    }
+    const review = { reasons: [] }
+    let trimmed = 0
     let clippedPixels = 0
     let cutResult = { cuts: [], skipped: [] }
-
-    if (value === 1) {
-      if (overlapCfg.mode === 'clip_new') {
-        clippedPixels = clipBufferAgainstOtherMasks(
-          buffer,
-          width,
-          height,
-          activeLabel,
-          targetBox,
-          frameMasks,
-          overlapCfg,
-        )
-      } else if (overlapCfg.mode === 'cut_others') {
-        cutResult = computeCutsForOtherMasks(
-          buffer,
-          width,
-          height,
-          activeLabel,
-          targetBox,
-          frameMasks,
-          overlapCfg,
-        )
-      }
+    // Never chain head fitting and a second overlap operation, even on an ambiguous match.
+    if (value === 1 && fitting) {
+      trimmed = fitHeadBuffer(buffer, width, height, frameMasks, overlapCfg.maxCutPercent, targetBox, review)
+    } else if (value === 1 && overlapCfg.mode === 'clip_new') {
+      clippedPixels = clipBufferAgainstOtherMasks(buffer, width, height, activeLabel, targetBox, frameMasks, overlapCfg, review)
+    } else if (value === 1 && canResizeBox() && overlapCfg.mode === 'cut_others') {
+      cutResult = computeCutsForOtherMasks(buffer, width, height, activeLabel, targetBox, frameMasks, overlapCfg)
     }
 
     const encoded = encodeGridToMaskRle(buffer, width, height, 0, 0)
     const frameLabel = image.frameId ?? targetIndex + 1
     const extraNote = [
+      ...review.reasons,
       trimmed ? `cắt đầu ${trimmed} px` : '',
       clippedPixels > 0 ? `tách biên ${clippedPixels.toLocaleString()} px` : '',
       cutResult.cuts.length > 0 ? `cắt đè ${cutResult.cuts.length} mask` : '',
@@ -842,12 +858,8 @@ export default function ViewerPage(props) {
 
     if (targetBox) {
       if (!encoded) {
-        if (clippedPixels > 0) {
-          setCopyNotice({ type: 'info', text: `Trùng hoàn toàn (${clippedPixels.toLocaleString()} px).` })
-          return false
-        }
-        deleteBoxesAt([{ box: targetBox, boxIndex: selectedBoxIndices()[0] ?? 0 }])
-        return true
+        setCopyNotice({ type: 'info', text: 'Đã giữ mask vì vùng còn lại rỗng. Dùng nút Xóa nếu muốn xóa đối tượng.' })
+        return false
       }
       const nextBox = {
         ...targetBox,
@@ -886,7 +898,7 @@ export default function ViewerPage(props) {
         })
       }
       setCopyNotice({
-        type: cutResult.skipped.length > 0 ? 'info' : 'success',
+        type: review.reasons.length || cutResult.skipped.length > 0 ? 'info' : 'success',
         text: `Đã cập nhật mask "${targetBox.label}" trên Frame ${frameLabel}${suffix}`,
       })
       return true
@@ -934,7 +946,7 @@ export default function ViewerPage(props) {
       const newIdx = nextList.findIndex((b) => b.localId === newMask.localId)
       if (newIdx >= 0) setSelectedBoxIndices([newIdx])
       setCopyNotice({
-        type: cutResult.skipped.length > 0 ? 'info' : 'success',
+        type: review.reasons.length || cutResult.skipped.length > 0 ? 'info' : 'success',
         text: `Đã vẽ mask "${labelOpt.name}" trên Frame ${frameLabel}${suffix}`,
       })
       return true
@@ -3705,7 +3717,7 @@ export default function ViewerPage(props) {
   }
 
   function pushHistory(action) {
-    setUndoStack((prev) => [...prev.slice(-(MAX_HISTORY_SIZE - 1)), action])
+    setUndoStack((prev) => [...prev.slice(-(MAX_HISTORY_SIZE - 1)), { ...action, jobId: workingJobId() }])
     setRedoStack([])
   }
 
@@ -4371,6 +4383,29 @@ export default function ViewerPage(props) {
     })
   }
 
+  // Preflight the entire group before undoing any mask changes.
+  function maskHistoryMatches(action, undo) {
+    const updates = action.kind === 'update' ? [action] : action.updates || []
+    const present = updates.map(u => ({ ...u, box: undo ? u.afterBox : u.beforeBox }))
+    const creates = action.kind === 'create' ? action.items : action.creates || []
+    const deletes = action.kind === 'delete' ? action.items : action.deletes || []
+    present.push(...(undo ? creates : deletes))
+    const absent = undo ? deletes : creates
+    function matches(item, required) {
+      const { box, image, imageKey } = item
+      if (box?.shapeType !== 'mask') return true
+      if (action.jobId !== workingJobId() || !isImageInWorkingJob(image) || protectedMask(box)) return false
+      const boxes = viewerAnnotations()?.images?.[imageKey]?.boxes || []
+      const found = boxes.filter(b => b === box ||
+        (Number.isInteger(box.serverShapeId) && b.serverShapeId === box.serverShapeId) ||
+        (box.localId && b.localId === box.localId))
+      if (!required) return found.length === 0
+      return found.length === 1 && !protectedMask(found[0]) && !isBoxHidden(found[0], imageKey) &&
+        !isBoxModifiedFromSynced(found[0], box)
+    }
+    return present.every(item => matches(item, true)) && absent.every(item => matches(item, false))
+  }
+
   function runHistoryStep(direction) {
     const isUndo = direction === 'undo'
     const stack = isUndo ? undoStack() : redoStack()
@@ -4379,6 +4414,10 @@ export default function ViewerPage(props) {
     if (action.kind === 'update' ? !canResizeBox() : !canEditAnnotations()) return
     setCopyNotice(null)
 
+    if (!maskHistoryMatches(action, isUndo)) {
+      setCopyNotice({ type: 'info', text: 'Dừng hoàn tác vì job hoặc mask đã thay đổi, bị khóa hay đang ẩn.' })
+      return
+    }
     const shouldDelete = isUndo ? action.kind === 'create' : action.kind === 'delete'
 
     if (action.kind === 'batch') {
@@ -5945,11 +5984,20 @@ export default function ViewerPage(props) {
                         onChange={(e) => updateMaskOverlapSettings({ fitHead: e.currentTarget.checked })} />
                       Tự cắt head theo person khi vẽ hoặc sửa đầu
                     </label>
-                    <button type="button" class="color-settings-reset" onClick={fitFrameHeads}
-                      disabled={isMaskPainting() || maskPolyPoints().length > 0}
-                      title="Chỉ xử lý mask đang hiện. Bỏ qua nếu phần giao dưới 50% hoặc khó xác định người.">
-                      Cắt đầu theo người · frame này
+                    <button type="button" class="color-settings-reset" onClick={previewFrameHeads}
+                      disabled={editBusy() || isFrameLockedByJob() || !canResizeBox() || isMaskPainting() || maskPolyPoints().length > 0}
+                      title="Chỉ cắt khi khớp ít nhất 80% và xác định rõ người. Không đổi mask person.">
+                      Xem trước cắt đầu · frame này
                     </button>
+                    <div>Khớp ≥ 80%, chênh ít nhất 15 điểm %. Tự cắt đầu hoạt động riêng khi Tách biên tắt.</div>
+                    <Show when={headPreview() && headPreview().masks === currentVisibleMaskBoxes() && headPreview().cfg === maskOverlapSettings() && headPreview().image === displayedImage()}>
+                      <div role="status">
+                        <For each={headPreview().updates}>{u => <div>Head #{u.beforeBox.serverShapeId ?? u.beforeBox.localId} · bỏ {u.removed} px</div>}</For>
+                        <div>Cần kiểm tra thêm {headPreview().skipped} đầu</div>
+                        <button type="button" class="color-settings-reset" onClick={applyFrameHeads}>Áp dụng</button>
+                        <button type="button" class="color-settings-reset" onClick={() => setHeadPreview(null)}>Hủy</button>
+                      </div>
+                    </Show>
                     <div class="color-settings-section-title">Cặp nhãn được phép đè nhau</div>
                     <div class="mask-rules-chips">
                       <For each={maskOverlapSettings().allowedPairs}>
@@ -5958,6 +6006,8 @@ export default function ViewerPage(props) {
                             <span>{pair.replace('|', ' ↔ ')}</span>
                             <button
                               type="button"
+                              disabled={pair === 'head|person'}
+                              title={pair === 'head|person' ? 'Luôn bảo vệ đầu và người' : 'Xóa cặp'}
                               aria-label={`Xóa cặp ${pair}`}
                               onClick={() => updateMaskOverlapSettings({
                                 allowedPairs: maskOverlapSettings().allowedPairs.filter((p) => p !== pair),
@@ -6008,7 +6058,7 @@ export default function ViewerPage(props) {
                         value={maskOverlapSettings().maxCutPercent}
                         style={{ '--slider-pct': `${((maskOverlapSettings().maxCutPercent - 5) / 95) * 100}%` }}
                         onInput={(e) => updateMaskOverlapSettings({ maxCutPercent: Number(e.currentTarget.value) })}
-                        title="Ngưỡng an toàn khi Ghi đè: bỏ qua nếu cắt vượt % diện tích mask khác"
+                        title="Giới hạn tổng phần cắt tự động trên từng mask trong một thao tác"
                       />
                       <span class="color-slider-value">{maskOverlapSettings().maxCutPercent}%</span>
                     </label>

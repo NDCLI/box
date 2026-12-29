@@ -53,7 +53,7 @@ describe('maskOverlapRules', () => {
       'ground',
       null,
       [car],
-      { ...DEFAULT_MASK_OVERLAP_SETTINGS, mode: 'clip_new' },
+      { ...DEFAULT_MASK_OVERLAP_SETTINGS, mode: 'clip_new', maxCutPercent: 45 },
     );
     expect(clipped).toBe(16);
     expect(groundBuf[3 * 20 + 3]).toBe(0);
@@ -106,5 +106,48 @@ describe('maskOverlapRules', () => {
     expect(result).not.toBeNull();
     expect(result!.removedPixels).toBe(9);
     expect(result!.remainingPixels).toBe(55);
+  });
+});
+
+describe('mask loss regressions', () => {
+  const cfg = DEFAULT_MASK_OVERLAP_SETTINGS;
+  const road = rectMask('road', 1, 0, 0, 10, 10);
+  const car = rectMask('car', 2, 0, 0, 4, 10);
+  const truck = rectMask('truck', 3, 4, 0, 8, 6);
+  const cut = { ...cfg, mode: 'cut_others' as const };
+
+  it('protects vehicle pairs and mandatory head/person even without a configured pair', () => {
+    for (const vehicle of ['car', 'bus', 'truck', 'van', 'vehicle']) {
+      for (const name of ['person', 'head', 'licenseplate']) expect(isOverlapAllowed(name, vehicle, cfg)).toBe(true);
+    }
+    for (const name of ['bicycle', 'motorbike']) expect(isOverlapAllowed(name, 'head', cfg)).toBe(true);
+    expect(isOverlapAllowed('person', 'head', { ...cfg, allowedPairs: [] })).toBe(true);
+  });
+
+  it('checks the entire union before writing, including complete overlap', () => {
+    for (const others of [[car, truck], [rectMask('bus', 4, 0, 0, 10, 10)]]) {
+      const buf = expandMaskToFrameBuffer(road, 20, 20);
+      expect(clipBufferAgainstOtherMasks(buf, 20, 20, 'road', null, others, cfg)).toBe(0);
+      expect(buf).toEqual(expandMaskToFrameBuffer(road, 20, 20));
+    }
+    const buf = expandMaskToFrameBuffer(road, 20, 20);
+    expect(clipBufferAgainstOtherMasks(buf, 20, 20, 'road', null, [car, car], cfg)).toBe(40);
+  });
+
+  it('uses only newly added pixels in both overlap modes', () => {
+    const buf = expandMaskToFrameBuffer(road, 20, 20);
+    expect(clipBufferAgainstOtherMasks(buf, 20, 20, 'road', road, [car], cfg)).toBe(0);
+    const paint = expandMaskToFrameBuffer(car, 20, 20);
+    paint[4] = 1;
+    const result = computeCutsForOtherMasks(paint, 20, 20, 'car', car, [road], cut);
+    expect(result.cuts[0].removedPixels).toBe(1);
+  });
+
+  it('does not cut hidden, locked, malformed or unknown masks', () => {
+    for (const mask of [{ ...road, hidden: true }, { ...road, lock: true }, { ...road, outside: true },
+      { ...road, serverPayload: { locked: true } }, { ...road, maskRle: [0, 99] }, { ...road, label: 'label_12' }]) {
+      expect(computeCutsForOtherMasks(expandMaskToFrameBuffer(car, 20, 20), 20, 20, 'car', null, [mask], cut).cuts).toHaveLength(0);
+      expect(subtractMaskFromMask(mask, car, 20, 20)).toBeNull();
+    }
   });
 });

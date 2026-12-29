@@ -4,16 +4,23 @@ export type MaskOverlapMode = 'off' | 'clip_new' | 'cut_others';
 
 export interface MaskOverlapSettings {
   fitHead?: boolean;
+  rulesVersion?: number;
   mode: MaskOverlapMode;
   /** Normalized sorted label pairs, e.g. 'head|person' */
   allowedPairs: string[];
   /** Whether to also apply overlap clipping/cutting between masks of the same label */
   applySameLabel: boolean;
-  /** Safety guard for cut_others mode: refuse cutting a mask if more than this % of its pixels would be removed */
+  /** Safety guard for every automatic operation: refuse cutting a mask if more than this % of its pixels would be removed */
   maxCutPercent: number;
 }
 
 export const MASK_OVERLAP_STORAGE_KEY = 'imageview-mask-overlap-settings';
+
+const EXTRA_PAIRS = [
+  'bus|person', 'person|truck', 'person|van',
+  'bicycle|head', 'head|motorbike',
+  'bus|licenseplate', 'licenseplate|truck', 'licenseplate|van',
+];
 
 export const DEFAULT_ALLOWED_OVERLAP_PAIRS: string[] = [
   'head|person',
@@ -28,6 +35,7 @@ export const DEFAULT_ALLOWED_OVERLAP_PAIRS: string[] = [
   'person|vehicle',
   'bicycle|person',
   'motorbike|person',
+  ...EXTRA_PAIRS,
 ];
 
 export const DEFAULT_MASK_OVERLAP_SETTINGS: MaskOverlapSettings = {
@@ -35,6 +43,7 @@ export const DEFAULT_MASK_OVERLAP_SETTINGS: MaskOverlapSettings = {
   allowedPairs: [...DEFAULT_ALLOWED_OVERLAP_PAIRS],
   applySameLabel: false,
   maxCutPercent: 40,
+  rulesVersion: 2,
 };
 
 export function normalizeLabelPair(labelA: string, labelB: string): string {
@@ -46,11 +55,12 @@ export function isOverlapAllowed(
   labelB: string,
   settings: Pick<MaskOverlapSettings, 'allowedPairs' | 'applySameLabel'>,
 ): boolean {
+  if (!knownLabel(labelA) || !knownLabel(labelB)) return true;
   const a = labelA.trim().toLowerCase();
   const b = labelB.trim().toLowerCase();
   if (a === b && !settings.applySameLabel) return true;
   const key = normalizeLabelPair(a, b);
-  return settings.allowedPairs.includes(key);
+  return key === 'head|person' || settings.allowedPairs.includes(key);
 }
 
 export function loadMaskOverlapSettings(): MaskOverlapSettings {
@@ -73,7 +83,9 @@ export function loadMaskOverlapSettings(): MaskOverlapSettings {
       typeof parsed.maxCutPercent === 'number' && Number.isFinite(parsed.maxCutPercent)
         ? Math.max(5, Math.min(100, Math.round(parsed.maxCutPercent)))
         : DEFAULT_MASK_OVERLAP_SETTINGS.maxCutPercent;
-    return { fitHead: parsed.fitHead === true, mode, allowedPairs, applySameLabel, maxCutPercent };
+    if (parsed.rulesVersion !== 2) allowedPairs.push(...EXTRA_PAIRS);
+    allowedPairs.push('head|person');
+    return { rulesVersion: 2, fitHead: parsed.fitHead === true, mode, allowedPairs: [...new Set(allowedPairs)], applySameLabel, maxCutPercent };
   } catch {
     return { ...DEFAULT_MASK_OVERLAP_SETTINGS, allowedPairs: [...DEFAULT_ALLOWED_OVERLAP_PAIRS] };
   }
@@ -87,6 +99,13 @@ export function saveMaskOverlapSettings(settings: MaskOverlapSettings): MaskOver
 }
 
 export interface MaskLike {
+  lock?: boolean;
+  locked?: boolean;
+  hidden?: boolean;
+  outside?: boolean;
+  group?: number;
+  group_id?: number;
+  serverPayload?: unknown;
   id?: string;
   localId?: string;
   serverShapeId?: number;
@@ -107,44 +126,74 @@ function isSameMaskRef(a: MaskLike, b: MaskLike): boolean {
   return false;
 }
 
-/**
- * In 'clip_new' mode: remove from `buffer` any pixel that belongs to another non-whitelisted mask.
- * Mutates `buffer` in place and returns the number of clipped pixels.
- */
-export function clipBufferAgainstOtherMasks(
-  buffer: Uint8Array,
-  frameWidth: number,
-  frameHeight: number,
-  activeLabel: string,
-  activeMask: MaskLike | null,
-  otherMasks: MaskLike[],
-  settings: MaskOverlapSettings,
-): number {
-  if (settings.mode !== 'clip_new' || frameWidth <= 0 || frameHeight <= 0) return 0;
-  let clippedPixels = 0;
+function knownLabel(label: string): boolean {
+  return !!label?.trim() && !/^(unknown|label[\s_#-]*\d+|unlabeled)$/i.test(label.trim());
+}
 
-  for (let i = 0; i < otherMasks.length; i++) {
-    const other = otherMasks[i];
-    if (!other || other.shapeType !== 'mask' || !other.maskRle?.length) continue;
+export function protectedMask(box: MaskLike): boolean {
+  const payload = box.serverPayload as Partial<MaskLike> | undefined;
+  return !!(box.lock || box.locked || box.hidden || box.outside ||
+    payload?.lock || payload?.locked || payload?.hidden || payload?.outside);
+}
+
+export function validMask(box: MaskLike, width: number, height: number): boolean {
+  const area = (box.xbr - box.xtl) * (box.ybr - box.ytl);
+  return knownLabel(box.label) && [box.xtl, box.ytl, box.xbr, box.ybr].every(Number.isInteger) &&
+    box.xtl >= 0 && box.ytl >= 0 && box.xbr <= width && box.ybr <= height &&
+    box.xbr > box.xtl && box.ybr > box.ytl && area <= 40_000_000 &&
+    !!box.maskRle?.length && box.maskRle.every(run => Number.isSafeInteger(run) && run >= 0) &&
+    box.maskRle.reduce((sum, run) => sum + run, 0) === area;
+}
+
+export function safeRemoval(size: number, removed: number, limit: number): boolean {
+  return removed > 0 && size - removed > 1 && removed * 100 <= size * Math.min(limit, 100);
+}
+
+export interface MaskReview { reasons: string[] }
+
+function addedPixels(buffer: Uint8Array, width: number, height: number, active: MaskLike | null) {
+  if (!active) return buffer;
+  if (protectedMask(active) || !validMask(active, width, height)) return null;
+  const original = expandMaskToFrameBuffer(active, width, height);
+  for (let i = 0; i < original.length; i++) original[i] = buffer[i] && !original[i] ? 1 : 0;
+  return original;
+}
+
+// Resolve the union first. Never trim a previously painted part of the active mask.
+export function clipBufferAgainstOtherMasks(
+  buffer: Uint8Array, frameWidth: number, frameHeight: number,
+  activeLabel: string, activeMask: MaskLike | null, otherMasks: MaskLike[],
+  settings: MaskOverlapSettings, review?: MaskReview,
+): number {
+  if (settings.mode !== 'clip_new' || !knownLabel(activeLabel)) return 0;
+  const added = addedPixels(buffer, frameWidth, frameHeight, activeMask);
+  if (!added) return 0;
+  const remove = new Uint8Array(buffer.length);
+  let pixels = 0;
+  for (const other of otherMasks) {
+    if (other.shapeType !== 'mask' || other.hidden || other.outside || !validMask(other, frameWidth, frameHeight)) continue;
     if (activeMask && isSameMaskRef(activeMask, other)) continue;
     if (isOverlapAllowed(activeLabel, other.label, settings)) continue;
-
-    const decoded = decodeMaskToGrid(other, frameWidth, frameHeight);
-    if (!decoded) continue;
-
-    for (let y = 0; y < decoded.height; y++) {
-      const dstRow = (decoded.top + y) * frameWidth + decoded.left;
-      const srcRow = y * decoded.width;
-      for (let x = 0; x < decoded.width; x++) {
-        if (decoded.data[srcRow + x] && buffer[dstRow + x]) {
-          buffer[dstRow + x] = 0;
-          clippedPixels += 1;
+    const grid = decodeMaskToGrid(other, frameWidth, frameHeight);
+    if (!grid) continue;
+    for (let y = 0; y < grid.height; y++) {
+      const row = (grid.top + y) * frameWidth + grid.left;
+      for (let x = 0; x < grid.width; x++) {
+        if (added[row + x] && !remove[row + x] && grid.data[y * grid.width + x]) {
+          remove[row + x] = 1;
+          pixels++;
         }
       }
     }
   }
-
-  return clippedPixels;
+  if (!pixels) return 0;
+  const size = buffer.reduce((sum, v) => sum + v, 0);
+  if (!safeRemoval(size, pixels, settings.maxCutPercent)) {
+    review?.reasons.push('Giữ nguyên vùng tô, phần giao ' + pixels + '/' + size + ' px vượt giới hạn an toàn');
+    return 0;
+  }
+  for (let i = 0; i < buffer.length; i++) if (remove[i]) buffer[i] = 0;
+  return pixels;
 }
 
 export interface MaskCutEntry<T extends MaskLike> {
@@ -174,13 +223,15 @@ export function computeCutsForOtherMasks<T extends MaskLike>(
 ): { cuts: MaskCutEntry<T>[]; skipped: MaskCutSkipped<T>[] } {
   const cuts: MaskCutEntry<T>[] = [];
   const skipped: MaskCutSkipped<T>[] = [];
-  if (settings.mode !== 'cut_others' || frameWidth <= 0 || frameHeight <= 0) {
+  if (!knownLabel(activeLabel) || settings.mode !== 'cut_others' || frameWidth <= 0 || frameHeight <= 0) {
     return { cuts, skipped };
   }
 
+  const added = addedPixels(buffer, frameWidth, frameHeight, activeMask);
+  if (!added) return { cuts, skipped };
   for (let i = 0; i < otherMasks.length; i++) {
     const other = otherMasks[i];
-    if (!other || other.shapeType !== 'mask' || !other.maskRle?.length) continue;
+    if (!other || other.shapeType !== 'mask' || protectedMask(other) || !validMask(other, frameWidth, frameHeight)) continue;
     if (activeMask && isSameMaskRef(activeMask, other)) continue;
     if (isOverlapAllowed(activeLabel, other.label, settings)) continue;
 
@@ -196,7 +247,7 @@ export function computeCutsForOtherMasks<T extends MaskLike>(
         const idx = srcRow + x;
         if (decoded.data[idx]) {
           originalPixels += 1;
-          if (buffer[dstRow + x]) {
+          if (added[dstRow + x]) {
             decoded.data[idx] = 0;
             removedPixels += 1;
           }
@@ -211,7 +262,7 @@ export function computeCutsForOtherMasks<T extends MaskLike>(
       skipped.push({ targetBox: other, reason: 'empty', removedPercent: 100 });
       continue;
     }
-    if (removedPercent > settings.maxCutPercent) {
+    if (!safeRemoval(originalPixels, removedPixels, settings.maxCutPercent)) {
       skipped.push({ targetBox: other, reason: 'exceeds_threshold', removedPercent });
       continue;
     }
@@ -249,6 +300,9 @@ export function subtractMaskFromMask(
   frameWidth: number,
   frameHeight: number,
 ): { xtl: number; ytl: number; xbr: number; ybr: number; maskRle: number[]; points: number[]; removedPixels: number; remainingPixels: number } | null {
+  if (protectedMask(targetMask) || cutterMask.hidden || cutterMask.outside ||
+      !validMask(targetMask, frameWidth, frameHeight) || !validMask(cutterMask, frameWidth, frameHeight) ||
+      normalizeLabelPair(targetMask.label, cutterMask.label) === 'head|person') return null;
   if (!targetMask.maskRle?.length || !cutterMask.maskRle?.length || frameWidth <= 0 || frameHeight <= 0) return null;
 
   const targetBuf = expandMaskToFrameBuffer(targetMask, frameWidth, frameHeight);
@@ -274,6 +328,7 @@ export function subtractMaskFromMask(
   let remainingPixels = 0;
   for (let i = 0; i < targetBuf.length; i++) if (targetBuf[i]) remainingPixels += 1;
 
+  if (!safeRemoval(remainingPixels + removedPixels, removedPixels, loadMaskOverlapSettings().maxCutPercent)) return null;
   return {
     ...encoded,
     removedPixels,
@@ -283,14 +338,18 @@ export function subtractMaskFromMask(
 
 
 // Keep only the intersection with a clearly matching person.
-export function fitHeadBuffer(buffer: Uint8Array, width: number, height: number, masks: MaskLike[]): number {
+export function fitHeadBuffer(buffer: Uint8Array, width: number, height: number, masks: MaskLike[],
+  limit = 40, head: MaskLike | null = null, review?: MaskReview): number {
+  if (head && (protectedMask(head) || !validMask(head, width, height))) return 0;
+  const group = head?.group || head?.group_id || 0;
   let size = 0;
   for (const pixel of buffer) if (pixel) size++;
   if (!size) return 0;
   let best: ReturnType<typeof decodeMaskToGrid> = null;
   let score = 0, second = 0;
   for (const mask of masks) {
-    if (mask.shapeType !== 'mask' || mask.label.trim().toLowerCase() !== 'person') continue;
+    if (mask.shapeType !== 'mask' || mask.hidden || mask.outside || mask.label?.trim().toLowerCase() !== 'person' || !validMask(mask, width, height) ||
+        (group > 0 && group !== (mask.group || mask.group_id))) continue;
     const grid = decodeMaskToGrid(mask, width, height);
     if (!grid) continue;
     let overlap = 0;
@@ -306,7 +365,12 @@ export function fitHeadBuffer(buffer: Uint8Array, width: number, height: number,
       best = grid;
     } else second = Math.max(second, overlap);
   }
-  if (!best || score === size || score < size / 2 || second >= score * 0.9) return 0;
+  if (!best || score === size || score * 2 < size) return 0;
+  if (score * 100 < size * 80 || second * 10 >= score * 9 || (score - second) * 100 < size * 15 ||
+      !safeRemoval(size, size - score, limit)) {
+    review?.reasons.push('Giữ đầu để kiểm tra: khớp ' + Math.round(score * 100 / size) + '%, ứng viên khác ' + Math.round(second * 100 / size) + '%');
+    return 0;
+  }
   for (let i = 0; i < buffer.length; i++) {
     if (!buffer[i]) continue;
     const x = i % width - best.left;

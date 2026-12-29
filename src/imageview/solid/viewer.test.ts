@@ -3995,6 +3995,41 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
     expect(shadow.querySelector('.mask-rules-popover')?.textContent).toContain('head ↔ person');
   });
 
+  it('previews head clipping without writing and undoes the batch without touching person', async () => {
+    const task = createMockSource(1);
+    task.source.supportsMask = true;
+    task.source.images[0].width = task.source.images[0].height = 100;
+    task.source.annotations.images['0'] = {
+      id: 0, width: 100, height: 100,
+      boxes: ['head', 'person'].map((label, i) => ({
+        serverShapeId: i + 1, label, labelId: i + 1, shapeType: 'mask' as const,
+        xtl: i * 2, ytl: 0, xbr: 10, ybr: 10, maskRle: [0, i ? 80 : 100],
+      })),
+    };
+    handle = mountViewer(host, task.source);
+    await flush();
+    const shadow = host.shadowRoot!;
+    function clickText(label: string) {
+      const btn = [...shadow.querySelectorAll('button')].find(b => b.textContent?.trim() === label);
+      expect(btn).toBeTruthy();
+      btn!.click();
+    }
+    (shadow.querySelector('.viewer-mask-brush-btn') as HTMLButtonElement).click();
+    await flush();
+    clickText('Quy tắc');
+    clickText('Xem trước cắt đầu · frame này');
+    await flush();
+    expect(shadow.querySelector('.mask-rules-popover')?.textContent).toContain('20 px');
+    expect(handle.getEditState?.()?.count).toBe(0);
+    clickText('Áp dụng');
+    await flush();
+    expect(handle.getEditState?.()?.count).toBe(1);
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', code: 'KeyZ', ctrlKey: true, bubbles: true }));
+    await flush();
+    expect(handle.getEditState?.()?.count).toBe(0);
+    expect(task.source.updateBox).not.toHaveBeenCalled();
+  });
+
   it('enters mask edit mode on Shift+Double-Click with CVAT floating toolbar and supports Polygon + drawing', async () => {
     const maskTask = createMockSource(1);
     maskTask.source.supportsMask = true;

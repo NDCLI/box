@@ -160,8 +160,8 @@ export function DpmSsegProject({ dataset, locale, zipEntries, manualImages, cvat
     if (!result) {
       setDeleteError(
         en
-          ? `Cannot trim ${targetTag} (either no overlap left or it would delete the entire mask).`
-          : `Không thể cắt ${targetTag} (không còn phần giao hoặc sẽ xóa trắng toàn bộ mask).`,
+          ? `Cannot trim ${targetTag} (protected, invalid, no overlap or unsafe cut).`
+          : `Không thể cắt ${targetTag} (mask được bảo vệ, dữ liệu thiếu, không giao hoặc vượt giới hạn cắt).`,
       );
       return;
     }
