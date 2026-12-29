@@ -153,7 +153,7 @@ describe('neighborImageDownloader', () => {
     });
 
     expect(manifest.format).toBe('cvat-tools-neighbor-dataset-v1');
-    expect(manifest.anchorJob.id).toBe(102);
+    expect(manifest.anchorJob?.id).toBe(102);
     expect(manifest.selection.totalExportedFrames).toBe(8);
     expect(manifest.jobs).toHaveLength(3);
     expect(manifest.frames[0]).toMatchObject({
