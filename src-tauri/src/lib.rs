@@ -113,6 +113,7 @@ pub fn run() {
             exporter::export_save_binary_file,
             exporter::export_open_path,
             exporter::export_alloc_temp_zip_path,
+            exporter::export_open_external_url,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

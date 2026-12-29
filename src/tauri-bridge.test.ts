@@ -327,6 +327,11 @@ describe('tauri-bridge', () => {
     await bridge.exportOpenPath!('D:/CVAT_Exports');
     expect(invoke).toHaveBeenCalledWith('export_open_path', { path: 'D:/CVAT_Exports' });
 
+    await bridge.exportOpenExternalUrl!('https://drive.google.com/file/d/f1/view');
+    expect(invoke).toHaveBeenCalledWith('export_open_external_url', {
+      url: 'https://drive.google.com/file/d/f1/view',
+    });
+
     await expect(bridge.exportAllocTempZipPath!('bundle.zip')).resolves.toBe('C:/Temp/staging.zip');
     expect(invoke).toHaveBeenCalledWith('export_alloc_temp_zip_path', { filename: 'bundle.zip' });
 

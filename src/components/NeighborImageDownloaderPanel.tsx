@@ -461,6 +461,16 @@ export default function NeighborImageDownloaderPanel({
     downloadState?.phase === 'packaging' ||
     downloadState?.phase === 'uploading';
 
+  const openExternalLink = (url: string) => {
+    if (desktop?.exportOpenExternalUrl) {
+      void desktop.exportOpenExternalUrl(url).catch((err) => {
+        setError(err instanceof Error ? err.message : String(err));
+      });
+    } else {
+      window.open(url, '_blank', 'noopener,noreferrer');
+    }
+  };
+
   const handleCancelDownload = () => {
     abortControllerRef.current?.abort();
   };
@@ -1766,6 +1776,10 @@ export default function NeighborImageDownloaderPanel({
                         href={downloadState.driveResult.webViewLink}
                         target="_blank"
                         rel="noopener noreferrer"
+                        onClick={(e) => {
+                          e.preventDefault();
+                          openExternalLink(downloadState.driveResult!.webViewLink);
+                        }}
                         className="dt-btn dt-btn-primary dt-btn-sm"
                       >
                         <CloudUpload className="h-3.5 w-3.5" />

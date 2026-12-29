@@ -326,6 +326,8 @@ export function createTauriDesktopBridge(win: Window = window): NonNullable<Wind
       invoke<{ opened: string }>('export_open_path', { path }),
     exportAllocTempZipPath: (filename?: string) =>
       invoke<string>('export_alloc_temp_zip_path', { filename: filename ?? null }),
+    exportOpenExternalUrl: (url: string) =>
+      invoke<void>('export_open_external_url', { url }),
   };
 }
 

@@ -132,6 +132,7 @@ declare global {
       exportSaveBinaryFile?: (request: { targetPath: string; data: Uint8Array; append?: boolean }) => Promise<{ path: string; bytes: number }>;
       exportOpenPath?: (path: string) => Promise<{ opened: string }>;
       exportAllocTempZipPath?: (filename?: string) => Promise<string>;
+      exportOpenExternalUrl?: (url: string) => Promise<void>;
     };
   }
 }

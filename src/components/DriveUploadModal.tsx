@@ -261,6 +261,12 @@ export default function DriveUploadModal({
                   href={result.webViewLink}
                   target="_blank"
                   rel="noopener noreferrer"
+                  onClick={(event) => {
+                    const open = window.cvatDesktop?.exportOpenExternalUrl;
+                    if (!open) return;
+                    event.preventDefault();
+                    void open(result.webViewLink).catch(() => {});
+                  }}
                   className="inline-flex items-center gap-1 font-medium text-[var(--accent-text)] underline hover:opacity-80"
                 >
                   <span>{vi ? 'Mở file trên Google Drive' : 'Open on Google Drive'}</span>

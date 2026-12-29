@@ -329,6 +329,21 @@ pub async fn export_open_path(path: String) -> Result<Value, String> {
     Ok(json!({ "opened": to_open.to_string_lossy() }))
 }
 
+/// Opens an http(s) URL in the OS default browser (WebView2 ignores `target="_blank"`).
+pub fn validate_external_url(raw: &str) -> Result<url::Url, String> {
+    let parsed = url::Url::parse(raw.trim()).map_err(|_| "URL không hợp lệ.".to_string())?;
+    if parsed.scheme() != "http" && parsed.scheme() != "https" {
+        return Err("Chỉ cho phép mở liên kết http/https.".to_string());
+    }
+    Ok(parsed)
+}
+
+#[tauri::command]
+pub async fn export_open_external_url(url: String) -> Result<(), String> {
+    let parsed = validate_external_url(&url)?;
+    open::that(parsed.as_str()).map_err(|e| format!("Không thể mở trình duyệt: {e}"))
+}
+
 #[tauri::command]
 pub async fn export_alloc_temp_zip_path(filename: Option<String>) -> Result<String, String> {
     let raw = filename.unwrap_or_else(|| "cvat_export.zip".to_string());
@@ -381,5 +396,14 @@ mod tests {
         assert_eq!(std::fs::read(&zip_path).unwrap(), b"PK\x03\x04-more");
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn external_url_only_allows_http_and_https() {
+        assert!(validate_external_url("https://drive.google.com/file/d/abc/view").is_ok());
+        assert!(validate_external_url("http://example.com").is_ok());
+        assert!(validate_external_url("file:///C:/Windows/System32/calc.exe").is_err());
+        assert!(validate_external_url("javascript:alert(1)").is_err());
+        assert!(validate_external_url("not a url").is_err());
     }
 }
