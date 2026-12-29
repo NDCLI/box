@@ -3,6 +3,7 @@ import { decodeMaskToGrid, encodeGridToMaskRle, expandMaskToFrameBuffer } from '
 export type MaskOverlapMode = 'off' | 'clip_new' | 'cut_others';
 
 export interface MaskOverlapSettings {
+  fitHead?: boolean;
   mode: MaskOverlapMode;
   /** Normalized sorted label pairs, e.g. 'head|person' */
   allowedPairs: string[];
@@ -72,7 +73,7 @@ export function loadMaskOverlapSettings(): MaskOverlapSettings {
       typeof parsed.maxCutPercent === 'number' && Number.isFinite(parsed.maxCutPercent)
         ? Math.max(5, Math.min(100, Math.round(parsed.maxCutPercent)))
         : DEFAULT_MASK_OVERLAP_SETTINGS.maxCutPercent;
-    return { mode, allowedPairs, applySameLabel, maxCutPercent };
+    return { fitHead: parsed.fitHead === true, mode, allowedPairs, applySameLabel, maxCutPercent };
   } catch {
     return { ...DEFAULT_MASK_OVERLAP_SETTINGS, allowedPairs: [...DEFAULT_ALLOWED_OVERLAP_PAIRS] };
   }
@@ -278,4 +279,39 @@ export function subtractMaskFromMask(
     removedPixels,
     remainingPixels,
   };
+}
+
+
+// Keep only the intersection with a clearly matching person.
+export function fitHeadBuffer(buffer: Uint8Array, width: number, height: number, masks: MaskLike[]): number {
+  let size = 0;
+  for (const pixel of buffer) if (pixel) size++;
+  if (!size) return 0;
+  let best: ReturnType<typeof decodeMaskToGrid> = null;
+  let score = 0, second = 0;
+  for (const mask of masks) {
+    if (mask.shapeType !== 'mask' || mask.label.trim().toLowerCase() !== 'person') continue;
+    const grid = decodeMaskToGrid(mask, width, height);
+    if (!grid) continue;
+    let overlap = 0;
+    for (let y = 0; y < grid.height; y++) {
+      const row = (grid.top + y) * width + grid.left;
+      for (let x = 0; x < grid.width; x++) {
+        if (buffer[row + x] && grid.data[y * grid.width + x]) overlap++;
+      }
+    }
+    if (overlap > score) {
+      second = score;
+      score = overlap;
+      best = grid;
+    } else second = Math.max(second, overlap);
+  }
+  if (!best || score === size || score < size / 2 || second >= score * 0.9) return 0;
+  for (let i = 0; i < buffer.length; i++) {
+    if (!buffer[i]) continue;
+    const x = i % width - best.left;
+    const y = Math.floor(i / width) - best.top;
+    if (x < 0 || y < 0 || x >= best.width || y >= best.height || !best.data[y * best.width + x]) buffer[i] = 0;
+  }
+  return size - score;
 }

@@ -16,6 +16,7 @@ import { encodeGridToMaskRle, expandMaskToFrameBuffer, isPointInsideMask, paintS
 import {
   DEFAULT_ALLOWED_OVERLAP_PAIRS,
   DEFAULT_MASK_OVERLAP_SETTINGS,
+  fitHeadBuffer,
   clipBufferAgainstOtherMasks,
   computeCutsForOtherMasks,
   loadMaskOverlapSettings,
@@ -762,10 +763,39 @@ export default function ViewerPage(props) {
     setCursorImagePos(null)
   }
 
+  function fitFrameHeads() {
+    const image = displayedImage()
+    const width = Math.round(image?.width || 0)
+    const height = Math.round(image?.height || 0)
+    if (!width || !height || isMaskPainting() || maskPolyPoints().length) return
+    const imageKey = resolveAnnotationKey(image, viewerAnnotations()) ?? image.key
+    const masks = currentVisibleMaskBoxes()
+    const updates = []
+    for (const beforeBox of masks) {
+      if (beforeBox.label.trim().toLowerCase() !== 'head' || beforeBox.lock || beforeBox.locked) continue
+      const buffer = expandMaskToFrameBuffer(beforeBox, width, height)
+      if (!buffer || !fitHeadBuffer(buffer, width, height, masks)) continue
+      const encoded = encodeGridToMaskRle(buffer, width, height, 0, 0)
+      if (encoded) updates.push({ imageKey, image, beforeBox, afterBox: { ...beforeBox, ...encoded } })
+    }
+    if (!updates.length) {
+      setCopyNotice({ type: 'info', text: 'Không có đầu cần cắt hoặc chưa ghép được người rõ ràng.' })
+      return
+    }
+    for (const u of updates) replaceBoxInAnnotations(imageKey, u.beforeBox, u.afterBox)
+    pushHistory({ kind: 'batch', label: 'Cắt đầu theo người', creates: [], updates, deletes: [], navigateIndex: displayedViewerIndex() })
+    setCopyNotice({ type: 'success', text: `Đã cắt ${updates.length} mask đầu. Ctrl+Z để hoàn tác, Ctrl+S để lưu.` })
+  }
+
   function commitMaskBufferEdit({ buffer, width, height, targetBox, image, imageKey, targetIndex, value, actionName }) {
-    const overlapCfg = maskOverlapSettings()
+    let overlapCfg = maskOverlapSettings()
     const frameMasks = currentVisibleMaskBoxes()
     const activeLabel = targetBox ? targetBox.label : (activeLabelOption()?.name || '')
+    const fitting = overlapCfg.fitHead && activeLabel.trim().toLowerCase() === 'head'
+    const trimmed = fitting ? fitHeadBuffer(buffer, width, height, frameMasks) : 0
+    if (fitting && !overlapCfg.allowedPairs.includes('head|person')) {
+      overlapCfg = { ...overlapCfg, allowedPairs: [...overlapCfg.allowedPairs, 'head|person'] }
+    }
     let clippedPixels = 0
     let cutResult = { cuts: [], skipped: [] }
 
@@ -796,6 +826,7 @@ export default function ViewerPage(props) {
     const encoded = encodeGridToMaskRle(buffer, width, height, 0, 0)
     const frameLabel = image.frameId ?? targetIndex + 1
     const extraNote = [
+      trimmed ? `cắt đầu ${trimmed} px` : '',
       clippedPixels > 0 ? `tách biên ${clippedPixels.toLocaleString()} px` : '',
       cutResult.cuts.length > 0 ? `cắt đè ${cutResult.cuts.length} mask` : '',
       cutResult.skipped.length > 0 ? `bỏ qua ${cutResult.skipped.length} mask` : '',
@@ -5899,6 +5930,7 @@ export default function ViewerPage(props) {
                           class="color-settings-reset"
                           onClick={() => updateMaskOverlapSettings({
                             allowedPairs: [...DEFAULT_ALLOWED_OVERLAP_PAIRS],
+                            fitHead: false,
                             applySameLabel: DEFAULT_MASK_OVERLAP_SETTINGS.applySameLabel,
                             maxCutPercent: DEFAULT_MASK_OVERLAP_SETTINGS.maxCutPercent,
                           })}
@@ -5908,6 +5940,16 @@ export default function ViewerPage(props) {
                         <button type="button" class="color-settings-close" onClick={() => setMaskRulesOpen(false)} aria-label="Đóng">×</button>
                       </div>
                     </div>
+                    <label style={{ display: 'flex', gap: '6px', 'align-items': 'center' }}>
+                      <input type="checkbox" checked={!!maskOverlapSettings().fitHead}
+                        onChange={(e) => updateMaskOverlapSettings({ fitHead: e.currentTarget.checked })} />
+                      Tự cắt head theo person khi vẽ hoặc sửa đầu
+                    </label>
+                    <button type="button" class="color-settings-reset" onClick={fitFrameHeads}
+                      disabled={isMaskPainting() || maskPolyPoints().length > 0}
+                      title="Chỉ xử lý mask đang hiện. Bỏ qua nếu phần giao dưới 50% hoặc khó xác định người.">
+                      Cắt đầu theo người · frame này
+                    </button>
                     <div class="color-settings-section-title">Cặp nhãn được phép đè nhau</div>
                     <div class="mask-rules-chips">
                       <For each={maskOverlapSettings().allowedPairs}>
