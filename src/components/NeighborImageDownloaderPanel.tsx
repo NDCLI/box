@@ -2,7 +2,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { BlobWriter, TextReader, Uint8ArrayReader, ZipWriter } from '@zip.js/zip.js';
 import {
   CheckCircle2,
+  CloudUpload,
   Download,
+  ExternalLink,
   Eye,
   FileArchive,
   FolderDown,
@@ -13,6 +15,7 @@ import {
   PauseCircle,
   Search,
   Server,
+  Settings,
   ShieldCheck,
   SlidersHorizontal,
 } from 'lucide-react';
@@ -28,6 +31,8 @@ import {
   type CvatShape,
   type CvatTaskMetadataBundle,
   type CvatTaskSummary,
+  type GDriveStatus,
+  type GDriveUploadResult,
 } from '../utils/cvatApi';
 import {
   buildNeighborExportBundleName,
@@ -48,16 +53,17 @@ const DEFAULT_SERVERS = [
 
 const RADIUS_PRESETS = [0, 3, 5, 10, 20, 50];
 
-type OutputMode = 'zip' | 'folder' | 'both';
+type OutputMode = 'zip' | 'folder' | 'both' | 'drive';
 
 interface NeighborImageDownloaderPanelProps {
   currentDataset?: CVATDataset | null;
   cvatConnection?: CvatConnection | null;
   onOpenZipFileInApp?: (file: File) => Promise<void> | void;
+  onOpenSettings?: () => void;
 }
 
 interface DownloadProgressState {
-  phase: 'preparing' | 'annotations' | 'images' | 'packaging' | 'done' | 'cancelled' | 'error';
+  phase: 'preparing' | 'annotations' | 'images' | 'packaging' | 'uploading' | 'done' | 'cancelled' | 'error';
   current: number;
   total: number;
   currentFrameName?: string;
@@ -65,6 +71,7 @@ interface DownloadProgressState {
   savedFolderPath?: string;
   savedZipPath?: string;
   generatedZipFile?: File;
+  driveResult?: GDriveUploadResult;
   message?: string;
 }
 
@@ -109,6 +116,7 @@ export default function NeighborImageDownloaderPanel({
   currentDataset,
   cvatConnection,
   onOpenZipFileInApp,
+  onOpenSettings,
 }: NeighborImageDownloaderPanelProps) {
   const { locale } = useLocale();
   const vi = locale === 'vi';
@@ -159,11 +167,16 @@ export default function NeighborImageDownloaderPanel({
   const [outputMode, setOutputMode] = useState<OutputMode>(() => {
     try {
       const saved = localStorage.getItem('cvat-neighbor-output-mode');
-      return saved === 'folder' || saved === 'both' || saved === 'zip' ? saved : 'zip';
+      return saved === 'folder' || saved === 'both' || saved === 'zip' || saved === 'drive' ? saved : 'zip';
     } catch {
       return 'zip';
     }
   });
+  const [uploadToDriveAlso, setUploadToDriveAlso] = useState<boolean>(false);
+  const [gdriveStatus, setGdriveStatus] = useState<GDriveStatus | null>(null);
+  const [driveFolderUrl, setDriveFolderUrl] = useState<string>('');
+  const [driveFilenameInput, setDriveFilenameInput] = useState<string>('');
+  const [driveOverwrite, setDriveOverwrite] = useState<boolean>(true);
   const [targetFolderDir, setTargetFolderDir] = useState<string>(() => {
     try {
       return localStorage.getItem('cvat-neighbor-export-dir') || '';
@@ -229,6 +242,21 @@ export default function NeighborImageDownloaderPanel({
       abortControllerRef.current?.abort();
     };
   }, []);
+
+  const refreshGDriveStatus = useCallback(() => {
+    if (!desktop?.gdriveStatus) return;
+    void desktop
+      .gdriveStatus()
+      .then((st) => {
+        setGdriveStatus(st);
+        setDriveFolderUrl((prev) => prev || st.defaultFolderUrl || '');
+      })
+      .catch(() => {});
+  }, [desktop]);
+
+  useEffect(() => {
+    refreshGDriveStatus();
+  }, [refreshGDriveStatus]);
 
   const getConnection = useCallback(
     (): CvatConnection => ({
@@ -411,11 +439,15 @@ export default function NeighborImageDownloaderPanel({
     downloadState?.phase === 'preparing' ||
     downloadState?.phase === 'annotations' ||
     downloadState?.phase === 'images' ||
-    downloadState?.phase === 'packaging';
+    downloadState?.phase === 'packaging' ||
+    downloadState?.phase === 'uploading';
 
   const handleCancelDownload = () => {
     abortControllerRef.current?.abort();
   };
+
+  const wantsDriveUpload = outputMode === 'drive' || uploadToDriveAlso;
+  const isDriveReady = Boolean(gdriveStatus?.configured && gdriveStatus?.connected);
 
   const handleStartDownload = async () => {
     if (isRunning || !bundle || !selectedAnchorJob || !selectionSummary) return;
@@ -425,7 +457,22 @@ export default function NeighborImageDownloaderPanel({
     }
 
     const needsFolder = outputMode === 'folder' || outputMode === 'both';
-    const needsZip = outputMode === 'zip' || outputMode === 'both';
+    const needsLocalZip = outputMode === 'zip' || outputMode === 'both';
+    const needsDrive = outputMode === 'drive' || uploadToDriveAlso;
+    const needsZipBuild = needsLocalZip || needsDrive;
+
+    if (needsDrive) {
+      const latestDrive = desktop?.gdriveStatus ? await desktop.gdriveStatus().catch(() => gdriveStatus) : gdriveStatus;
+      if (latestDrive) setGdriveStatus(latestDrive);
+      if (!latestDrive?.configured || !latestDrive?.connected) {
+        setError(
+          vi
+            ? 'Chưa đăng nhập Google Drive. Hãy bấm "Cài đặt Google Drive" để kết nối tài khoản trước khi tải lên.'
+            : 'Google Drive is not connected. Open Google Drive Settings to sign in first.',
+        );
+        return;
+      }
+    }
 
     let activeFolderBase = targetFolderDir.trim();
     if (needsFolder && !activeFolderBase) {
@@ -449,15 +496,23 @@ export default function NeighborImageDownloaderPanel({
       selectedAnchorJob.id,
       selectionSummary.radius,
     );
+    const customDriveName = driveFilenameInput.trim();
+    const resolvedDriveFilename = customDriveName
+      ? (customDriveName.toLowerCase().endsWith('.zip') ? customDriveName : `${customDriveName}.zip`)
+      : `${bundleName}.zip`;
 
     let chosenZipTargetPath: string | null = null;
-    if (needsZip && desktop?.exportPickSaveZip) {
+    let isTempZipForDriveOnly = false;
+    if (needsLocalZip && desktop?.exportPickSaveZip) {
       const pickedZip = await desktop.exportPickSaveZip({
         defaultName: `${bundleName}.zip`,
         initialDir: activeFolderBase || undefined,
       });
       if (!pickedZip) return;
       chosenZipTargetPath = pickedZip;
+    } else if (needsDrive && !needsLocalZip && desktop?.exportAllocTempZipPath) {
+      chosenZipTargetPath = await desktop.exportAllocTempZipPath(resolvedDriveFilename);
+      isTempZipForDriveOnly = true;
     }
 
     setError(null);
@@ -538,7 +593,7 @@ export default function NeighborImageDownloaderPanel({
         ? `${activeFolderBase.replace(/[\\/]+$/, '')}\\${bundleName}`
         : undefined;
 
-      const blobWriter = needsZip ? new BlobWriter('application/zip') : null;
+      const blobWriter = needsZipBuild ? new BlobWriter('application/zip') : null;
       const zipWriter = blobWriter ? new ZipWriter(blobWriter) : null;
       let zipWriteChain = Promise.resolve();
 
@@ -690,14 +745,15 @@ export default function NeighborImageDownloaderPanel({
       await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
       signal.throwIfAborted();
 
-      // 3. Write CVAT 1.1 `annotations.xml` + full `metadata.json` manifest
+      // 3. Write CVAT 1.1 `annotations.xml` + full `metadata.json` manifest & stream ZIP to disk with live % progress
       setDownloadState((prev) =>
         prev
           ? {
               ...prev,
               phase: 'packaging',
-              current: frames.length,
-              total: frames.length,
+              current: 0,
+              total: 100,
+              currentFrameName: 'annotations.xml & metadata.json',
             }
           : prev,
       );
@@ -728,11 +784,33 @@ export default function NeighborImageDownloaderPanel({
 
       const encoder = new TextEncoder();
       if (needsFolder && folderBundleRoot && desktop?.exportWriteRelativeFile) {
+        setDownloadState((prev) =>
+          prev
+            ? {
+                ...prev,
+                phase: 'packaging',
+                current: needsZipBuild ? 10 : 50,
+                total: 100,
+                currentFrameName: 'annotations.xml',
+              }
+            : prev,
+        );
         await desktop.exportWriteRelativeFile({
           baseDir: folderBundleRoot,
           relativePath: 'annotations.xml',
           data: encoder.encode(xmlText),
         });
+        setDownloadState((prev) =>
+          prev
+            ? {
+                ...prev,
+                phase: 'packaging',
+                current: needsZipBuild ? 15 : 100,
+                total: 100,
+                currentFrameName: 'metadata.json',
+              }
+            : prev,
+        );
         await desktop.exportWriteRelativeFile({
           baseDir: folderBundleRoot,
           relativePath: 'metadata.json',
@@ -742,19 +820,81 @@ export default function NeighborImageDownloaderPanel({
 
       let savedZipPath: string | undefined;
       let generatedZipFile: File | undefined;
+      let driveResult: GDriveUploadResult | undefined;
 
       if (zipWriter && blobWriter) {
         await zipWriteChain;
-        await zipWriter.add('annotations.xml', new TextReader(xmlText));
-        await zipWriter.add('metadata.json', new TextReader(manifestJson));
+        setDownloadState((prev) =>
+          prev
+            ? {
+                ...prev,
+                phase: 'packaging',
+                current: 20,
+                total: 100,
+                currentFrameName: 'annotations.xml',
+              }
+            : prev,
+        );
+        await zipWriter.add('annotations.xml', new TextReader(xmlText), {
+          onprogress: async (index, max) => {
+            if (max > 0) {
+              const pct = 20 + Math.round((index / max) * 10);
+              setDownloadState((prev) => (prev ? { ...prev, phase: 'packaging', current: pct, total: 100 } : prev));
+            }
+          },
+        });
+
+        setDownloadState((prev) =>
+          prev
+            ? {
+                ...prev,
+                phase: 'packaging',
+                current: 30,
+                total: 100,
+                currentFrameName: 'metadata.json',
+              }
+            : prev,
+        );
+        await zipWriter.add('metadata.json', new TextReader(manifestJson), {
+          onprogress: async (index, max) => {
+            if (max > 0) {
+              const pct = 30 + Math.round((index / max) * 10);
+              setDownloadState((prev) => (prev ? { ...prev, phase: 'packaging', current: pct, total: 100 } : prev));
+            }
+          },
+        });
+
+        setDownloadState((prev) =>
+          prev
+            ? {
+                ...prev,
+                phase: 'packaging',
+                current: 45,
+                total: 100,
+                currentFrameName: `${bundleName}.zip`,
+              }
+            : prev,
+        );
         const zipBlob = await zipWriter.close();
         generatedZipFile = new File([zipBlob], `${bundleName}.zip`, { type: 'application/zip' });
 
         if (chosenZipTargetPath && desktop?.exportSaveBinaryFile) {
-          // Stream Blob to disk in 8 MiB chunks so large archives never spike IPC memory
-          const CHUNK_SIZE = 8 * 1024 * 1024;
+          // Stream Blob to disk in 2 MiB chunks so UI progress updates smoothly (50% -> 100%) and IPC memory stays tiny
+          const CHUNK_SIZE = 2 * 1024 * 1024;
+          const totalZipSize = Math.max(1, zipBlob.size);
           let offset = 0;
           let firstChunk = true;
+          setDownloadState((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  phase: 'packaging',
+                  current: 50,
+                  total: 100,
+                  currentFrameName: `${bundleName}.zip (0 / ${formatBytes(zipBlob.size)})`,
+                }
+              : prev,
+          );
           while (offset < zipBlob.size) {
             signal.throwIfAborted();
             const slice = zipBlob.slice(offset, Math.min(offset + CHUNK_SIZE, zipBlob.size));
@@ -766,9 +906,26 @@ export default function NeighborImageDownloaderPanel({
             });
             firstChunk = false;
             offset += buf.byteLength;
+            const savePct = Math.min(100, 50 + Math.round((offset / totalZipSize) * 50));
+            setDownloadState((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    phase: 'packaging',
+                    current: savePct,
+                    total: 100,
+                    currentFrameName: `${bundleName}.zip (${formatBytes(offset)} / ${formatBytes(zipBlob.size)})`,
+                  }
+                : prev,
+            );
           }
-          savedZipPath = chosenZipTargetPath;
-        } else if (needsZip) {
+          if (!isTempZipForDriveOnly) {
+            savedZipPath = chosenZipTargetPath;
+          }
+        } else if (needsLocalZip) {
+          setDownloadState((prev) =>
+            prev ? { ...prev, phase: 'packaging', current: 100, total: 100 } : prev,
+          );
           // Browser download fallback
           const url = URL.createObjectURL(zipBlob);
           const a = document.createElement('a');
@@ -778,6 +935,66 @@ export default function NeighborImageDownloaderPanel({
           a.click();
           document.body.removeChild(a);
           setTimeout(() => URL.revokeObjectURL(url), 5000);
+        }
+
+        // 4. Direct Google Drive upload (resumable 4 MiB chunks with live % progress)
+        if (needsDrive) {
+          signal.throwIfAborted();
+          const uploadId = `drv-${crypto.randomUUID()}`;
+          setDownloadState((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  phase: 'uploading',
+                  current: 0,
+                  total: 100,
+                  currentFrameName: `${resolvedDriveFilename} (0 / ${formatBytes(zipBlob.size)})`,
+                }
+              : prev,
+          );
+
+          if (chosenZipTargetPath && desktop?.gdriveUploadZipFile) {
+            const unlisten = desktop.onGDriveUploadProgress?.((prog) => {
+              if (prog.uploadId !== uploadId) return;
+              setDownloadState((prev) =>
+                prev
+                  ? {
+                      ...prev,
+                      phase: 'uploading',
+                      current: prog.percent,
+                      total: 100,
+                      currentFrameName: `${resolvedDriveFilename} (${formatBytes(prog.uploadedBytes)} / ${formatBytes(prog.totalBytes)})`,
+                    }
+                  : prev,
+              );
+            });
+            try {
+              driveResult = await desktop.gdriveUploadZipFile({
+                filePath: chosenZipTargetPath,
+                filename: resolvedDriveFilename,
+                folderUrl: driveFolderUrl.trim() || undefined,
+                overwrite: driveOverwrite,
+                deleteSourceAfter: isTempZipForDriveOnly,
+                uploadId,
+              });
+            } finally {
+              unlisten?.();
+            }
+          } else if (desktop?.gdriveUploadZip) {
+            const rawBytes = new Uint8Array(await zipBlob.arrayBuffer());
+            driveResult = await desktop.gdriveUploadZip({
+              filename: resolvedDriveFilename,
+              data: rawBytes,
+              folderUrl: driveFolderUrl.trim() || undefined,
+              overwrite: driveOverwrite,
+            });
+          } else {
+            throw new Error(
+              vi
+                ? 'Ứng dụng chưa hỗ trợ tải lên Google Drive trong môi trường này.'
+                : 'Google Drive upload is unavailable in this environment.',
+            );
+          }
         }
       }
 
@@ -789,6 +1006,7 @@ export default function NeighborImageDownloaderPanel({
         savedFolderPath: folderBundleRoot,
         savedZipPath,
         generatedZipFile,
+        driveResult,
       });
     } catch (err) {
       const cancelled =
@@ -1114,18 +1332,19 @@ export default function NeighborImageDownloaderPanel({
             </label>
           </div>
 
-          {/* Column 2: Output Format (ZIP / Folder / Both) */}
+          {/* Column 2: Output Format (ZIP / Folder / Both / Google Drive) */}
           <div className="space-y-2.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] p-3">
             <span className="block text-xs font-semibold text-[var(--text-primary)]">
-              {vi ? 'Định dạng lưu dữ liệu & metadata' : 'Export format & metadata'}
+              {vi ? 'Nơi lưu dữ liệu & metadata' : 'Destination & export format'}
             </span>
 
-            <div className="grid grid-cols-3 gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1">
+            <div className="grid grid-cols-2 gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1 sm:grid-cols-4">
               {(
                 [
-                  { id: 'zip', label: vi ? 'File .ZIP' : '.ZIP Archive', icon: FileArchive },
+                  { id: 'zip', label: vi ? '.ZIP máy' : 'Local .ZIP', icon: FileArchive },
                   { id: 'folder', label: vi ? 'Thư mục' : 'Folder', icon: FolderOpen },
-                  { id: 'both', label: vi ? 'Cả hai' : 'Both', icon: FolderDown },
+                  { id: 'both', label: vi ? 'ZIP + Thư mục' : 'Both local', icon: FolderDown },
+                  { id: 'drive', label: 'Google Drive', icon: CloudUpload },
                 ] as const
               ).map(({ id, label, icon: Icon }) => (
                 <button
@@ -1133,17 +1352,32 @@ export default function NeighborImageDownloaderPanel({
                   type="button"
                   disabled={isRunning}
                   onClick={() => handleOutputModeChange(id)}
-                  className={`inline-flex items-center justify-center gap-1 rounded-md px-2 py-1.5 text-xs font-semibold transition-colors ${
+                  className={`inline-flex items-center justify-center gap-1 rounded-md px-2 py-1.5 text-[11px] font-semibold transition-colors ${
                     outputMode === id
                       ? 'bg-[var(--accent-primary)] text-white'
                       : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
                   }`}
                 >
                   <Icon className="h-3.5 w-3.5 shrink-0" />
-                  <span>{label}</span>
+                  <span className="truncate">{label}</span>
                 </button>
               ))}
             </div>
+
+            {outputMode !== 'drive' && (
+              <label className="flex cursor-pointer items-center gap-2 pt-0.5 text-xs text-[var(--text-primary)]">
+                <input
+                  type="checkbox"
+                  checked={uploadToDriveAlso}
+                  disabled={isRunning}
+                  onChange={(e) => setUploadToDriveAlso(e.target.checked)}
+                />
+                <span className="flex items-center gap-1 font-medium">
+                  <CloudUpload className="h-3.5 w-3.5 text-[var(--accent-primary)]" />
+                  {vi ? 'Đồng thời đẩy gói .ZIP lên Google Drive' : 'Also upload .ZIP directly to Google Drive'}
+                </span>
+              </label>
+            )}
 
             {(outputMode === 'folder' || outputMode === 'both') && (
               <div className="space-y-1.5 pt-1">
@@ -1164,6 +1398,67 @@ export default function NeighborImageDownloaderPanel({
                     <FolderOpen className="h-3.5 w-3.5" />
                     <span>{vi ? 'Chọn…' : 'Browse…'}</span>
                   </button>
+                </div>
+              </div>
+            )}
+
+            {wantsDriveUpload && (
+              <div className="space-y-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2.5 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-1.5">
+                  <span className="text-[11px] font-semibold text-[var(--text-secondary)]">
+                    Google Drive:{' '}
+                    {isDriveReady ? (
+                      <span className="text-[var(--status-success-text)]">
+                        {gdriveStatus?.userEmail || gdriveStatus?.userName || (vi ? 'Đã kết nối' : 'Connected')}
+                      </span>
+                    ) : (
+                      <span className="text-[var(--status-warning-text)]">
+                        {vi ? 'Chưa kết nối' : 'Not connected'}
+                      </span>
+                    )}
+                  </span>
+                  {onOpenSettings && (
+                    <button
+                      type="button"
+                      disabled={isRunning}
+                      onClick={onOpenSettings}
+                      className="inline-flex items-center gap-1 text-[11px] font-semibold text-[var(--accent-text)] hover:underline"
+                    >
+                      <Settings className="h-3 w-3" />
+                      <span>{isDriveReady ? (vi ? 'Đổi tài khoản' : 'Settings') : (vi ? 'Cài đặt Google Drive' : 'Configure Drive')}</span>
+                    </button>
+                  )}
+                </div>
+
+                <input
+                  value={driveFolderUrl}
+                  onChange={(e) => setDriveFolderUrl(e.target.value)}
+                  disabled={isRunning}
+                  placeholder={
+                    vi
+                      ? 'Link hoặc ID thư mục Google Drive (trống = mặc định / My Drive)'
+                      : 'Google Drive folder URL or ID (empty = default / My Drive)'
+                  }
+                  className="dt-input dt-input-sm w-full dt-mono text-[11px]"
+                />
+
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <input
+                    value={driveFilenameInput}
+                    onChange={(e) => setDriveFilenameInput(e.target.value)}
+                    disabled={isRunning}
+                    placeholder={vi ? 'Tên file .zip trên Drive (trống = tự đặt theo Job)' : 'Custom .zip name (optional)'}
+                    className="dt-input dt-input-sm min-w-0 flex-1 dt-mono text-[11px]"
+                  />
+                  <label className="flex shrink-0 items-center gap-1.5 text-[11px] text-[var(--text-secondary)]">
+                    <input
+                      type="checkbox"
+                      checked={driveOverwrite}
+                      disabled={isRunning}
+                      onChange={(e) => setDriveOverwrite(e.target.checked)}
+                    />
+                    <span>{vi ? 'Ghi đè tên trùng' : 'Overwrite'}</span>
+                  </label>
                 </div>
               </div>
             )}
@@ -1256,11 +1551,19 @@ export default function NeighborImageDownloaderPanel({
                   disabled={selectionSummary.totalSelectedCount === 0}
                   className="dt-btn dt-btn-primary"
                 >
-                  <Download className="h-4 w-4" />
+                  {outputMode === 'drive' ? <CloudUpload className="h-4 w-4" /> : <Download className="h-4 w-4" />}
                   <span>
-                    {vi
-                      ? `Tải ${selectionSummary.totalSelectedCount.toLocaleString()} ảnh & Metadata`
-                      : `Download ${selectionSummary.totalSelectedCount.toLocaleString()} images & Metadata`}
+                    {outputMode === 'drive'
+                      ? (vi
+                          ? `Tải & Đẩy thẳng ${selectionSummary.totalSelectedCount.toLocaleString()} ảnh lên Drive`
+                          : `Fetch & Upload ${selectionSummary.totalSelectedCount.toLocaleString()} images to Drive`)
+                      : wantsDriveUpload
+                        ? (vi
+                            ? `Tải ${selectionSummary.totalSelectedCount.toLocaleString()} ảnh + Đẩy lên Drive`
+                            : `Download ${selectionSummary.totalSelectedCount.toLocaleString()} images + Upload Drive`)
+                        : (vi
+                            ? `Tải ${selectionSummary.totalSelectedCount.toLocaleString()} ảnh & Metadata`
+                            : `Download ${selectionSummary.totalSelectedCount.toLocaleString()} images & Metadata`)}
                   </span>
                 </button>
               )}
@@ -1346,12 +1649,22 @@ export default function NeighborImageDownloaderPanel({
                               ? `Đang tải ảnh an toàn (${downloadState.current}/${downloadState.total}) — ${formatBytes(downloadState.bytesDownloaded)}`
                               : `Downloading images safely (${downloadState.current}/${downloadState.total}) — ${formatBytes(downloadState.bytesDownloaded)}`)
                           : downloadState.phase === 'packaging'
-                            ? (vi ? 'Đang đóng gói annotations.xml & metadata.json…' : 'Writing annotations.xml & metadata.json…')
-                            : downloadState.phase === 'done'
+                            ? (vi
+                                ? `Đang nén & đóng gói file .ZIP (${progressPercent}%)…`
+                                : `Compressing & writing .ZIP (${progressPercent}%)…`)
+                            : downloadState.phase === 'uploading'
                               ? (vi
-                                  ? `Hoàn tất xuất ${downloadState.total} ảnh & đầy đủ metadata (${formatBytes(downloadState.bytesDownloaded)})!`
-                                  : `Successfully exported ${downloadState.total} images & metadata (${formatBytes(downloadState.bytesDownloaded)})!`)
-                              : downloadState.message || ''}
+                                  ? `Đang tải gói .ZIP lên Google Drive (${progressPercent}%)…`
+                                  : `Uploading .ZIP archive to Google Drive (${progressPercent}%)…`)
+                              : downloadState.phase === 'done'
+                                ? (downloadState.driveResult
+                                    ? (vi
+                                        ? `Hoàn tất xuất ${downloadState.total} ảnh & đã tải lên Google Drive (${formatBytes(downloadState.bytesDownloaded)})!`
+                                        : `Exported ${downloadState.total} images & uploaded to Google Drive (${formatBytes(downloadState.bytesDownloaded)})!`)
+                                    : (vi
+                                        ? `Hoàn tất xuất ${downloadState.total} ảnh & đầy đủ metadata (${formatBytes(downloadState.bytesDownloaded)})!`
+                                        : `Successfully exported ${downloadState.total} images & metadata (${formatBytes(downloadState.bytesDownloaded)})!`))
+                                : downloadState.message || ''}
                     </span>
                   </div>
                   <span className="dt-mono font-semibold text-[var(--text-secondary)]">
@@ -1374,6 +1687,22 @@ export default function NeighborImageDownloaderPanel({
 
                 {downloadState.phase === 'done' && (
                   <div className="flex flex-wrap items-center gap-2 pt-1">
+                    {downloadState.driveResult?.webViewLink && (
+                      <a
+                        href={downloadState.driveResult.webViewLink}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="dt-btn dt-btn-primary dt-btn-sm"
+                      >
+                        <CloudUpload className="h-3.5 w-3.5" />
+                        <span>
+                          {vi
+                            ? `Mở "${downloadState.driveResult.name}" trên Google Drive`
+                            : `Open "${downloadState.driveResult.name}" on Drive`}
+                        </span>
+                        <ExternalLink className="h-3 w-3" />
+                      </a>
+                    )}
                     {downloadState.savedFolderPath && (
                       <button
                         type="button"

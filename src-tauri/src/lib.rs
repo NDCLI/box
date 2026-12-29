@@ -105,11 +105,13 @@ pub fn run() {
             gdrive::gdrive_auth_start,
             gdrive::gdrive_auth_signout,
             gdrive::gdrive_upload_zip,
+            gdrive::gdrive_upload_zip_file,
             exporter::export_pick_folder,
             exporter::export_pick_save_zip,
             exporter::export_write_relative_file,
             exporter::export_save_binary_file,
             exporter::export_open_path,
+            exporter::export_alloc_temp_zip_path,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

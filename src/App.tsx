@@ -1031,6 +1031,7 @@ export default function App() {
               <NeighborImageDownloaderPanel
                 currentDataset={fp.dataset}
                 cvatConnection={cvatFrameSource?.connection ?? null}
+                onOpenSettings={() => setProject('settings')}
                 onOpenZipFileInApp={async (zipFile) => {
                   setCvatFrameSource(null);
                   await fp.loadUploadedFile(zipFile);

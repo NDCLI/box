@@ -1,7 +1,9 @@
 import type {
   GDriveSaveConfigInput,
   GDriveStatus,
+  GDriveUploadProgress,
   GDriveUploadResult,
+  GDriveUploadZipFileInput,
   GDriveUploadZipInput,
   JobCacheProgress,
 } from './utils/cvatApi';
@@ -276,6 +278,19 @@ export function createTauriDesktopBridge(win: Window = window): NonNullable<Wind
         },
       });
     },
+    gdriveUploadZipFile: (payload: GDriveUploadZipFileInput) =>
+      invoke<GDriveUploadResult>('gdrive_upload_zip_file', {
+        payload: {
+          filePath: payload.filePath,
+          filename: payload.filename,
+          folderUrl: payload.folderUrl,
+          overwrite: payload.overwrite,
+          deleteSourceAfter: payload.deleteSourceAfter,
+          uploadId: payload.uploadId,
+        },
+      }),
+    onGDriveUploadProgress: (callback: (progress: GDriveUploadProgress) => void) =>
+      subscribeTauriEvent(win, 'gdrive:upload:progress', callback),
     exportPickFolder: (initialDir?: string) =>
       invoke<string | null>('export_pick_folder', { initialDir: initialDir ?? null }),
     exportPickSaveZip: (request?: { defaultName?: string; initialDir?: string }) =>
@@ -308,6 +323,8 @@ export function createTauriDesktopBridge(win: Window = window): NonNullable<Wind
     },
     exportOpenPath: (path: string) =>
       invoke<{ opened: string }>('export_open_path', { path }),
+    exportAllocTempZipPath: (filename?: string) =>
+      invoke<string>('export_alloc_temp_zip_path', { filename: filename ?? null }),
   };
 }
 

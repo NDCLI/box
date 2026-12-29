@@ -95,11 +95,12 @@ describe('tauri-bridge', () => {
           defaultFolderId: '',
         };
       }
-      if (cmd === 'gdrive_upload_zip') {
+      if (cmd === 'gdrive_upload_zip' || cmd === 'gdrive_upload_zip_file') {
         return { id: 'f1', name: 'export.zip', webViewLink: 'https://drive.google.com/file/d/f1', updated: false };
       }
       if (cmd === 'export_pick_folder') return 'D:/CVAT_Exports';
       if (cmd === 'export_pick_save_zip') return 'D:/CVAT_Exports/bundle.zip';
+      if (cmd === 'export_alloc_temp_zip_path') return 'C:/Temp/staging.zip';
       if (cmd === 'export_write_relative_file' || cmd === 'export_save_binary_file') {
         return { path: 'D:/CVAT_Exports/file.bin', bytes: 4 };
       }
@@ -316,6 +317,28 @@ describe('tauri-bridge', () => {
 
     await bridge.exportOpenPath!('D:/CVAT_Exports');
     expect(invoke).toHaveBeenCalledWith('export_open_path', { path: 'D:/CVAT_Exports' });
+
+    await expect(bridge.exportAllocTempZipPath!('bundle.zip')).resolves.toBe('C:/Temp/staging.zip');
+    expect(invoke).toHaveBeenCalledWith('export_alloc_temp_zip_path', { filename: 'bundle.zip' });
+
+    await bridge.gdriveUploadZipFile!({
+      filePath: 'C:/Temp/staging.zip',
+      filename: 'bundle.zip',
+      folderUrl: 'folder123456',
+      overwrite: true,
+      deleteSourceAfter: true,
+      uploadId: 'up-1',
+    });
+    expect(invoke).toHaveBeenCalledWith('gdrive_upload_zip_file', {
+      payload: {
+        filePath: 'C:/Temp/staging.zip',
+        filename: 'bundle.zip',
+        folderUrl: 'folder123456',
+        overwrite: true,
+        deleteSourceAfter: true,
+        uploadId: 'up-1',
+      },
+    });
   });
 
   it('parses binary ArrayBuffer, cancelled 1-byte ArrayBuffer, and JSON base64 viewer_frame responses', () => {

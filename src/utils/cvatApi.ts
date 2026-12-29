@@ -58,6 +58,22 @@ export interface GDriveUploadZipInput {
   overwrite?: boolean;
 }
 
+export interface GDriveUploadZipFileInput {
+  filePath: string;
+  filename: string;
+  folderUrl?: string;
+  overwrite?: boolean;
+  deleteSourceAfter?: boolean;
+  uploadId?: string;
+}
+
+export interface GDriveUploadProgress {
+  uploadId: string;
+  uploadedBytes: number;
+  totalBytes: number;
+  percent: number;
+}
+
 export interface GDriveUploadResult {
   id: string;
   name: string;
@@ -107,11 +123,14 @@ declare global {
       gdriveSignIn?: () => Promise<GDriveStatus>;
       gdriveSignOut?: () => Promise<GDriveStatus>;
       gdriveUploadZip?: (request: GDriveUploadZipInput) => Promise<GDriveUploadResult>;
+      gdriveUploadZipFile?: (request: GDriveUploadZipFileInput) => Promise<GDriveUploadResult>;
+      onGDriveUploadProgress?: (callback: (progress: GDriveUploadProgress) => void) => () => void;
       exportPickFolder?: (initialDir?: string) => Promise<string | null>;
       exportPickSaveZip?: (request?: { defaultName?: string; initialDir?: string }) => Promise<string | null>;
       exportWriteRelativeFile?: (request: { baseDir: string; relativePath: string; data: Uint8Array }) => Promise<{ path: string; bytes: number }>;
       exportSaveBinaryFile?: (request: { targetPath: string; data: Uint8Array; append?: boolean }) => Promise<{ path: string; bytes: number }>;
       exportOpenPath?: (path: string) => Promise<{ opened: string }>;
+      exportAllocTempZipPath?: (filename?: string) => Promise<string>;
     };
   }
 }

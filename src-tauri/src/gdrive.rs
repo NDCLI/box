@@ -10,7 +10,7 @@ use reqwest::Method;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Emitter, State};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::sync::Mutex;
@@ -1359,6 +1359,271 @@ async fn upload_zip_inner(
     }))
 }
 
+const RESUMABLE_CHUNK_BYTES: usize = 4 * 1024 * 1024; // 4 MiB (multiple of Google Drive's 256 KiB requirement)
+
+async fn upload_zip_resumable_inner<F>(
+    gdrive: &GDriveState,
+    http_client: &reqwest::Client,
+    endpoints: &GoogleEndpoints<'_>,
+    payload: &Value,
+    now_ms: i64,
+    mut on_progress: F,
+) -> Result<Value, String>
+where
+    F: FnMut(u64, u64, u8),
+{
+    let clean_filename = payload
+        .get("filename")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or_default();
+
+    if clean_filename.is_empty()
+        || !clean_filename.to_ascii_lowercase().ends_with(".zip")
+        || clean_filename.contains('/')
+        || clean_filename.contains('\\')
+    {
+        return Err("Tên file upload phải hợp lệ và kết thúc bằng .zip.".to_string());
+    }
+
+    let delete_source_after = payload
+        .get("deleteSourceAfter")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+
+    let source_file_opt = payload
+        .get("filePath")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from);
+
+    let in_memory_bytes: Option<Vec<u8>> = if source_file_opt.is_none() {
+        let bytes = extract_zip_bytes_from_payload(payload)?;
+        if bytes.is_empty() {
+            return Err("Dữ liệu file .zip không hợp lệ hoặc trống.".to_string());
+        }
+        Some(bytes)
+    } else {
+        None
+    };
+
+    let total_size: u64 = if let Some(ref p) = source_file_opt {
+        let meta = std::fs::metadata(p)
+            .map_err(|e| format!("Không thể đọc tệp .zip tạm để tải lên Drive: {e}"))?;
+        if meta.len() == 0 {
+            return Err("Dữ liệu file .zip không hợp lệ hoặc trống.".to_string());
+        }
+        meta.len()
+    } else {
+        in_memory_bytes.as_ref().map(|b| b.len() as u64).unwrap_or(0)
+    };
+
+    let current = gdrive.load_state().await;
+    let folder_url_override = payload
+        .get("folderUrl")
+        .or_else(|| payload.get("folderId"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or_default();
+
+    let folder_id = if !folder_url_override.is_empty() {
+        let extracted = extract_drive_folder_id(folder_url_override);
+        if extracted.is_empty() {
+            return Err("Link hoặc ID thư mục Google Drive không hợp lệ.".to_string());
+        }
+        extracted
+    } else {
+        current.default_folder_id.clone()
+    };
+
+    let overwrite = payload
+        .get("overwrite")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+
+    let access_token =
+        ensure_access_token_inner(gdrive, http_client, endpoints, now_ms).await?;
+
+    let existing_id = if overwrite {
+        find_existing_file_id(
+            http_client,
+            endpoints.files_url,
+            &access_token,
+            clean_filename,
+            &folder_id,
+        )
+        .await?
+    } else {
+        String::new()
+    };
+
+    let is_update = !existing_id.is_empty();
+    let metadata = if is_update {
+        json!({
+            "name": clean_filename,
+            "mimeType": "application/zip",
+        })
+    } else if !folder_id.is_empty() {
+        json!({
+            "name": clean_filename,
+            "mimeType": "application/zip",
+            "parents": [folder_id],
+        })
+    } else {
+        json!({
+            "name": clean_filename,
+            "mimeType": "application/zip",
+        })
+    };
+
+    let encoded_existing_id: String =
+        url::form_urlencoded::byte_serialize(existing_id.as_bytes()).collect();
+    let init_url = if is_update {
+        format!(
+            "{}/{encoded_existing_id}?uploadType=resumable&supportsAllDrives=true&fields=id,name,webViewLink",
+            endpoints.upload_url
+        )
+    } else {
+        format!(
+            "{}?uploadType=resumable&supportsAllDrives=true&fields=id,name,webViewLink",
+            endpoints.upload_url
+        )
+    };
+
+    let init_method = if is_update {
+        Method::PATCH
+    } else {
+        Method::POST
+    };
+
+    on_progress(0, total_size, 0);
+
+    let init_resp = http_client
+        .request(init_method, &init_url)
+        .header("Authorization", format!("Bearer {access_token}"))
+        .header("Content-Type", "application/json; charset=UTF-8")
+        .header("X-Upload-Content-Type", "application/zip")
+        .header("X-Upload-Content-Length", total_size.to_string())
+        .body(serde_json::to_string(&metadata).unwrap_or_else(|_| "{}".to_string()))
+        .send()
+        .await
+        .map_err(|e| format!("Không thể khởi tạo phiên tải lên Google Drive: {e}"))?;
+
+    if !init_resp.status().is_success() {
+        let err = parse_google_error_response(
+            init_resp,
+            "Không thể khởi tạo phiên tải lên Google Drive",
+        )
+        .await;
+        return Err(err.message);
+    }
+
+    let session_uri = init_resp
+        .headers()
+        .get(reqwest::header::LOCATION)
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "Google Drive không trả về URL phiên tải lên (Location).".to_string())?
+        .to_string();
+
+    let mut uploaded_json: Option<Value> = None;
+    let mut offset: u64 = 0;
+
+    let mut file_handle = if let Some(ref p) = source_file_opt {
+        Some(
+            tokio::fs::File::open(p)
+                .await
+                .map_err(|e| format!("Không thể mở tệp .zip để tải lên Drive: {e}"))?,
+        )
+    } else {
+        None
+    };
+
+    while offset < total_size {
+        let remaining = (total_size - offset) as usize;
+        let chunk_len = remaining.min(RESUMABLE_CHUNK_BYTES);
+        let chunk_bytes: Vec<u8> = if let Some(ref mut fh) = file_handle {
+            let mut buf = vec![0u8; chunk_len];
+            fh.read_exact(&mut buf)
+                .await
+                .map_err(|e| format!("Lỗi đọc dữ liệu tệp .zip khi tải lên Drive: {e}"))?;
+            buf
+        } else if let Some(ref mem) = in_memory_bytes {
+            let start = offset as usize;
+            mem[start..start + chunk_len].to_vec()
+        } else {
+            return Err("Dữ liệu file .zip không hợp lệ hoặc trống.".to_string());
+        };
+
+        let end_inclusive = offset + (chunk_len as u64) - 1;
+        let content_range = format!("bytes {offset}-{end_inclusive}/{total_size}");
+
+        let chunk_resp = http_client
+            .put(&session_uri)
+            .header("Content-Length", chunk_len.to_string())
+            .header("Content-Range", content_range)
+            .body(chunk_bytes)
+            .send()
+            .await
+            .map_err(|e| format!("Không thể tải dữ liệu lên Google Drive: {e}"))?;
+
+        let code = chunk_resp.status().as_u16();
+        if code == 308 {
+            // Resume Incomplete -> advance offset
+            offset += chunk_len as u64;
+            let pct = ((offset * 100) / total_size).min(99) as u8;
+            on_progress(offset, total_size, pct);
+        } else if chunk_resp.status().is_success() {
+            offset += chunk_len as u64;
+            let body_val: Value = chunk_resp
+                .json()
+                .await
+                .map_err(|e| format!("Phản hồi tải file Google Drive không hợp lệ: {e}"))?;
+            uploaded_json = Some(body_val);
+            on_progress(total_size, total_size, 100);
+            break;
+        } else {
+            let err =
+                parse_google_error_response(chunk_resp, "Không thể tải file lên Google Drive")
+                    .await;
+            return Err(err.message);
+        }
+    }
+
+    drop(file_handle);
+    if delete_source_after {
+        if let Some(ref p) = source_file_opt {
+            let _ = tokio::fs::remove_file(p).await;
+        }
+    }
+
+    let uploaded = uploaded_json.unwrap_or_else(|| json!({}));
+    let id = uploaded
+        .get("id")
+        .and_then(Value::as_str)
+        .unwrap_or(&existing_id)
+        .to_string();
+    let name = uploaded
+        .get("name")
+        .and_then(Value::as_str)
+        .unwrap_or(clean_filename)
+        .to_string();
+    let web_view_link = uploaded
+        .get("webViewLink")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+
+    Ok(json!({
+        "id": id,
+        "name": name,
+        "webViewLink": web_view_link,
+        "updated": is_update,
+    }))
+}
+
 // ── Tauri IPC Commands ──────────────────────────────────────────────────────
 
 #[tauri::command]
@@ -1421,6 +1686,57 @@ pub async fn gdrive_upload_zip(
         now_epoch_ms(),
     )
     .await
+}
+
+#[tauri::command]
+pub async fn gdrive_upload_zip_file(
+    payload: Value,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<Value, String> {
+    let endpoints = GoogleEndpoints::default();
+    let upload_id = payload
+        .get("uploadId")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    let delete_source_after = payload
+        .get("deleteSourceAfter")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let source_path = payload
+        .get("filePath")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from);
+
+    let res = upload_zip_resumable_inner(
+        &state.gdrive,
+        &state.http_client,
+        &endpoints,
+        &payload,
+        now_epoch_ms(),
+        |uploaded, total, percent| {
+            let _ = app.emit(
+                "gdrive:upload:progress",
+                json!({
+                    "uploadId": upload_id,
+                    "uploadedBytes": uploaded,
+                    "totalBytes": total,
+                    "percent": percent,
+                }),
+            );
+        },
+    )
+    .await;
+
+    if res.is_err() && delete_source_after {
+        if let Some(p) = source_path {
+            let _ = tokio::fs::remove_file(p).await;
+        }
+    }
+    res
 }
 
 // ── Unit Tests ──────────────────────────────────────────────────────────────

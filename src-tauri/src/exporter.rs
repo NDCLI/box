@@ -329,6 +329,32 @@ pub async fn export_open_path(path: String) -> Result<Value, String> {
     Ok(json!({ "opened": to_open.to_string_lossy() }))
 }
 
+#[tauri::command]
+pub async fn export_alloc_temp_zip_path(filename: Option<String>) -> Result<String, String> {
+    let raw = filename.unwrap_or_else(|| "cvat_export.zip".to_string());
+    let safe_leaf: String = raw
+        .trim()
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let clean_leaf = if safe_leaf.to_ascii_lowercase().ends_with(".zip") {
+        safe_leaf
+    } else {
+        format!("{safe_leaf}.zip")
+    };
+    let dir = std::env::temp_dir().join("CVAT-Tools").join("gdrive-staging");
+    std::fs::create_dir_all(&dir)
+        .map_err(|e| format!("Không thể tạo thư mục đệm tải lên Drive: {e}"))?;
+    let path = dir.join(format!("{}-{}", uuid::Uuid::new_v4(), clean_leaf));
+    Ok(path.to_string_lossy().into_owned())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
