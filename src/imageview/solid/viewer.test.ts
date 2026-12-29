@@ -4014,6 +4014,8 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
       expect(btn).toBeTruthy();
       btn!.click();
     }
+    (shadow.querySelector('.box-toggle-btn') as HTMLButtonElement).click();
+    await flush();
     (shadow.querySelector('.viewer-mask-brush-btn') as HTMLButtonElement).click();
     await flush();
     clickText('Quy tắc');
@@ -4077,7 +4079,14 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
 
     const floatingBar = shadow.querySelector('.viewer-mask-floating-toolbar');
     expect(floatingBar).not.toBeNull();
-    expect(floatingBar!.querySelectorAll('.viewer-mask-ft-btn')).toHaveLength(5);
+    expect(floatingBar!.querySelectorAll('.viewer-mask-ft-btn')).toHaveLength(9);
+    expect(floatingBar!.querySelector('.is-continue')).not.toBeNull();
+    expect(floatingBar!.querySelector('.is-handle')).not.toBeNull();
+    const brushSize = floatingBar!.querySelector('.viewer-mask-ft-size') as HTMLInputElement;
+    const initialSize = Number(brushSize.value);
+    stage.dispatchEvent(new WheelEvent('wheel', { shiftKey: true, deltaY: -100, bubbles: true, cancelable: true }));
+    await flush();
+    expect(Number(brushSize.value)).toBe(initialSize + 2);
 
     // Switch to Polygon + and click 4 corners to expand the mask
     (floatingBar!.querySelector('[aria-label="Thêm bằng Polygon"]') as HTMLButtonElement).click();
@@ -4096,8 +4105,11 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
     expect(handle.getEditState?.()?.count).toBe(1);
     expect(shadow.querySelector('.viewer-mask-poly-draft')).toBeNull();
 
-    // Clicking Done ✓ again exits mask edit mode
-    (floatingBar!.querySelector('.viewer-mask-ft-btn.is-done') as HTMLButtonElement).click();
+    // Shift+N starts another object, plain N exits editing.
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'N', shiftKey: true, bubbles: true }));
+    await flush();
+    expect(shadow.querySelector('.viewer-mask-brush-btn.active')).not.toBeNull();
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'n', bubbles: true }));
     await flush();
     expect(shadow.querySelector('.viewer-mask-floating-toolbar')).toBeNull();
   });

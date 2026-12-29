@@ -84,3 +84,15 @@ describe('maskRle codec', () => {
     expect(isPointInsideMask(14, 14, carved)).toBe(true);
   });
 });
+
+it('paints exact square widths and continuous single-pixel strokes', () => {
+  for (const shape of ['circle', 'square'] as const) {
+    const buf = new Uint8Array(100);
+    paintStrokeOnBuffer(buf, 10, 10, 0, 4, 9, 4, 1, shape, 1);
+    expect(buf.reduce((sum, v) => sum + v, 0)).toBe(10);
+    expect(buf.slice(40, 50).every(Boolean)).toBe(true);
+  }
+  const square = new Uint8Array(100);
+  paintStrokeOnBuffer(square, 10, 10, 5, 5, 5, 5, 4, 'square', 1);
+  expect(square.reduce((sum, v) => sum + v, 0)).toBe(16);
+});

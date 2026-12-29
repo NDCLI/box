@@ -176,10 +176,15 @@ export function stampBrushOnBuffer(
   const size = Math.max(1, Math.round(brushSize));
   const radius = size / 2;
   const rSq = radius * radius;
-  const minX = Math.max(0, Math.floor(cx - radius));
-  const maxX = Math.min(width - 1, Math.ceil(cx + radius - 0.001));
-  const minY = Math.max(0, Math.floor(cy - radius));
-  const maxY = Math.min(height - 1, Math.ceil(cy + radius - 0.001));
+  // Align the footprint to pixel centres: a 1 px circle must always paint one pixel.
+  const left = Math.round(cx - radius);
+  const top = Math.round(cy - radius);
+  const minX = Math.max(0, left);
+  const maxX = Math.min(width - 1, left + size - 1);
+  const minY = Math.max(0, top);
+  const maxY = Math.min(height - 1, top + size - 1);
+  cx = left + radius;
+  cy = top + radius;
   if (minX > maxX || minY > maxY) return null;
 
   for (let y = minY; y <= maxY; y++) {
@@ -216,7 +221,7 @@ export function paintStrokeOnBuffer(
   const dy = y1 - y0;
   const dist = Math.hypot(dx, dy);
   const step = Math.max(1, brushSize * 0.25);
-  const steps = Math.max(1, Math.ceil(dist / step));
+  const steps = Math.ceil(dist / step);
 
   let accMinX = width;
   let accMinY = height;

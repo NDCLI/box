@@ -212,6 +212,9 @@ export default function ViewerPage(props) {
   const [hiddenFocusMaskIds, setHiddenFocusMaskIds] = createSignal(new Set())
   let focusMaskCanvasRef = null
   let maskLayerCanvasRef = null
+  let strokeCanvas = null
+  const [peekMask, setPeekMask] = createSignal(false)
+  const [toolbarPosition, setToolbarPosition] = createSignal(null)
   const [copyDialogOpen, setCopyDialogOpen] = createSignal(false)
   const [colorPanelOpen, setColorPanelOpen] = createSignal(false)
   const [shortcutsPanelOpen, setShortcutsPanelOpen] = createSignal(false)
@@ -692,7 +695,7 @@ export default function ViewerPage(props) {
     const { opacity, selectedOpacity } = appearanceSettings()
     const allBoxes = currentBoxes()
     const selSet = new Set(selectedBoxIndices())
-    const editingBox = overrideState?.targetBox ?? null
+    const editingBox = overrideState?.targetBox ?? (peekMask() ? selectedBox() : null)
     for (let i = 0; i < masks.length; i++) {
       const box = masks[i]
       if (editingBox && (box === editingBox || (Number.isInteger(editingBox.serverShapeId) && box.serverShapeId === editingBox.serverShapeId) || (editingBox.localId && box.localId === editingBox.localId))) {
@@ -720,32 +723,48 @@ export default function ViewerPage(props) {
       context.restore()
     }
 
-    if (overrideState?.buffer && overrideState.width === width && overrideState.height === height) {
-      const hex = overrideState.color || '#3b82f6'
-      const cleanHex = hex.replace('#', '')
-      const num = parseInt(cleanHex.length === 3 ? cleanHex.split('').map((c) => c + c).join('') : cleanHex, 16)
-      const r = Number.isFinite(num) ? (num >> 16) & 255 : 59
-      const g = Number.isFinite(num) ? (num >> 8) & 255 : 130
-      const b = Number.isFinite(num) ? num & 255 : 246
-      const paintAlpha = Math.max(90, Math.round((selectedOpacity / 100) * 255))
-      const imageData = context.getImageData(0, 0, width, height)
-      const pixels = imageData.data
-      const buf = overrideState.buffer
-      const len = width * height
-      for (let i = 0; i < len; i++) {
-        if (buf[i]) {
-          const p = i * 4
-          pixels[p] = r
-          pixels[p + 1] = g
-          pixels[p + 2] = b
-          pixels[p + 3] = paintAlpha
+  }
+
+  // The rest of the scene stays on the base canvas. Coalesce only the dirty rectangle
+  // on the active layer, while recording every mouse sample in the binary buffer.
+  function queueStrokePreview(state, rect) {
+    const pending = state.bounds
+    state.bounds = pending ? {
+      minX: Math.min(pending.minX, rect.minX), minY: Math.min(pending.minY, rect.minY),
+      maxX: Math.max(pending.maxX, rect.maxX), maxY: Math.max(pending.maxY, rect.maxY),
+    } : rect
+    if (state.previewFrame != null) return
+    state.previewFrame = requestAnimationFrame(() => {
+      state.previewFrame = null
+      if (state !== activeMaskPaintState || !strokeCanvas) return
+      const { minX, minY, maxX, maxY } = state.bounds
+      state.bounds = null
+      const ctx = strokeCanvas.getContext('2d')
+      if (!ctx) return
+      const width = maxX - minX + 1
+      const height = maxY - minY + 1
+      if (width < 1 || height < 1) return
+      const patch = ctx.createImageData(width, height)
+      const hex = (state.color || '#3b82f6').replace('#', '')
+      const rgb = parseInt(hex.length === 3 ? [...hex].map(c => c + c).join('') : hex, 16)
+      const alpha = Math.round(appearanceSettings().selectedOpacity * 2.55)
+      for (let y = 0; y < height; y++) {
+        const row = (minY + y) * state.width + minX
+        for (let x = 0; x < width; x++) {
+          if (!state.buffer[row + x]) continue
+          const offset = (y * width + x) * 4
+          patch.data[offset] = rgb >> 16 & 255
+          patch.data[offset + 1] = rgb >> 8 & 255
+          patch.data[offset + 2] = rgb & 255
+          patch.data[offset + 3] = alpha
         }
       }
-      context.putImageData(imageData, 0, 0)
-    }
+      ctx.putImageData(patch, minX, minY)
+    })
   }
 
   function cancelActiveMaskPaint() {
+    if (activeMaskPaintState?.previewFrame != null) cancelAnimationFrame(activeMaskPaintState.previewFrame)
     if (activeMaskPaintCleanup) {
       activeMaskPaintCleanup()
       activeMaskPaintCleanup = null
@@ -758,7 +777,47 @@ export default function ViewerPage(props) {
     setMaskPolyPoints([])
   }
 
+  function finishMask(keepDrawing = false) {
+    if (isMaskPainting() || editBusy()) return
+    if (maskPolyPoints().length) {
+      if (maskPolyPoints().length < 3) {
+        setCopyNotice({ type: 'info', text: 'Cần ít nhất 3 đỉnh. Esc để bỏ polygon.' })
+        return
+      }
+      if (!commitMaskPolygonDraft() || !keepDrawing) return
+    }
+    setPeekMask(false)
+    setSelectedBoxIndices([])
+    if (keepDrawing) {
+      setMaskTool('brush')
+      setCopyNotice({ type: 'info', text: 'Sẵn sàng vẽ mask mới. Ctrl+S để lưu các thay đổi.' })
+    } else exitMaskEditMode()
+  }
+
+  function moveMaskToolbar(event) {
+    if (event.button !== 0) return
+    event.preventDefault()
+    const handle = event.currentTarget
+    const bar = handle.parentElement
+    const parent = bar.offsetParent
+    if (!parent) return
+    const bounds = parent.getBoundingClientRect()
+    const start = bar.getBoundingClientRect()
+    const dx = event.clientX - start.left
+    const dy = event.clientY - start.top
+    handle.setPointerCapture(event.pointerId)
+    handle.onpointermove = e => {
+      setToolbarPosition({
+        left: clamp(e.clientX - bounds.left - dx, 0, Math.max(0, bounds.width - start.width)) + 'px',
+        top: clamp(e.clientY - bounds.top - dy, 0, Math.max(0, bounds.height - start.height)) + 'px',
+        transform: 'none',
+      })
+    }
+    handle.onlostpointercapture = () => { handle.onpointermove = null }
+  }
+
   function exitMaskEditMode() {
+    setPeekMask(false)
     cancelActiveMaskPaint()
     clearMaskPolyDraft()
     setMaskTool(null)
@@ -1024,6 +1083,7 @@ export default function ViewerPage(props) {
 
   function toggleMaskTool(tool) {
     if (!canEditMask()) return
+    setPeekMask(false)
     const current = maskTool()
     const next = current === tool ? null : tool
     cancelActiveDraw()
@@ -1062,9 +1122,9 @@ export default function ViewerPage(props) {
     displayedImage()
     appearanceSettings()
     selectedBoxIndices()
-    if (!activeMaskPaintState) {
-      renderMaskCanvasWithLivePaint(null)
-    }
+    peekMask()
+    isMaskPainting()
+    renderMaskCanvasWithLivePaint(activeMaskPaintState)
   })
 
   // Render active focus mask overlay (e.g. when opened from DPM/SSEG Preview)
@@ -1708,6 +1768,12 @@ export default function ViewerPage(props) {
   onCleanup(applyWheel.cancel)
   // Wheel zoom effect
   function onWheel(event) {
+    if (event.target?.closest?.('.mask-rules-popover, .viewer-mask-floating-toolbar')) return
+    if ((maskTool() === 'brush' || maskTool() === 'eraser') && (event.shiftKey || event.ctrlKey) && event.deltaY) {
+      event.preventDefault()
+      setBrushSize(size => clamp(size + (event.deltaY < 0 ? 2 : -5), 1, 100))
+      return
+    }
     pendingFocusZoom = null
     focusRetryToken += 1
     event.preventDefault()
@@ -1892,6 +1958,25 @@ export default function ViewerPage(props) {
       if (isInputTarget) return
 
       const currentShortcuts = shortcuts()
+      if (maskTool() && !event.ctrlKey && !event.metaKey) {
+        const key = event.key.toLowerCase()
+        if ((!event.altKey && key === 'n') || (event.altKey && key === 'enter')) {
+          event.preventDefault()
+          if (!event.repeat) finishMask(event.shiftKey)
+          return
+        }
+        if (event.altKey && key === 'q') {
+          event.preventDefault()
+          if (!event.repeat) setBrushShape(shape => shape === 'circle' ? 'square' : 'circle')
+          return
+        }
+        const tool = !event.altKey && !event.shiftKey && ({ b: 'brush', e: 'eraser', q: 'poly_add', r: 'poly_sub' })[key]
+        if (tool) {
+          event.preventDefault()
+          if (!event.repeat && maskTool() !== tool) toggleMaskTool(tool)
+          return
+        }
+      }
       const toggleAllChord = parseChordShortcut(currentShortcuts.toggleAllBoxes)
       if (toggleAllChord) {
         const [firstKey, secondKey] = toggleAllChord
@@ -2161,7 +2246,7 @@ export default function ViewerPage(props) {
       ].includes('b')
       const matchesDrawShortcut =
         matchesShortcutEvent(event, currentShortcuts.drawBox) ||
-        (bAliasFree && event.key.toLowerCase() === 'b')
+        (bAliasFree && !canEditMask() && event.key.toLowerCase() === 'b')
 
       if (!event.ctrlKey && !event.metaKey && !event.altKey && matchesDrawShortcut) {
         if (canDrawBox() && !isFrameLockedByJob()) {
@@ -2396,7 +2481,7 @@ export default function ViewerPage(props) {
         let bestArea = Infinity
         for (let i = 0; i < boxes.length; i += 1) {
           const b = boxes[i]
-          if (b.shapeType !== 'mask' || isBoxHidden(b, imageKey)) continue
+          if (b.shapeType !== 'mask' || protectedMask(b) || isBoxHidden(b, imageKey)) continue
           if (isPointInsideMask(pt.x, pt.y, b)) {
             const area = (b.xbr - b.xtl) * (b.ybr - b.ytl)
             if (area < bestArea) {
@@ -2481,7 +2566,7 @@ export default function ViewerPage(props) {
       const pts = maskPolyPoints()
       // Snap-close if clicking near the first vertex
       if (pts.length >= 3) {
-        const snapRadius = Math.max(4, 10 / Math.max(0.1, viewerTx().scale))
+        const snapRadius = 8 / Math.max(0.1, viewerTx().scale)
         if (Math.hypot(pt.x - pts[0].x, pt.y - pts[0].y) <= snapRadius) {
           commitMaskPolygonDraft()
           return
@@ -2556,7 +2641,14 @@ export default function ViewerPage(props) {
         lastX: pt.x,
         lastY: pt.y,
       }
+      setPeekMask(false)
       setIsMaskPainting(true)
+      if (targetMask) {
+        queueStrokePreview(activeMaskPaintState, {
+          minX: Math.max(0, Math.floor(targetMask.xtl)), minY: Math.max(0, Math.floor(targetMask.ytl)),
+          maxX: Math.min(imgW - 1, Math.ceil(targetMask.xbr) - 1), maxY: Math.min(imgH - 1, Math.ceil(targetMask.ybr) - 1),
+        })
+      }
 
       const paintAt = (nextPt) => {
         if (!activeMaskPaintState || !nextPt) return
@@ -2575,7 +2667,7 @@ export default function ViewerPage(props) {
         if (hit) activeMaskPaintState.dirty = true
         activeMaskPaintState.lastX = nextPt.x
         activeMaskPaintState.lastY = nextPt.y
-        renderMaskCanvasWithLivePaint(activeMaskPaintState)
+        if (hit) queueStrokePreview(activeMaskPaintState, hit)
       }
 
       paintAt(pt)
@@ -2583,7 +2675,7 @@ export default function ViewerPage(props) {
       const onWindowMouseMove = (moveEvent) => {
         const nextPt = toImageCoords(moveEvent.clientX, moveEvent.clientY, { clampToImage: true })
         if (!nextPt) return
-        setCursorImagePos(nextPt)
+        scheduleCursorPos(nextPt)
         paintAt(nextPt)
       }
 
@@ -2605,9 +2697,11 @@ export default function ViewerPage(props) {
       }
 
       const onWindowMouseUp = () => finishStroke()
+      window.addEventListener('blur', cancelActiveMaskPaint, { once: true })
       window.addEventListener('mousemove', onWindowMouseMove)
       window.addEventListener('mouseup', onWindowMouseUp, { once: true })
       activeMaskPaintCleanup = () => {
+        window.removeEventListener('blur', cancelActiveMaskPaint)
         window.removeEventListener('mousemove', onWindowMouseMove)
         window.removeEventListener('mouseup', onWindowMouseUp)
       }
@@ -5883,28 +5977,25 @@ export default function ViewerPage(props) {
                 <Show when={maskTool() && canEditMask()}>
                   <div
                     class="viewer-mask-floating-toolbar"
+                    style={toolbarPosition() || {}}
                     role="toolbar"
                     aria-label="Thanh công cụ chỉnh sửa mask"
                     onMouseDown={(e) => e.stopPropagation()}
                     onDblClick={(e) => e.stopPropagation()}
                   >
+                    <button type="button" class="viewer-mask-ft-btn is-handle" title="Kéo thanh công cụ" aria-label="Kéo thanh công cụ" onPointerDown={moveMaskToolbar} onDblClick={() => setToolbarPosition(null)}>⠿</button>
                     <button
                       type="button"
                       class="viewer-mask-ft-btn is-done"
-                      onClick={() => {
-                        if ((maskTool() === 'poly_add' || maskTool() === 'poly_sub') && maskPolyPoints().length >= 3) {
-                          commitMaskPolygonDraft()
-                        } else {
-                          exitMaskEditMode()
-                        }
-                      }}
+                      onClick={() => finishMask()}
                       aria-label="Hoàn tất sửa mask"
-                      title={maskPolyPoints().length >= 3 ? 'Áp dụng polygon (Enter)' : 'Hoàn tất sửa mask (Esc)'}
+                      title={maskPolyPoints().length ? 'Khép polygon (N hoặc Enter)' : 'Hoàn tất sửa mask (N)'}
                     >
                       <svg viewBox="0 0 16 16" width="16" height="16" fill="none" aria-hidden="true">
                         <path d="M3 8.5 6.3 11.8 13 4.8" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
                       </svg>
                     </button>
+                    <button type="button" class="viewer-mask-ft-btn is-continue" title="Hoàn tất và vẽ mask mới (Shift+N)" aria-label="Hoàn tất và vẽ tiếp" onClick={() => finishMask(true)}>✓+</button>
                     <span class="viewer-mask-ft-divider" aria-hidden="true" />
                     <button
                       type="button"
@@ -5954,6 +6045,23 @@ export default function ViewerPage(props) {
                         <path d="M7.5 3 2.5 7l1.8 6.5h6.4l1.1-4" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" stroke-linecap="round" />
                         <circle cx="13" cy="5.5" r="3.6" fill="currentColor" />
                         <path d="M11.3 5.5h3.4" stroke="var(--bg-surface-elevated, #171f2e)" stroke-width="1.3" stroke-linecap="round" />
+                      </svg>
+                    </button>
+                    <Show when={maskTool() === 'brush' || maskTool() === 'eraser'}>
+                      <span class="viewer-mask-ft-divider" aria-hidden="true" />
+                      <input type="number" min="1" max="100" value={brushSize()} class="viewer-mask-ft-size"
+                        aria-label="Đường kính cọ (px)" title="Shift/Ctrl + cuộn để đổi cỡ cọ"
+                        onChange={e => { setBrushSize(clamp(Math.round(Number(e.currentTarget.value) || 1), 1, 100)); e.currentTarget.value = String(brushSize()) }}
+                        onKeyDown={e => { if (e.key === 'Enter') e.currentTarget.blur() }} />
+                      <button type="button" class="viewer-mask-ft-btn" title="Đổi cọ tròn / vuông (Alt+Q)" aria-label="Đổi hình cọ"
+                        onClick={() => setBrushShape(shape => shape === 'circle' ? 'square' : 'circle')}>{brushShape() === 'circle' ? '●' : '■'}</button>
+                    </Show>
+                    <button type="button" class="viewer-mask-ft-btn" classList={{ active: peekMask() }}
+                      aria-label="Tạm ẩn mask đang chọn" aria-pressed={peekMask()} disabled={selectedBox()?.shapeType !== 'mask'}
+                      title="Tạm ẩn / hiện mask đang chọn" onClick={() => setPeekMask(v => !v)}>
+                      <svg width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+                        <path d="M1 10Q10 -3 19 10Q10 23 1 10Z" /><circle cx="10" cy="10" r="3" />
+                        <Show when={peekMask()}><path d="M2 2L18 18" /></Show>
                       </svg>
                     </button>
                   </div>
@@ -6442,6 +6550,11 @@ export default function ViewerPage(props) {
                         'image-rendering': 'pixelated',
                       }}
                     />
+                  </Show>
+                  <Show when={showBoxes() && isMaskPainting() && !visibleFocusMask()}>
+                    <canvas ref={el => { strokeCanvas = el }} class="viewer-mask-stroke"
+                      width={Math.round(displayedImage()?.width || 0)} height={Math.round(displayedImage()?.height || 0)}
+                      style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', 'z-index': 4, 'pointer-events': 'none', 'image-rendering': 'pixelated' }} />
                   </Show>
                   <Show when={visibleFocusMask()}>
                     <canvas

@@ -204,6 +204,10 @@ export function mountViewer(host, source, translate) {
     .mask-rules-add-row button { height: 24px; padding: 0 8px; border-radius: 5px; border: 1px solid var(--accent-border, rgba(59,130,246,0.5)); background: var(--accent-primary, #3b82f6); color: #ffffff; font-size: 11px; font-weight: 600; cursor: pointer; }
     .viewer-mask-floating-toolbar { position: absolute; top: 12px; left: 50%; transform: translateX(-50%); z-index: 40; display: inline-flex; align-items: center; gap: 3px; padding: 4px 6px; border-radius: 12px; border: 1px solid var(--border-strong, #33415c); background: var(--bg-surface-elevated, rgba(23,31,46,0.96)); box-shadow: var(--shadow-popover, 0 10px 28px rgba(0,0,0,0.45)); }
     .viewer-mask-ft-btn { width: 32px; height: 30px; display: inline-flex; align-items: center; justify-content: center; border-radius: 8px; border: 1px solid transparent; background: transparent; color: var(--text-primary, #f1f5f9); cursor: pointer; transition: background 120ms ease, color 120ms ease; }
+    .viewer-mask-ft-btn.is-handle { cursor: grab; touch-action: none; font-size: 18px; width: 22px; }
+    .viewer-mask-ft-btn.is-continue { color: var(--status-success-text, #6ee7b7); }
+    .viewer-mask-ft-btn:disabled { opacity: 0.45; cursor: default; }
+    .viewer-mask-ft-size { width: 50px; height: 26px; padding: 0 3px; border: 1px solid var(--border-strong, #33415c); color: inherit; background: transparent; border-radius: 5px; font: inherit; }
     .viewer-mask-ft-btn:hover { background: var(--bg-surface-hover, rgba(255,255,255,0.08)); }
     .viewer-mask-ft-btn.active { background: var(--accent-subtle, rgba(59,130,246,0.22)); border-color: var(--accent-border, rgba(59,130,246,0.5)); color: var(--accent-text, #93c5fd); }
     .viewer-mask-ft-btn.is-done { color: var(--status-success-text, #6ee7b7); }
