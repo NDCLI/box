@@ -11,6 +11,7 @@ interface HeaderProps {
   dataset?: CVATDataset | null;
   cvatFrameSource?: CvatFrameSource | null;
   activeProject?: 'count' | 'anpr' | 'dpm' | 'imageview' | 'overlap' | 'downloader' | 'settings';
+  imageViewOnly?: boolean;
 }
 
 function formatServerHost(serverUrl: string): string {
@@ -22,7 +23,7 @@ function formatServerHost(serverUrl: string): string {
   }
 }
 
-function Header({ dataset, cvatFrameSource, activeProject }: HeaderProps) {
+function Header({ dataset, cvatFrameSource, activeProject, imageViewOnly = false }: HeaderProps) {
   const { locale, setLocale } = useLocale();
   const { resolvedTheme, toggleTheme } = useTheme();
   const vi = locale === 'vi';
@@ -31,10 +32,10 @@ function Header({ dataset, cvatFrameSource, activeProject }: HeaderProps) {
     if (activeProject === 'settings') return vi ? 'Cài đặt' : 'Settings';
     if (activeProject === 'downloader') return vi ? 'Tải ảnh lân cận theo tên' : 'Sorted Image Downloader';
     if (activeProject === 'overlap') return vi ? 'Theo dõi hoạt động (Beta)' : 'Activity Monitor (Beta)';
+    if (activeProject === 'imageview') return 'ImageView';
     if (!dataset) return vi ? 'Nguồn dữ liệu' : 'Data Source';
     if (activeProject === 'anpr') return vi ? 'ANPR biển số' : 'ANPR Plates';
     if (activeProject === 'dpm') return 'DPM / SSEG';
-    if (activeProject === 'imageview') return 'ImageView';
     return vi ? 'Box & Trùng lặp' : 'Box & Duplicates';
   })();
 
@@ -48,7 +49,7 @@ function Header({ dataset, cvatFrameSource, activeProject }: HeaderProps) {
         <img src={appIconUrl} alt="" className="app-logo h-7 w-7 shrink-0" />
         <div className="flex min-w-0 items-center gap-2">
           <h1 className="text-sm font-bold tracking-tight text-[var(--text-primary)] whitespace-nowrap">
-            Cvat Tools
+            {imageViewOnly ? 'CVAT Image View' : 'Cvat Tools'}
           </h1>
           <span className="text-[var(--border-strong)] select-none" aria-hidden="true">/</span>
           <span className="truncate text-xs font-medium text-[var(--text-secondary)]">

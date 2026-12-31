@@ -47,7 +47,7 @@ pub fn run() {
             let _ = std::fs::create_dir_all(&user_data_dir);
             app.manage(AppState::new(user_data_dir));
 
-            #[cfg(not(debug_assertions))]
+            #[cfg(all(not(debug_assertions), not(feature = "imageview-only")))]
             {
                 let app_handle = app.handle().clone();
                 tauri::async_runtime::spawn(async move {
