@@ -9,6 +9,8 @@
     "dev": "vite --port=3000 --host=0.0.0.0",
     "build": "vite build",
     "desktop:build": "vite build --base=./ --outDir dist-desktop",
+    "desktop:build:imageview": "vite build --mode imageview --base=./ --outDir dist-imageview",
+    "tauri:imageview:build": "node scripts/build-imageview.mjs",
     "tauri:dev": "concurrently -k \"npm:dev\" \"npm:tauri:cargo-dev\"",
     "tauri:cargo-dev": "wait-on tcp:127.0.0.1:3000 && cargo run --manifest-path src-tauri/Cargo.toml",
     "tauri:build": "node scripts/prepare-default-tokens.cjs && npm run desktop:build && cargo build --release --manifest-path src-tauri/Cargo.toml --features custom-protocol",

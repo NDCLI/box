@@ -76,6 +76,10 @@ Không đưa `token.txt`, `access_tokens.csv`, PAT thật hoặc bản Portable 
 
 [Tải v1.3.2 cho Windows x64](https://github.com/NDCLI/box/releases/tag/v1.3.2).
 
+## Bản CVAT Image View riêng
+
+Bản Image View riêng khởi động trực tiếp vào ImageView, chỉ hiển thị mục ImageView trong thanh điều hướng và dùng giao diện hiện tại. Bản này có mã ứng dụng và thư mục dữ liệu riêng nên có thể cài cạnh CVAT Tools. Tạo gói Windows bằng `npm run tauri:imageview:build`.
+
 ## Đọc trực tiếp từ CVAT
 
 Ngoài XML/ZIP, màn hình mở file có thể kết nối trực tiếp tới CVAT bằng Task ID. Khi deploy trên Vercel, đặt `CVAT_BASE_URL` và `CVAT_PAT` trong Project Settings; hai biến này không dùng tiền tố `VITE_`, chỉ được Vercel Function đọc và không đi xuống trình duyệt. Proxy chỉ cho phép đọc Task, annotation và ảnh Frame.

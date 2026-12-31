@@ -13,6 +13,7 @@ tauri-build = "2"
 
 [features]
 custom-protocol = ["tauri/custom-protocol"]
+imageview-only = []
 
 [dependencies]
 tauri = { version = "2", features = [] }

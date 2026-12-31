@@ -1,0 +1,44 @@
+name: Image View Edition CI
+
+on:
+  push:
+    branches:
+      - main
+      - codex/imageview-standalone
+    paths:
+      - 'package.json'
+      - 'package-lock.json'
+      - 'scripts/build-imageview.mjs'
+      - 'src/**'
+      - 'src-tauri/**'
+      - '.github/workflows/ci-imageview.yml'
+  pull_request:
+    paths:
+      - 'package.json'
+      - 'package-lock.json'
+      - 'scripts/build-imageview.mjs'
+      - 'src/**'
+      - 'src-tauri/**'
+      - '.github/workflows/ci-imageview.yml'
+  workflow_dispatch:
+
+jobs:
+  imageview-edition:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - run: npm ci
+      - run: npm run lint
+      - run: npm test
+      - name: Run Rust unit tests
+        run: cargo test --manifest-path src-tauri/Cargo.toml -- --nocapture
+      - name: Build the standalone Image View edition
+        run: npm run tauri:imageview:build

@@ -1,0 +1,69 @@
+name: Release CVAT Image View
+
+on:
+  push:
+    tags:
+      - 'imageview-v*.*.*'
+
+permissions:
+  contents: write
+
+jobs:
+  portable:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - run: npm ci
+      - run: npm run lint
+      - run: npm test
+      - name: Run Rust unit tests
+        run: cargo test --manifest-path src-tauri/Cargo.toml
+      - name: Verify the standalone version tag
+        id: metadata
+        shell: pwsh
+        run: |
+          $version = $env:GITHUB_REF_NAME -replace '^imageview-v', ''
+          $config = Get-Content src-tauri/tauri.imageview.conf.json -Raw | ConvertFrom-Json
+          if ($config.version -ne $version) {
+            throw "Tag version $version does not match Image View config version $($config.version)."
+          }
+          "version=$version" >> $env:GITHUB_OUTPUT
+      - name: Build CVAT Image View
+        run: npm run tauri:imageview:build
+      - name: Package portable and zip artifacts with checksums
+        shell: pwsh
+        run: |
+          $version = '${{ steps.metadata.outputs.version }}'
+          $outDir = 'release/imageview'
+          New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+
+          $exeSource = 'src-tauri/target/release/cvat-tools.exe'
+          $file = "$outDir/CVAT-Image-View-$version-portable-win-x64.exe"
+          Copy-Item $exeSource $file -Force
+          $hash = (Get-FileHash $file -Algorithm SHA256).Hash.ToLower()
+          "$hash  $(Split-Path $file -Leaf)" | Set-Content "$file.sha256" -NoNewline
+
+          $zipStaging = "$outDir/zip-staging"
+          New-Item -ItemType Directory -Force -Path $zipStaging | Out-Null
+          Copy-Item $exeSource "$zipStaging/CVAT Image View.exe" -Force
+          $zip = "$outDir/CVAT-Image-View-$version-win-x64.zip"
+          Compress-Archive -Path "$zipStaging/*" -DestinationPath $zip -Force
+          $zipHash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
+          "$zipHash  $(Split-Path $zip -Leaf)" | Set-Content "$zip.sha256" -NoNewline
+      - uses: softprops/action-gh-release@v2
+        with:
+          name: CVAT Image View v${{ steps.metadata.outputs.version }}
+          body_path: .github/release-notes/imageview.md
+          files: |
+            release/imageview/CVAT-Image-View-*-portable-win-x64.exe
+            release/imageview/CVAT-Image-View-*-portable-win-x64.exe.sha256
+            release/imageview/CVAT-Image-View-*-win-x64.zip
+            release/imageview/CVAT-Image-View-*-win-x64.zip.sha256

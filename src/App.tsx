@@ -37,6 +37,7 @@ import type { BoxDiffItem } from './utils/overlapAttribution';
 import DriveUploadModal from './components/DriveUploadModal';
 import { createCvatSource, createZipSource } from './imageview/sources';
 import type { ViewerFocusTarget, ViewerHandle } from './imageview/types';
+import { getInitialWorkspaceState, IMAGEVIEW_ONLY_BUILD } from './imageview/edition';
 import UnsavedChangesDialog from './components/ui/UnsavedChangesDialog';
 
 type ViewerAction = 'close' | 'refresh';
@@ -49,8 +50,9 @@ interface PendingDeletePayload {
 
 export default function App() {
   const { locale } = useLocale();
-  const [project, setProject] = useState<'count' | 'anpr' | 'dpm' | 'imageview' | 'overlap' | 'downloader' | 'settings'>('count');
-  const [imageViewVisited, setImageViewVisited] = useState(false);
+  const initialWorkspace = getInitialWorkspaceState(IMAGEVIEW_ONLY_BUILD);
+  const [project, setProject] = useState(initialWorkspace.project);
+  const [imageViewVisited, setImageViewVisited] = useState(initialWorkspace.imageViewVisited);
   const [dpmVisited, setDpmVisited] = useState(false);
   const [overlapVisited, setOverlapVisited] = useState(false);
   const [downloaderVisited, setDownloaderVisited] = useState(false);
@@ -263,6 +265,7 @@ export default function App() {
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
+      if (IMAGEVIEW_ONLY_BUILD) return;
       if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey) return;
       const target = event.target as HTMLElement | null;
       if (target && (['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName) || target.isContentEditable)) return;
@@ -474,8 +477,8 @@ export default function App() {
       datasetSyncTimerRef.current = null;
     }
     pendingDatasetPayloadRef.current = null;
-    setProject('count');
-    setImageViewVisited(false);
+    setProject(IMAGEVIEW_ONLY_BUILD ? 'imageview' : 'count');
+    setImageViewVisited(IMAGEVIEW_ONLY_BUILD);
     setDpmVisited(false);
     setIsRefreshingJob(false);
     setRefreshProgressLabel('');
@@ -798,7 +801,7 @@ export default function App() {
   // ── Render ──
   return (
     <div className={`app-shell ${project === 'imageview' ? 'is-preview' : ''}`}>
-      <Header dataset={fp.dataset} cvatFrameSource={cvatFrameSource} activeProject={project} />
+      <Header dataset={fp.dataset} cvatFrameSource={cvatFrameSource} activeProject={project} imageViewOnly={IMAGEVIEW_ONLY_BUILD} />
 
       {availableUpdate && (
         <div
@@ -860,7 +863,15 @@ export default function App() {
             <span>{locale === 'vi' ? 'Thu gọn' : 'Collapse'}</span>
           </button>
 
-          {!fp.dataset ? (
+          {IMAGEVIEW_ONLY_BUILD ? (
+            <>
+              <div className="project-sidebar-group-label">Image View</div>
+              <button type="button" title="ImageView" className="active" onClick={() => { setImageViewVisited(true); setProject('imageview'); }}>
+                <Images />
+                <span>ImageView</span>
+              </button>
+            </>
+          ) : !fp.dataset ? (
             <>
               <div className="project-sidebar-group-label">{locale === 'vi' ? 'Nguồn dữ liệu' : 'Data Source'}</div>
               <button

@@ -1,0 +1,21 @@
+{
+  "productName": "CVAT Image View",
+  "version": "1.0.0",
+  "identifier": "com.ndcli.cvatimageview",
+  "build": {
+    "frontendDist": "../dist-imageview"
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "CVAT Image View",
+        "width": 1440,
+        "height": 900,
+        "minWidth": 1024,
+        "minHeight": 700,
+        "resizable": true
+      }
+    ]
+  }
+}
