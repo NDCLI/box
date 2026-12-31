@@ -13,7 +13,7 @@ let browser
 const errors = []
 try {
   browser = await chromium.launch({channel:'chrome',headless:true})
-  for (const [theme,width,height] of [['dark',1360,740],['light',1360,740],['dark',760,480]]) {
+  for (const [theme,width,height] of [['dark',1360,740],['light',1360,740],['dark',760,480],['light',620,430]]) {
     const id = theme+'-'+width
     const page = await browser.newPage({viewport:{width,height}, reducedMotion:'reduce'})
     page.setDefaultTimeout(9000)
@@ -41,6 +41,7 @@ try {
         .some(image=>image.complete && image.naturalWidth>0 && image.clientWidth>0))
       const toggle = current('box-toggle-btn')
       await toggle.waitFor({state:'visible'})
+      await current('viewer-load-status-ready').waitFor({state:'visible'})
       await capture('view')
       if (!(await toggle.evaluate(el=>el.classList.contains('active')))) await toggle.click()
       await capture('edit')
@@ -74,6 +75,17 @@ try {
       await current('viewer-mask-brush-btn').click()
       await capture('mask')
       await current('viewer-brush-controls').waitFor({state:'visible'})
+      const tools = await current('viewer-mask-floating-toolbar').boundingBox()
+      const notice = await current('copy-box-notice').boundingBox()
+      if (notice) assert(tools.y + tools.height <= notice.y,'Mask notice overlaps mask controls')
+      await current('viewer-mask-ft-btn.is-done').click()
+      await page.keyboard.press('Control+f')
+      const search = current('viewer-search-input')
+      await search.fill('46')
+      await page.keyboard.press('Enter')
+      await page.waitForFunction(()=>document.querySelector('#host').shadowRoot.querySelector('.viewer-frame-title').textContent.trim()==='Frame 46')
+      await current('viewer-load-status-ready').waitFor({state:'visible'})
+      assert.equal(await current('viewer-frame-slider').inputValue(), '46')
     } catch (error) {
       errors.push(id+' '+error.message)
       console.error(error)
