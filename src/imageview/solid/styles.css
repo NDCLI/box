@@ -283,6 +283,48 @@ button.active { color: var(--iv-blue); background: var(--accent-subtle); }
   font-weight: 600;
   box-shadow: inset 0 -2px var(--iv-blue);
 }
+/* CVAT-style issue controls stay above the scrolling list even on empty frames. */
+.viewer-inspector.is-issues { --iv-issue-bar: light-dark(#bfbfbf, #384354); }
+.is-issues .viewer-tabs { padding: 5px 0 0; gap: 0; }
+.is-issues .viewer-tabs button[aria-pressed="true"] {
+  background: var(--iv-issue-bar);
+  box-shadow: none;
+  font-weight: 500;
+}
+.viewer-tabs .viewer-issue-collapse {
+  display: grid;
+  place-items: center;
+  flex: 0 0 30px;
+  margin-left: auto;
+  border-radius: 0 0 0 6px;
+  background: var(--iv-field);
+}
+.viewer-issue-controls {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+  min-height: 38px;
+  padding-inline: 8px 4px;
+  background: var(--iv-issue-bar);
+}
+.viewer-issue-count { margin-right: 4px; white-space: nowrap; }
+.viewer-issue-controls button {
+  display: grid;
+  place-items: center;
+  width: 29px;
+  height: 29px;
+  border-radius: 4px;
+}
+.viewer-issue-controls :is(.viewer-issue-visibility, .viewer-issue-resolved) { margin-left: 8px; }
+.viewer-issue-controls button:hover:not(:disabled) { background: var(--iv-chrome); }
+.viewer-issue-controls .viewer-issue-resolved[aria-pressed="true"],
+.viewer-issue-controls .viewer-issue-visibility[aria-pressed="false"] {
+  background: var(--iv-field);
+  color: var(--iv-blue);
+}
+@container viewer (width < 710px) {
+  .viewer-issue-controls :is(.viewer-issue-visibility, .viewer-issue-resolved) { margin-left: 0; }
+}
 .viewer-inspector-body {
   min-height: 0;
   flex: 1;

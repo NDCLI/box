@@ -516,6 +516,7 @@ export default function ViewerPage(props) {
       }
     })(),
   )
+  const [hideResolvedIssues, setHideResolvedIssues] = createSignal(false)
   const [activeIssueId, setActiveIssueId] = createSignal(null)
 
   props.onRegisterApi?.({
@@ -547,48 +548,46 @@ export default function ViewerPage(props) {
     }
     return null
   }
-  const currentFrameIssues = createMemo(() => {
-    const img = viewerImages()[displayedViewerIndex()]
-    const frameKey = getImageFrameKey(img)
-    if (frameKey == null) return []
+  function issuesForImage(image) {
+    const key = getImageFrameKey(image)
+    if (key == null) return []
     const map = issuesByFrame()
-    if (!(map instanceof Map)) return []
-    const list = map.get(frameKey) || map.get(Number(frameKey))
-    return Array.isArray(list) ? list : []
-  })
+    const items = map.get(key) || map.get(Number(key))
+    if (!Array.isArray(items)) return []
+    return hideResolvedIssues() ? items.filter((issue) => !issue.resolved) : items
+  }
+
+  const currentFrameIssues = createMemo(() => issuesForImage(viewerImages()[displayedViewerIndex()]))
   const issueFrameIndices = createMemo(() => {
-    const map = issuesByFrame()
-    if (!(map instanceof Map) || map.size === 0) return []
-    const list = viewerImages()
+    if (!issuesByFrame().size) return []
     const indices = []
-    for (let i = 0; i < list.length; i++) {
-      const fk = getImageFrameKey(list[i])
-      if (fk == null) continue
-      const items = map.get(fk) || map.get(Number(fk))
-      if (Array.isArray(items) && items.length > 0) indices.push(i)
-    }
+    viewerImages().forEach((image, index) => {
+      if (issuesForImage(image).length) indices.push(index)
+    })
     return indices
   })
+  const hasPreviousIssue = () => issueFrameIndices()[0] < viewerIndex()
+  const hasNextIssue = () => issueFrameIndices().at(-1) > viewerIndex()
+
+  function updateIssueVisibility(visible) {
+    setShowIssues(visible)
+    if (!visible) setActiveIssueId(null)
+    try { localStorage.setItem('viewer-show-issues', String(visible)) } catch { /* optional */ }
+  }
+
   function jumpToIssueFrame(direction) {
     const indices = issueFrameIndices()
-    if (indices.length === 0) return
+    if (!indices.length) return
     const cur = viewerIndex()
-    let target = indices[0]
-    if (direction === 'prev') {
-      const prev = indices.filter((idx) => idx < cur)
-      target = prev.length > 0 ? prev[prev.length - 1] : indices[indices.length - 1]
-    } else {
-      const next = indices.filter((idx) => idx > cur)
-      target = next.length > 0 ? next[0] : indices[0]
-    }
-    setViewerIndex(target)
-    setDisplayedViewerIndex(target)
+    // The main toolbar wraps. The side panel disables its arrows at the ends.
+    const target = direction === 'prev'
+      ? indices.findLast((index) => index < cur) ?? indices.at(-1)
+      : indices.find((index) => index > cur) ?? indices[0]
+    goToImage(target)
     setActiveIssueId(null)
-    if (!showIssues()) {
-      setShowIssues(true)
-      try { localStorage.setItem('viewer-show-issues', 'true') } catch { /* ignore */ }
-    }
+    if (!showIssues()) updateIssueVisibility(true)
   }
+
   const [image1Url, setImage1Url] = createSignal('')
   const [image2Url, setImage2Url] = createSignal('')
   const [activeBuffer, setActiveBuffer] = createSignal(1) // 1 or 2
@@ -5393,12 +5392,7 @@ export default function ViewerPage(props) {
                     type="button"
                     aria-label={showIssues() ? 'Ẩn ghim issue trên ảnh' : 'Hiện ghim issue trên ảnh'}
                     class={`viewer-issues-btn ${showIssues() ? 'active' : ''}`}
-                    onClick={() => {
-                      const next = !showIssues()
-                      setShowIssues(next)
-                      if (!next) setActiveIssueId(null)
-                      try { localStorage.setItem('viewer-show-issues', String(next)) } catch { /* ignore */ }
-                    }}
+                    onClick={() => updateIssueVisibility(!showIssues())}
                     title={showIssues() ? 'Ẩn ghim issue trên ảnh' : 'Hiện ghim issue trên ảnh'}
                     aria-pressed={showIssues()}
                   >
@@ -5483,6 +5477,7 @@ export default function ViewerPage(props) {
                   <button
                     type="button"
                     class="viewer-inspector-toggle"
+                    hidden={inspectorOpen() && inspectorTab() === 'issues'}
                     aria-expanded={inspectorOpen()}
                     aria-controls="viewer-inspector"
                     aria-label={inspectorOpen() ? 'Thu gọn bảng đối tượng' : 'Mở bảng đối tượng'}
@@ -6742,7 +6737,7 @@ export default function ViewerPage(props) {
                 </svg>
               </Show>
 
-              <aside class="viewer-inspector" id="viewer-inspector" hidden={!inspectorOpen()} aria-label="Bảng đối tượng">
+              <aside class="viewer-inspector" classList={{ 'is-issues': inspectorTab() === 'issues' }} id="viewer-inspector" hidden={!inspectorOpen()} aria-label="Bảng đối tượng">
                 <div class="viewer-tabs" role="group" aria-label="Bảng đối tượng">
                   <button type="button" class="viewer-objects-tab" aria-pressed={inspectorTab() === 'objects'}
                     onClick={() => setInspectorTab('objects')}>Đối tượng</button>
@@ -6750,11 +6745,46 @@ export default function ViewerPage(props) {
                     onClick={() => setInspectorTab('labels')}>Nhãn</button>
                   <button type="button" class="viewer-issues-tab" aria-pressed={inspectorTab() === 'issues'}
                     onClick={() => setInspectorTab('issues')}>Issues</button>
+                  <Show when={inspectorTab() === 'issues'}>
+                    <button type="button" class="viewer-issue-collapse" title="Thu gọn bảng đối tượng"
+                      aria-label="Thu gọn bảng đối tượng" onClick={() => setInspectorOpen(false)}>
+                      <ViewerIcon name="collapse" />
+                    </button>
+                  </Show>
                 </div>
+
+                <Show when={inspectorTab() === 'issues'}>
+                  <div class="viewer-issue-controls" role="group" aria-label="Điều hướng Issue">
+                    <span class="viewer-issue-count" aria-live="polite"><span>Số mục:</span> {currentFrameIssues().length}</span>
+                    <button type="button" class="viewer-issue-prev" title="Frame có issue trước đó"
+                      aria-label="Frame có issue trước đó" disabled={!hasPreviousIssue()} onClick={() => jumpToIssueFrame('prev')}>
+                      <ViewerIcon name="previous" />
+                    </button>
+                    <button type="button" class="viewer-issue-next" title="Frame có issue tiếp theo"
+                      aria-label="Frame có issue tiếp theo" disabled={!hasNextIssue()} onClick={() => jumpToIssueFrame('next')}>
+                      <ViewerIcon name="next" />
+                    </button>
+                    <button type="button" class="viewer-issue-visibility" aria-pressed={showIssues()}
+                      aria-label={showIssues() ? 'Ẩn ghim issue trên ảnh' : 'Hiện ghim issue trên ảnh'}
+                      title={showIssues() ? 'Ẩn ghim issue trên ảnh' : 'Hiện ghim issue trên ảnh'}
+                      onClick={() => updateIssueVisibility(!showIssues())}>
+                      <ViewerIcon name={showIssues() ? 'visible' : 'hidden'} />
+                    </button>
+                    <button type="button" class="viewer-issue-resolved" aria-pressed={hideResolvedIssues()}
+                      aria-label={hideResolvedIssues() ? 'Hiện issue đã giải quyết' : 'Ẩn issue đã giải quyết'}
+                      title={hideResolvedIssues() ? 'Hiện issue đã giải quyết' : 'Ẩn issue đã giải quyết'}
+                      onClick={() => {
+                        setHideResolvedIssues((hidden) => !hidden)
+                        if (!currentFrameIssues().some((issue) => issue.id === activeIssueId())) setActiveIssueId(null)
+                      }}>
+                      <ViewerIcon name={hideResolvedIssues() ? 'resolvedHidden' : 'resolved'} />
+                    </button>
+                  </div>
+                </Show>
 
                 <div class="viewer-inspector-body">
                   <Show when={canEditAnnotations() && (showBoxes() || copiedBoxes().length > 0)}>
-                    <div class="viewer-tool-settings">
+                    <div class="viewer-tool-settings" hidden={inspectorTab() === 'issues'}>
                       <Show when={canDrawBox()}>
                         <label class="viewer-label-picker" title="Nhãn sẽ dùng khi vẽ box mới">
                           <span>Nhãn vẽ</span>
@@ -7100,7 +7130,7 @@ export default function ViewerPage(props) {
                   </div>
 
                   <div class="viewer-issue-list" hidden={inspectorTab() !== 'issues'}>
-                    <For each={currentFrameIssues()} fallback={<p class="viewer-empty">Ảnh này không có issue.</p>}>
+                    <For each={currentFrameIssues()}>
                       {(issue) => {
                         const { author, message } = issueSummary(issue)
                         return (

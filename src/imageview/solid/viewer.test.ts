@@ -2893,6 +2893,61 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
     expect(handle.getEditState?.()?.count).toBe(0);
   });
 
+  it('shows the empty Issues controls instead of the drawing settings and restores the chosen tab', async () => {
+    const { source } = createMockSource();
+    handle = mountViewer(host, source, (text: string) => translate(text, 'en'));
+    await flush();
+    const root = host.shadowRoot!;
+    const button = (cls: string) => root.querySelector<HTMLButtonElement>(cls)!;
+    button('.box-toggle-btn').click();
+    button('.viewer-issues-tab').click();
+    await flush();
+    expect(root.querySelector('.viewer-issue-count')?.textContent).toBe('Items: 0');
+    expect(root.querySelector('.viewer-issue-list')?.textContent).toBe('');
+    expect(root.querySelector<HTMLElement>('.viewer-tool-settings')?.hidden).toBe(true);
+    expect(button('.viewer-issue-prev').disabled).toBe(true);
+    expect(button('.viewer-issue-next').disabled).toBe(true);
+    button('.viewer-issue-collapse').click();
+    expect(button('.viewer-inspector-toggle').hidden).toBe(false);
+    button('.viewer-inspector-toggle').click();
+    expect(button('.viewer-issues-tab').getAttribute('aria-pressed')).toBe('true');
+    button('.viewer-objects-tab').click();
+    expect(root.querySelector<HTMLElement>('.viewer-tool-settings')?.hidden).toBe(false);
+  });
+
+  it('filters resolved issues in both the list and pins, skipping resolved-only frames during navigation', async () => {
+    const { source } = createMockSource(3);
+    const viewer = mountViewer(host, source);
+    handle = viewer;
+    viewer.setIssues(new Map([
+      ['0', [{ id: 1, resolved: false }, { id: 2, resolved: true }]],
+      ['1', [{ id: 3, resolved: true }]],
+      ['2', [{ id: 4, resolved: false }]],
+    ]));
+    await flush();
+    const root = host.shadowRoot!;
+    const button = (cls: string) => root.querySelector<HTMLButtonElement>(cls)!;
+    button('.viewer-issues-tab').click();
+    expect(root.querySelectorAll('.viewer-issue-row')).toHaveLength(2);
+    expect(button('.viewer-issue-prev').disabled).toBe(true);
+    button('.viewer-issue-resolved').click();
+    expect(root.querySelectorAll('.viewer-issue-row')).toHaveLength(1);
+    expect(root.querySelectorAll('.viewer-issues-overlay button')).toHaveLength(1);
+    button('.viewer-issue-visibility').click();
+    expect(button('.viewer-issues-btn').getAttribute('aria-pressed')).toBe('false');
+    expect(root.querySelector('.viewer-issues-overlay')).toBeNull();
+    button('.viewer-issue-next').click();
+    await flush();
+    expect(root.querySelector<HTMLInputElement>('.viewer-frame-slider')?.value).toBe('2');
+    expect(button('.viewer-issue-next').disabled).toBe(true);
+    expect(button('.viewer-issues-btn').getAttribute('aria-pressed')).toBe('true');
+    button('.viewer-issue-resolved').click();
+    button('.viewer-issue-prev').click();
+    await flush();
+    expect(root.querySelector<HTMLInputElement>('.viewer-frame-slider')?.value).toBe('1');
+    expect(handle.getEditState?.()?.count).toBe(0);
+  });
+
   it('uses the same issue details in the side panel and the image pin without making edits', async () => {
     const { source } = createMockSource();
     const viewer = mountViewer(host, source);
