@@ -8,6 +8,7 @@ html, body, .imageview-pane, .imageview-host { width: 100%; height: 100%; margin
 <section class="imageview-pane"><div id="host" class="imageview-host"></div></section>
 <script type="module">
 import '/src/styles/tokens.css'
+import {translate} from '/src/i18n/LocaleProvider.tsx'
 import { mountViewer } from '/src/imageview/solid/entry.jsx'
 import { encodeGridToMaskRle } from '/src/utils/maskRle.ts'
 document.documentElement.dataset.theme = new URLSearchParams(location.search).get('theme') || 'dark'
@@ -117,7 +118,7 @@ const source = {
     createdBoxesByKey:Object.fromEntries(targetImages.map(img=>[img.key,box]))})
 }
 localStorage.setItem('viewer-show-issues','true')
-const viewer = mountViewer(document.getElementById('host'), source)
-viewer.setIssues(new Map(['34','48'].map(k=>[k,[{id:79,position:[669,538],resolved:false,
+const viewer = mountViewer(document.getElementById('host'), source, document.documentElement.dataset.theme === 'light' ? value => translate(value, 'en') : undefined)
+viewer.setIssues(new Map(['34','48'].map(k=>[k,[{id:Number(k),resolved:k==='48',position:[669,538],
   comments:[{message:'Kiểm tra góc dưới bên phải của xe.'}]}]])))
 </script></html>
