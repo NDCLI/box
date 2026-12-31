@@ -1,5 +1,5 @@
 import { mkdir } from 'node:fs/promises'
-import { chromium } from 'playwright'
+import { chromium } from './.preview-runtime/node_modules/playwright/index.mjs'
 import { createServer } from 'vite'
 import assert from 'node:assert/strict'
 
@@ -58,6 +58,19 @@ try {
         await collapse.click()
         await panel.waitFor({state:'visible'})
       }
+      await current('viewer-object-select').click()
+      assert.equal(await current('viewer-object-select').getAttribute('aria-pressed'),'true')
+      await capture('selected')
+      await current('viewer-object-select').click()
+      await current('viewer-labels-tab').click()
+      await current('viewer-label-filter-chip').click()
+      await capture('labels')
+      await current('viewer-label-filter-reset').click()
+      await current('viewer-issues-tab').click()
+      await current('viewer-issue-row').click()
+      await capture('issues')
+      await current('viewer-issue-row').click()
+      await current('viewer-objects-tab').click()
       await current('viewer-mask-brush-btn').click()
       await capture('mask')
       await current('viewer-brush-controls').waitFor({state:'visible'})
