@@ -195,6 +195,15 @@ function frameHandler(apply) {
   return Object.assign(handle, { cancel, flush })
 }
 
+function issueSummary(issue) {
+  const comment = issue.comments?.[0]
+  const owner = issue.owner || comment?.owner
+  return {
+    author: (typeof owner === 'string' ? owner : owner?.username) || 'Reviewer',
+    message: comment?.message || (issue.commentCount > 0 ? 'Chưa tải bình luận' : 'Chưa có nội dung'),
+  }
+}
+
 export default function ViewerPage(props) {
   const [inspectorOpen, setInspectorOpen] = createSignal(true)
   const [inspectorTab, setInspectorTab] = createSignal('objects')
@@ -611,6 +620,8 @@ export default function ViewerPage(props) {
     if (decodedUrls.has(url)) {
       paintedUrls.add(url)
       activatePaintedBuffer(buffer, url)
+      // The first decoded frame may already be active. Refresh its loading indicator too.
+      setPaintRevision((revision) => revision + 1)
       return
     }
     if (paintPromises.has(url)) return
@@ -1718,6 +1729,8 @@ export default function ViewerPage(props) {
     resetViewerZoom()
     const observer = new ResizeObserver(() => {
       refreshStageRect()
+      // A dragged mask toolbar can otherwise end up outside the resized stage.
+      if (toolbarPosition()) setToolbarPosition(null)
       if (Math.abs(viewerTx().scale - lastFitScale) < 0.01) resetViewerZoom()
     })
     if (viewerStage) observer.observe(viewerStage)
@@ -5355,6 +5368,7 @@ export default function ViewerPage(props) {
                 <div class="viewer-toolbar-actions">
                   <button
                     type="button"
+                    aria-label="Sắp xếp theo Frame"
                     class={`viewer-sort-btn ${serverSortOrder() ? 'active' : ''}`}
                     onClick={toggleServerSortOrder}
                     aria-pressed={serverSortOrder()}
@@ -5377,6 +5391,7 @@ export default function ViewerPage(props) {
                   </button>
                   <button
                     type="button"
+                    aria-label={showIssues() ? 'Ẩn ghim issue trên ảnh' : 'Hiện ghim issue trên ảnh'}
                     class={`viewer-issues-btn ${showIssues() ? 'active' : ''}`}
                     onClick={() => {
                       const next = !showIssues()
@@ -5393,6 +5408,7 @@ export default function ViewerPage(props) {
                   <button
                     ref={(el) => { shortcutsBtnRef = el }}
                     type="button"
+                    aria-label="Cài đặt phím tắt ImageView"
                     class={`viewer-shortcuts-btn ${shortcutsPanelOpen() ? 'active' : ''}`}
                     onClick={toggleShortcutsPanel}
                     title="Cài đặt phím tắt ImageView"
@@ -5440,6 +5456,7 @@ export default function ViewerPage(props) {
                   </button>
                   <Show when={availableJobs().length > 0}>
                     <div class="viewer-job-lock-group">
+                      <span class="viewer-job-short" aria-hidden="true">{workingJob() ? `Job #${workingJob().id}` : 'Khóa Job'}</span>
                       <select
                         class={`viewer-job-lock-select ${workingJob() ? 'is-active' : ''}`}
                         aria-label="Khóa chỉnh sửa theo Job"
@@ -6191,11 +6208,7 @@ export default function ViewerPage(props) {
                             : [24, 24 + idx() * 28]
                           const isResolved = Boolean(issue?.resolved)
                           const isOpen = () => activeIssueId() === issue.id
-                          const firstComment = Array.isArray(issue?.comments) && issue.comments.length > 0
-                            ? issue.comments[0]
-                            : null
-                          const author = issue?.owner?.username || firstComment?.owner?.username || 'Reviewer'
-                          const message = firstComment?.message || (isResolved ? 'Đã giải quyết' : 'Chưa có nội dung')
+                          const { author, message } = issueSummary(issue)
                           return (
                             <div
                               style={{
@@ -7000,17 +7013,23 @@ export default function ViewerPage(props) {
                     <Show when={inspectorOpen() && inspectorTab() === 'objects'}>
                       <For each={currentBoxes()} fallback={<p class="viewer-empty">Ảnh này chưa có đối tượng.</p>}>
                         {(box, index) => {
+                          let row
                           const hidden = () => isBoxHidden(box)
                           const selected = () => selectedBoxIndices().includes(index())
                           const filtered = () => hiddenLabels().has(box.label)
                           const canSelect = () => showBoxes() && canEditAnnotations() && !isFrameLockedByJob()
                             && !drawMode() && !maskTool() && !hidden()
+                          createEffect(() => {
+                            if (primarySelectedBoxIndex() === index()) row?.scrollIntoView?.({ block: 'nearest' })
+                          })
                           return (
-                            <div class="viewer-object" style={{ '--object-color': getShapeDisplayColor(box, index()) }}
+                            <div ref={row} class="viewer-object" style={{ '--object-color': getShapeDisplayColor(box, index()) }}
                               classList={{ 'is-hidden': hidden(), 'is-selected': selected(), 'is-hovered': hoveredBoxIndex() === index() }}>
                               <button type="button" class="viewer-object-select" aria-pressed={selected()}
                                 disabled={!canSelect()} onClick={(event) => selectObject(event, index())}>
-                                <span class="viewer-object-id">#{box.serverShapeId ?? box.localId ?? index() + 1}</span>
+                                <span class="viewer-object-id" title={box.localId || undefined}>
+                                  {box.localId && box.serverShapeId == null ? `*${box.localId.split('-').pop()}` : `#${box.serverShapeId ?? index() + 1}`}
+                                </span>
                                 <span class="viewer-object-label" title={box.label}>{box.label}</span>
                                 <span class="viewer-object-type">{box.shapeType === 'mask' ? 'Mask' : 'Box'}</span>
                                 <span class="viewer-object-size">
@@ -7021,7 +7040,7 @@ export default function ViewerPage(props) {
                                 <button type="button" class="viewer-object-visibility"
                                   title={filtered() ? 'Nhãn đang ẩn' : hidden() ? 'Hiện đối tượng' : 'Ẩn đối tượng'}
                                   aria-label={hidden() ? 'Hiện đối tượng' : 'Ẩn đối tượng'}
-                                  disabled={filtered() || isMaskPainting()}
+                                  disabled={filtered() || isMaskPainting() || maskPolyPoints().length > 0}
                                   onClick={() => hidden() ? clearFrameHiddenBoxes(currentImageKey(), [box]) : hideBox(box)}>
                                   <ViewerIcon name={hidden() ? 'hidden' : 'visible'} />
                                 </button>
@@ -7082,15 +7101,18 @@ export default function ViewerPage(props) {
 
                   <div class="viewer-issue-list" hidden={inspectorTab() !== 'issues'}>
                     <For each={currentFrameIssues()} fallback={<p class="viewer-empty">Ảnh này không có issue.</p>}>
-                      {(issue) => (
-                        <button type="button" class="viewer-issue-row" disabled={!showIssues()}
-                          aria-pressed={showIssues() && activeIssueId() === issue.id}
-                          onClick={() => setActiveIssueId((id) => id === issue.id ? null : issue.id)}>
-                          <strong>#{issue.id} · {issue.resolved ? 'Resolved' : 'Open'}</strong>
-                          <span>{issue.owner?.username || issue.comments?.[0]?.owner?.username || 'Reviewer'}</span>
-                          <span>{issue.comments?.[0]?.message || 'Chưa có nội dung'}</span>
-                        </button>
-                      )}
+                      {(issue) => {
+                        const { author, message } = issueSummary(issue)
+                        return (
+                          <button type="button" class="viewer-issue-row" disabled={!showIssues()}
+                            aria-pressed={showIssues() && activeIssueId() === issue.id}
+                            onClick={() => setActiveIssueId((id) => id === issue.id ? null : issue.id)}>
+                            <strong>#{issue.id} · {issue.resolved ? 'Resolved' : 'Open'}</strong>
+                            <span>{author}</span>
+                            <span>{message}</span>
+                          </button>
+                        )
+                      }}
                     </For>
                   </div>
                 </div>
@@ -7161,7 +7183,14 @@ export default function ViewerPage(props) {
                     {`Khóa · Ngoài Job #${workingJob().id}`}
                   </span>
                 </Show>
-                <Show when={canEditAnnotations() && showBoxes()}>
+                <Show when={maskTool() && !editBusy()}>
+                  <div class="viewer-annot-hint">
+                    {maskTool().startsWith('poly_')
+                      ? 'Click để thêm điểm · Enter khép vùng · Esc hủy'
+                      : '[ ] đổi cỡ cọ · Alt+Q đổi hình cọ · N hoàn tất'}
+                  </div>
+                </Show>
+                <Show when={canEditAnnotations() && showBoxes() && (!maskTool() || editBusy())}>
                   <div class="viewer-annot-hint">
                     <Show
                       when={!editBusy()}

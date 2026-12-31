@@ -181,7 +181,15 @@ button.active { color: var(--iv-blue); background: var(--accent-subtle); }
   width: 14px;
   pointer-events: none;
 }
-.viewer-toolbar .viewer-job-lock-select { max-width: 12cqw; height: 31px; }
+.viewer-frame-search:focus-within { z-index: 1; }
+.viewer-frame-search:focus-within .viewer-search-input {
+  position: absolute;
+  right: 0;
+  width: min(290px, 55cqw);
+}
+.viewer-frame-search:focus-within::before { content: ""; width: clamp(88px, 8cqw, 122px); }
+.viewer-toolbar .viewer-job-lock-select { width: 184px; max-width: 184px; height: 31px; text-overflow: ellipsis; }
+.viewer-job-short { display: none; }
 .viewer-toolbar .viewer-inspector-toggle { min-width: 32px; height: 32px; }
 .viewer-inspector-toggle[aria-expanded="true"] { color: var(--iv-blue); }
 
@@ -236,12 +244,15 @@ button.active { color: var(--iv-blue); background: var(--accent-subtle); }
   overscroll-behavior: contain;
 }
 .viewer-stage-wrap .viewer-mask-floating-toolbar {
+  width: max-content;
   max-width: calc(100% - 8px);
   flex-wrap: wrap;
   border-radius: 6px;
 }
 .viewer-stage-wrap .copy-box-notice {
-  max-width: calc(100% - 24px);
+  top: auto;
+  bottom: 10px;
+  max-width: min(420px, 100% - 24px);
   background-color: var(--iv-field);
 }
 .viewer-stage-wrap .viewer-image-container { box-shadow: 0 2px 10px #0004; }
@@ -323,7 +334,16 @@ button.active { color: var(--iv-blue); background: var(--accent-subtle); }
   gap: 4px;
   justify-content: space-between;
 }
-.viewer-object-header { min-height: 36px; border-bottom: 1px solid var(--iv-line); }
+.viewer-object-header {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  min-height: 36px;
+  border-bottom: 1px solid var(--iv-line);
+}
+.viewer-object-header:has(.box-label-change-select) .viewer-item-count { display: none; }
+.viewer-annot-group:has(.box-label-change-select) { width: 100%; }
+.viewer-annot-group .box-label-change-select { order: -1; flex: 1 1 80px; }
 .viewer-item-count { white-space: nowrap; }
 .viewer-annot-group { margin-left: auto; justify-content: flex-end; }
 .viewer-annot-group > button, .viewer-object-visibility {
@@ -342,6 +362,7 @@ button.active { color: var(--iv-blue); background: var(--accent-subtle); }
   font-size: 11px;
 }
 .viewer-object {
+  scroll-margin-top: 50px;
   display: flex;
   align-items: center;
   padding-right: 8px;
@@ -452,12 +473,29 @@ button.active { color: var(--iv-blue); background: var(--accent-subtle); }
 .viewer-zoom-value { margin-left: auto; height: 24px; padding: 0 6px; }
 
 /* Respond to the actual pane size, including a maximized or collapsed app sidebar. */
+@container viewer (width < 1200px) {
+  .viewer-job-lock-group { position: relative; }
+  .viewer-toolbar .viewer-job-lock-select { width: 106px; padding-left: 4px; font-weight: 400; }
+  .viewer-job-short {
+    display: block;
+    position: absolute;
+    inset: 1px 19px 1px 1px;
+    padding-left: 5px;
+    line-height: 29px;
+    border-radius: 5px;
+    pointer-events: none;
+    background: var(--bg-surface);
+    font-size: 11px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+}
 @container viewer (width < 1120px) {
   .viewer-toolbar { gap: 10px; }
   .viewer-toolbar button { min-width: 36px; padding-inline: 4px; }
   .viewer-toolbar .box-toggle-btn { min-width: 64px; }
   .viewer-nav-controls button { min-width: 23px; padding-inline: 0; }
-  .viewer-toolbar .viewer-job-lock-select { max-width: 104px; }
+
 }
 @container viewer (width < 960px) {
   .viewer-toolbar { gap: 5px; }
@@ -467,7 +505,8 @@ button.active { color: var(--iv-blue); background: var(--accent-subtle); }
   .viewer-nav-controls button { min-width: 23px; }
   .viewer-timeline { margin-inline: 5px; }
   .viewer-search-input { width: 70px; padding-left: 6px; }
-  .viewer-toolbar .viewer-job-lock-select { max-width: 82px; }
+  .viewer-toolbar .viewer-job-lock-select { width: 98px; }
+  .viewer-frame-search:focus-within::before { width: 70px; }
   .viewer-inspector { width: 232px; }
   .viewer-panel { grid-template-columns: 40px minmax(0, 1fr) auto; }
   .viewer-frame-slider { height: 13px; }
@@ -477,7 +516,7 @@ button.active { color: var(--iv-blue); background: var(--accent-subtle); }
   .viewer-nav-controls { order: 1; flex-basis: 100%; max-width: none; }
   .viewer-inspector { position: absolute; inset: 0 0 0 auto; z-index: 50; background: var(--iv-chrome); box-shadow: -4px 0 14px #0002; }
   .viewer-panel { position: relative; }
-  .viewer-toolbar .viewer-job-lock-select { max-width: 76px; }
+
   .viewer-meta { gap: 6px; padding-inline: 5px; }
 }
 @container viewer (height < 550px) {
