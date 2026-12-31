@@ -495,7 +495,6 @@ button.active { color: var(--iv-blue); background: var(--accent-subtle); }
   .viewer-toolbar button { min-width: 36px; padding-inline: 4px; }
   .viewer-toolbar .box-toggle-btn { min-width: 64px; }
   .viewer-nav-controls button { min-width: 23px; padding-inline: 0; }
-
 }
 @container viewer (width < 960px) {
   .viewer-toolbar { gap: 5px; }
@@ -514,8 +513,14 @@ button.active { color: var(--iv-blue); background: var(--accent-subtle); }
 @container viewer (width < 710px) {
   .viewer-toolbar { flex-wrap: wrap; justify-content: space-between; gap: 2px; }
   .viewer-nav-controls { order: 1; flex-basis: 100%; max-width: none; }
-  .viewer-inspector { position: absolute; inset: 0 0 0 auto; z-index: 50; background: var(--iv-chrome); box-shadow: -4px 0 14px #0002; }
-  .viewer-panel { position: relative; }
+  .viewer-inspector { width: clamp(198px, 35cqw, 228px); }
+  .viewer-stage-wrap .viewer-mask-floating-toolbar { gap: 2px; padding-inline: 4px; }
+  .viewer-mask-floating-toolbar .viewer-mask-ft-btn { width: 27px; padding: 0; }
+  .viewer-mask-floating-toolbar .viewer-mask-ft-btn.is-handle { width: 18px; }
+  .viewer-appearance .color-slider-label { white-space: normal; }
+  .viewer-tool-settings, .viewer-object-header { padding-inline: 5px; }
+  .viewer-brush-controls .viewer-overlap-mode-btn { font-size: 10px; }
+  .viewer-rail button { max-height: 26px; }
 
   .viewer-meta { gap: 6px; padding-inline: 5px; }
 }
