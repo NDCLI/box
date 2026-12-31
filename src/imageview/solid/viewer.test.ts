@@ -2890,6 +2890,31 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
     expect(handle.getEditState?.()?.count).toBe(0);
   });
 
+  it('uses the same issue details in the side panel and the image pin without making edits', async () => {
+    const { source } = createMockSource();
+    const viewer = mountViewer(host, source);
+    handle = viewer;
+    viewer.setIssues(new Map([['0', [{
+      id: 14, owner: 'Reviewer A', position: [40, 40], comments: [], commentCount: 2,
+    }]]]));
+    await flush();
+
+    const shadow = host.shadowRoot!;
+    shadow.querySelector<HTMLButtonElement>('.viewer-issues-tab')!.click();
+    const issue = shadow.querySelector<HTMLButtonElement>('.viewer-issue-row')!;
+    expect(issue.textContent).toContain('Reviewer A');
+    expect(issue.textContent).toContain('Chưa tải bình luận');
+    issue.click();
+    await flush();
+    expect(issue.getAttribute('aria-pressed')).toBe('true');
+    expect(shadow.querySelector('.viewer-issues-overlay')?.textContent).toContain('Reviewer A');
+    shadow.querySelector<HTMLButtonElement>('.viewer-issues-btn')!.click();
+    await flush();
+    expect(shadow.querySelector('.viewer-issues-overlay')).toBeNull();
+    expect(issue.disabled).toBe(true);
+    expect(handle.getEditState?.()?.count).toBe(0);
+  });
+
   it('keeps a single object hidden while toggling its shared label in the inspector', async () => {
     const { source } = createMockSource();
     source.annotations.images['0'].boxes.push({
