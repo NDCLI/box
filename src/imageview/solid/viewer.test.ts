@@ -1435,7 +1435,10 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
 
     // Hide 'car' again and click .box-unhide-btn -> restores all hidden boxes
     stage.dispatchEvent(new MouseEvent('mousemove', { clientX: 25, clientY: 25, bubbles: true, composed: true }));
-    await flush();
+    // Repeated pointer moves are sampled on the next animation frame.
+    await vi.waitFor(() => {
+      expect(shadow.querySelector('.viewer-object.is-hovered .viewer-object-label')?.textContent).toBe('car');
+    });
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'h', bubbles: true, composed: true }));
     await flush();
     expect(shadow.querySelectorAll('svg rect:not(.resize-handle)').length).toBe(1);
