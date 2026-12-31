@@ -85,7 +85,35 @@ jobs:
           if ($env:CVAT_DEFAULT_PAT -or (Test-Path -LiteralPath 'token.txt')) {
             throw 'Unexpected CVAT credential source in preview workspace.'
           }
+      - name: Give this preview its own Windows app data and WebView profile
+        shell: pwsh
+        run: |
+          $path = 'src-tauri/tauri.conf.json'
+          $config = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json
+          $config.identifier = 'com.ndcli.cvatboxcounter.imageviewpreview'
+          $config.app.windows[0].title = 'CVAT Tools - ImageView Preview'
+          $config | ConvertTo-Json -Depth 64 | Set-Content -LiteralPath $path -Encoding utf8
       - run: npm run tauri:build
+      - name: Verify portable startup and separate profile on the Windows runner
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $profilePath = Join-Path $env:APPDATA 'com.ndcli.cvatboxcounter.imageviewpreview'
+          $exe = Resolve-Path -LiteralPath 'src-tauri/target/release/cvat-tools.exe'
+          $process = Start-Process -FilePath $exe.Path -PassThru -WindowStyle Hidden
+          try {
+            for ($i = 0; $i -lt 45; $i++) {
+              if ($process.HasExited) { throw "Unexpected exit $($process.ExitCode)" }
+              if (Test-Path -LiteralPath $profilePath) { break }
+              Start-Sleep -Seconds 1
+            }
+            if (-not (Test-Path -LiteralPath $profilePath)) { throw 'Missing isolated preview profile.' }
+            Start-Sleep -Seconds 4
+            if ($process.HasExited) { throw "Unexpected exit $($process.ExitCode)" }
+            Write-Output 'Preview is running with its own data directory.'
+          } finally {
+            if (-not $process.HasExited) { Stop-Process -Id $process.Id -Force }
+          }
       - name: Prepare the preview executable and checksum
         shell: pwsh
         run: |
