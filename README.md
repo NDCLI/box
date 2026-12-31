@@ -2,6 +2,19 @@
 
 Ứng dụng web dùng để đọc annotation CVAT, thống kê bounding box và phát hiện các box trùng lặp theo tọa độ hoặc IoU.
 
+## Cách lấy PAT trên CVAT
+
+**[▶ Xem video Full HD có nhạc (50 giây)][pat-video]** · Bản hướng dẫn bên dưới tự phát không tiếng.
+
+[![Hướng dẫn tạo mã truy cập cá nhân (PAT) trên CVAT, chọn thời hạn, cấp quyền và sao chép mã](video/Huong-dan-lay-PAT-CVAT-v3.webp)][pat-video]
+
+- [00:18 · Xóa ngày hết hạn][pat-date] — Bấm dấu **×** trong ô **Expiration Date** để PAT không hết hạn.
+- [00:30 · Sao chép PAT][pat-copy] — Bấm **Copy**. Nếu cửa sổ nhỏ hiện ra với mã đã được chọn, nhấn **Ctrl + C** rồi bấm **OK**.
+
+[pat-video]: https://cdn.jsdelivr.net/gh/NDCLI/box@affa67e16b81490b9ef115c44efac50ebfea0479/video/Huong-dan-lay-PAT-CVAT-v3.mp4
+[pat-date]: https://cdn.jsdelivr.net/gh/NDCLI/box@affa67e16b81490b9ef115c44efac50ebfea0479/video/Huong-dan-lay-PAT-CVAT-v3.mp4#t=18
+[pat-copy]: https://cdn.jsdelivr.net/gh/NDCLI/box@affa67e16b81490b9ef115c44efac50ebfea0479/video/Huong-dan-lay-PAT-CVAT-v3.mp4#t=30
+
 ## Chạy trên máy local
 
 Yêu cầu: Node.js.
