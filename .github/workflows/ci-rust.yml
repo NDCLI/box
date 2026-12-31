@@ -1,19 +1,8 @@
-name: Rust CI
-
+name: Image View validation
 on:
-  push:
-    branches:
-      - main
-    paths:
-      - 'src-tauri/**'
-      - 'src/**'
-      - '.github/workflows/ci-rust.yml'
-  pull_request:
-    paths:
-      - 'src-tauri/**'
-      - 'src/**'
-      - '.github/workflows/ci-rust.yml'
   workflow_dispatch:
+permissions:
+  contents: read
 
 jobs:
   test-frontend:
@@ -27,6 +16,11 @@ jobs:
       - run: npm ci
       - run: npm run lint
       - run: npm test
+        if: ${{ !cancelled() }}
+      - run: npm run build
+        if: ${{ !cancelled() }}
+      - run: npm run desktop:build
+        if: ${{ !cancelled() }}
 
   test-windows:
     runs-on: windows-latest
@@ -38,3 +32,64 @@ jobs:
           workspaces: src-tauri
       - name: Run Rust unit tests
         run: cargo test --manifest-path src-tauri/Cargo.toml -- --nocapture
+
+  smoke-imageview:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm install --no-save --package-lock=false --no-audit --no-fund playwright@1.56.1
+      - run: node preview.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: imageview-preview
+          path: screenshots/
+          if-no-files-found: warn
+          retention-days: 7
+
+  portable:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    env:
+      CVAT_DEFAULT_PAT: ''
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - run: npm ci
+      - name: Ensure preview has no default PAT
+        shell: pwsh
+        run: |
+          if ($env:CVAT_DEFAULT_PAT -or (Test-Path -LiteralPath 'token.txt')) {
+            throw 'Unexpected CVAT credential source in preview workspace.'
+          }
+      - run: npm run tauri:build
+      - name: Prepare the preview executable and checksum
+        shell: pwsh
+        run: |
+          $name = 'CVAT-Tools-ImageView-CVAT-preview.exe'
+          $outDir = New-Item -ItemType Directory -Path 'imageview-portable' -Force
+          $destination = Join-Path $outDir.FullName $name
+          Copy-Item -LiteralPath 'src-tauri/target/release/cvat-tools.exe' -Destination $destination
+          $digest = (Get-FileHash -LiteralPath $destination -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$digest  $name" | Set-Content -LiteralPath "$destination.sha256" -Encoding ascii
+      - uses: actions/upload-artifact@v4
+        with:
+          name: imageview-portable
+          path: imageview-portable/
+          if-no-files-found: error
+          retention-days: 7
