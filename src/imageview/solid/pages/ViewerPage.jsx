@@ -9,6 +9,7 @@ import {
   untrack,
   batch,
 } from 'solid-js'
+import ViewerIcon from './ViewerIcon'
 import { MIN_ZOOM, MAX_ZOOM } from '../lib/constants'
 import { clamp, findAnnotationKey, getFitState } from '../lib/annotations'
 import { getMaskSpans } from '../../../utils/maskOverlap'
@@ -194,7 +195,18 @@ function frameHandler(apply) {
   return Object.assign(handle, { cancel, flush })
 }
 
+function issueSummary(issue) {
+  const comment = issue.comments?.[0]
+  const owner = issue.owner || comment?.owner
+  return {
+    author: (typeof owner === 'string' ? owner : owner?.username) || 'Reviewer',
+    message: comment?.message || (issue.commentCount > 0 ? 'Chưa tải bình luận' : 'Chưa có nội dung'),
+  }
+}
+
 export default function ViewerPage(props) {
+  const [inspectorOpen, setInspectorOpen] = createSignal(true)
+  const [inspectorTab, setInspectorTab] = createSignal('objects')
   const [serverSortOrder, setServerSortOrder] = createSignal(false)
   const [viewerImages, setViewerImages] = createSignal(props.source.images)
   const [viewerIndex, setViewerIndex] = createSignal(props.initialRouteState.index)
@@ -504,6 +516,7 @@ export default function ViewerPage(props) {
       }
     })(),
   )
+  const [hideResolvedIssues, setHideResolvedIssues] = createSignal(false)
   const [activeIssueId, setActiveIssueId] = createSignal(null)
 
   props.onRegisterApi?.({
@@ -535,48 +548,46 @@ export default function ViewerPage(props) {
     }
     return null
   }
-  const currentFrameIssues = createMemo(() => {
-    const img = viewerImages()[displayedViewerIndex()]
-    const frameKey = getImageFrameKey(img)
-    if (frameKey == null) return []
+  function issuesForImage(image) {
+    const key = getImageFrameKey(image)
+    if (key == null) return []
     const map = issuesByFrame()
-    if (!(map instanceof Map)) return []
-    const list = map.get(frameKey) || map.get(Number(frameKey))
-    return Array.isArray(list) ? list : []
-  })
+    const items = map.get(key) || map.get(Number(key))
+    if (!Array.isArray(items)) return []
+    return hideResolvedIssues() ? items.filter((issue) => !issue.resolved) : items
+  }
+
+  const currentFrameIssues = createMemo(() => issuesForImage(viewerImages()[displayedViewerIndex()]))
   const issueFrameIndices = createMemo(() => {
-    const map = issuesByFrame()
-    if (!(map instanceof Map) || map.size === 0) return []
-    const list = viewerImages()
+    if (!issuesByFrame().size) return []
     const indices = []
-    for (let i = 0; i < list.length; i++) {
-      const fk = getImageFrameKey(list[i])
-      if (fk == null) continue
-      const items = map.get(fk) || map.get(Number(fk))
-      if (Array.isArray(items) && items.length > 0) indices.push(i)
-    }
+    viewerImages().forEach((image, index) => {
+      if (issuesForImage(image).length) indices.push(index)
+    })
     return indices
   })
+  const hasPreviousIssue = () => issueFrameIndices()[0] < viewerIndex()
+  const hasNextIssue = () => issueFrameIndices().at(-1) > viewerIndex()
+
+  function updateIssueVisibility(visible) {
+    setShowIssues(visible)
+    if (!visible) setActiveIssueId(null)
+    try { localStorage.setItem('viewer-show-issues', String(visible)) } catch { /* optional */ }
+  }
+
   function jumpToIssueFrame(direction) {
     const indices = issueFrameIndices()
-    if (indices.length === 0) return
+    if (!indices.length) return
     const cur = viewerIndex()
-    let target = indices[0]
-    if (direction === 'prev') {
-      const prev = indices.filter((idx) => idx < cur)
-      target = prev.length > 0 ? prev[prev.length - 1] : indices[indices.length - 1]
-    } else {
-      const next = indices.filter((idx) => idx > cur)
-      target = next.length > 0 ? next[0] : indices[0]
-    }
-    setViewerIndex(target)
-    setDisplayedViewerIndex(target)
+    // The main toolbar wraps. The side panel disables its arrows at the ends.
+    const target = direction === 'prev'
+      ? indices.findLast((index) => index < cur) ?? indices.at(-1)
+      : indices.find((index) => index > cur) ?? indices[0]
+    goToImage(target)
     setActiveIssueId(null)
-    if (!showIssues()) {
-      setShowIssues(true)
-      try { localStorage.setItem('viewer-show-issues', 'true') } catch { /* ignore */ }
-    }
+    if (!showIssues()) updateIssueVisibility(true)
   }
+
   const [image1Url, setImage1Url] = createSignal('')
   const [image2Url, setImage2Url] = createSignal('')
   const [activeBuffer, setActiveBuffer] = createSignal(1) // 1 or 2
@@ -608,6 +619,8 @@ export default function ViewerPage(props) {
     if (decodedUrls.has(url)) {
       paintedUrls.add(url)
       activatePaintedBuffer(buffer, url)
+      // The first decoded frame may already be active. Refresh its loading indicator too.
+      setPaintRevision((revision) => revision + 1)
       return
     }
     if (paintPromises.has(url)) return
@@ -1530,17 +1543,18 @@ export default function ViewerPage(props) {
     }
   })
 
-  function goToPreviousImage() {
+  function goToImage(index) {
     pendingFocusZoom = null
     focusRetryToken += 1
-    setViewerIndex((current) => Math.max(0, current - 1))
+    setViewerIndex(clamp(index, 0, viewerImages().length - 1))
+  }
+
+  function goToPreviousImage() {
+    goToImage(viewerIndex() - 1)
   }
 
   function goToNextImage() {
-    pendingFocusZoom = null
-    focusRetryToken += 1
-    const displayImages = viewerImages()
-    setViewerIndex((current) => Math.min(displayImages.length - 1, current + 1))
+    goToImage(viewerIndex() + 1)
   }
 
   function toggleServerSortOrder() {
@@ -1714,6 +1728,8 @@ export default function ViewerPage(props) {
     resetViewerZoom()
     const observer = new ResizeObserver(() => {
       refreshStageRect()
+      // A dragged mask toolbar can otherwise end up outside the resized stage.
+      if (toolbarPosition()) setToolbarPosition(null)
       if (Math.abs(viewerTx().scale - lastFitScale) < 0.01) resetViewerZoom()
     })
     if (viewerStage) observer.observe(viewerStage)
@@ -4087,6 +4103,21 @@ export default function ViewerPage(props) {
 
   let suppressNextBoxClick = false
 
+  function selectObject(event, index) {
+    if (event.ctrlKey || event.metaKey || event.shiftKey) {
+      setSelectedBoxIndices((prev) =>
+        prev.includes(index)
+          ? prev.filter((i) => i !== index)
+          : [...prev, index],
+      )
+    } else {
+      setSelectedBoxIndices((prev) =>
+        prev.length === 1 && prev[0] === index ? [] : [index],
+      )
+    }
+    setCopyNotice(null)
+  }
+
   function handleBoxMouseDown(event, boxIndex) {
     if (!canEditAnnotations() || isFrameLockedByJob() || drawMode()) return
     event.stopPropagation()
@@ -5130,201 +5161,6 @@ export default function ViewerPage(props) {
             <>
               <div class="viewer-toolbar" aria-label="Thanh công cụ xem ảnh">
                 <div class="viewer-toolbar-leading">
-                  <div class="viewer-nav-controls" aria-label="Điều hướng ảnh">
-                    <button
-                      type="button"
-                      class="viewer-icon-btn"
-                      onClick={goToPreviousImage}
-                      disabled={viewerIndex() <= 0}
-                      aria-label="Ảnh trước"
-                      title="Ảnh trước (←)"
-                    >
-                      <span aria-hidden="true">‹</span>
-                    </button>
-                    <span class="viewer-counter" aria-live="polite">
-                      {viewerIndex() + 1} <span aria-hidden="true">/</span> {viewerImages().length}
-                    </span>
-                    <button
-                      type="button"
-                      class="viewer-icon-btn"
-                      onClick={goToNextImage}
-                      disabled={viewerIndex() >= viewerImages().length - 1}
-                      aria-label="Ảnh tiếp theo"
-                      title="Ảnh tiếp theo (→)"
-                    >
-                      <span aria-hidden="true">›</span>
-                    </button>
-                  </div>
-                  <button
-                    type="button"
-                    class={`viewer-sort-btn ${serverSortOrder() ? 'active' : ''}`}
-                    onClick={toggleServerSortOrder}
-                    aria-pressed={serverSortOrder()}
-                    title={
-                      serverSortOrder()
-                        ? `Đang sắp xếp theo thứ tự mặc định của server CVAT (bấm để tắt) (${formatShortcutKey(shortcuts().toggleFrameSort)})`
-                        : `Đang sắp xếp theo thứ tự hiện tại (bấm để bật thứ tự mặc định của server CVAT) (${formatShortcutKey(shortcuts().toggleFrameSort)})`
-                    }
-                  >
-                    <svg class="viewer-sort-icon" viewBox="0 0 16 16" width="13" height="13" fill="none" aria-hidden="true">
-                      <path
-                        d="M4.5 2.5v11M4.5 2.5 2.5 4.5M4.5 2.5l2 2M11.5 13.5v-11M11.5 13.5l-2-2M11.5 13.5l2-2"
-                        stroke="currentColor"
-                        stroke-width="1.4"
-                        stroke-linecap="round"
-                        stroke-linejoin="round"
-                      />
-                    </svg>
-                    <span>Theo Frame</span>
-                  </button>
-                  <div class="viewer-title-block">
-                    <strong class="viewer-frame-title">Frame {displayedFrameName()}</strong>
-                    <span class="viewer-filename" title={displayedImage()?.name}>{displayedFileName()}</span>
-                  </div>
-                </div>
-
-                <div class="viewer-toolbar-actions">
-                  <div class="viewer-issue-nav-group" role="group" aria-label="Điều hướng Issue">
-                    <Show when={issueFrameIndices().length > 0}>
-                      <button
-                        type="button"
-                        class="viewer-sort-btn viewer-issue-step-btn"
-                        onClick={() => jumpToIssueFrame('prev')}
-                        title="Frame có issue trước đó"
-                        aria-label="Frame có issue trước đó"
-                      >
-                        ‹
-                      </button>
-                    </Show>
-                    <button
-                      type="button"
-                      class={`viewer-sort-btn viewer-issues-btn ${showIssues() ? 'active' : ''}`}
-                      onClick={() => {
-                        const next = !showIssues()
-                        setShowIssues(next)
-                        if (!next) setActiveIssueId(null)
-                        try { localStorage.setItem('viewer-show-issues', String(next)) } catch { /* ignore */ }
-                      }}
-                      title={showIssues() ? 'Ẩn ghim issue trên ảnh' : 'Hiện ghim issue trên ảnh'}
-                      aria-pressed={showIssues()}
-                    >
-                      {currentFrameIssues().length > 0 ? `Issues (${currentFrameIssues().length})` : 'Issues'}
-                    </button>
-                    <Show when={issueFrameIndices().length > 0}>
-                      <button
-                        type="button"
-                        class="viewer-sort-btn viewer-issue-step-btn"
-                        onClick={() => jumpToIssueFrame('next')}
-                        title={`Frame có issue tiếp theo (${issueFrameIndices().length} frame)`}
-                        aria-label="Frame có issue tiếp theo"
-                      >
-                        ›
-                      </button>
-                    </Show>
-                  </div>
-                  <span
-                    class={`viewer-load-status viewer-load-status-${imageLoadState()}`}
-                    role="status"
-                    aria-live="polite"
-                  >
-                    <span class="viewer-status-dot" aria-hidden="true" />
-                    {imageLoadState() === 'ready' ? 'Sẵn sàng' : 'Đang tải ảnh…'}
-                  </span>
-                  <div class="viewer-zoom-controls" role="group" aria-label="Thu phóng">
-                    <button
-                      type="button"
-                      class="viewer-tool-btn"
-                      onClick={() => zoomViewerBy(0.85)}
-                      aria-label="Thu nhỏ"
-                      title="Thu nhỏ"
-                    >
-                      −
-                    </button>
-                    <button
-                      type="button"
-                      class="viewer-zoom-value"
-                      onClick={resetViewerZoom}
-                      title="Đưa ảnh về vừa khung"
-                      aria-label="Đưa ảnh về vừa khung"
-                    >
-                      {Math.round(viewerTx().scale * 100)}%
-                    </button>
-                    <button
-                      type="button"
-                      class="viewer-tool-btn"
-                      onClick={() => zoomViewerBy(1.15)}
-                      aria-label="Phóng to"
-                      title="Phóng to"
-                    >
-                      +
-                    </button>
-                  </div>
-                  <button
-                    type="button"
-                    class="viewer-fit-btn"
-                    onClick={resetViewerZoom}
-                    title="Vừa khung (double click trên ảnh)"
-                  >
-                    Vừa khung
-                  </button>
-                  <button
-                    ref={(el) => { colorBtnRef = el }}
-                    type="button"
-                    class={`box-color-btn ${colorPanelOpen() ? 'active' : ''} ${isColorAdjusted() ? 'is-adjusted' : ''}`}
-                    onClick={toggleColorPanel}
-                    title="Chỉnh độ sáng và độ tương phản ảnh"
-                    aria-pressed={colorPanelOpen()}
-                  >
-                    <svg class="box-color-icon" viewBox="0 0 16 16" width="13" height="13" fill="none" aria-hidden="true">
-                      <circle cx="8" cy="8" r="3.2" stroke="currentColor" stroke-width="1.5" />
-                      <path d="M8 1.5v1.6M8 12.9v1.6M1.5 8h1.6M12.9 8h1.6M3.4 3.4l1.1 1.1M11.5 11.5l1.1 1.1M12.6 3.4l-1.1 1.1M4.5 11.5l-1.1 1.1" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
-                    </svg>
-                    <span>Ánh sáng</span>
-                  </button>
-                  <button
-                    ref={(el) => { shortcutsBtnRef = el }}
-                    type="button"
-                    class={`viewer-shortcuts-btn ${shortcutsPanelOpen() ? 'active' : ''}`}
-                    onClick={toggleShortcutsPanel}
-                    title="Cài đặt phím tắt ImageView"
-                    aria-pressed={shortcutsPanelOpen()}
-                  >
-                    <svg class="viewer-shortcuts-icon" viewBox="0 0 16 16" width="13" height="13" fill="none" aria-hidden="true">
-                      <path d="M3.1 3.5h9.8a1.6 1.6 0 0 1 1.6 1.6v5.8a1.6 1.6 0 0 1-1.6 1.6H3.1a1.6 1.6 0 0 1-1.6-1.6V5.1a1.6 1.6 0 0 1 1.6-1.6Z" stroke="currentColor" stroke-width="1.35" />
-                      <path d="M4 6.5h1.5M7.25 6.5h1.5M10.5 6.5H12M4 9.5h8" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" />
-                    </svg>
-                    <span>Phím tắt</span>
-                  </button>
-                  <Show when={availableJobs().length > 0}>
-                    <div class="viewer-job-lock-group">
-                      <select
-                        class={`viewer-job-lock-select ${workingJob() ? 'is-active' : ''}`}
-                        aria-label="Khóa chỉnh sửa theo Job"
-                        title="Khóa chỉnh sửa theo Job"
-                        value={workingJobId() != null ? String(workingJobId()) : ''}
-                        onChange={(e) => {
-                          const val = e.currentTarget.value
-                          setWorkingJobId(val ? Number(val) : null)
-                          e.currentTarget.blur()
-                          viewerStage?.focus()
-                        }}
-                      >
-                        <option value="">Khóa Job: Không chọn</option>
-                        <For each={availableJobs()}>
-                          {(job) => (
-                            <option value={String(job.id)}>
-                              {`Job #${job.id} (${job.startFrame}–${job.stopFrame})${job.assignee ? ` · ${job.assignee}` : ''}`}
-                            </option>
-                          )}
-                        </For>
-                      </select>
-                      <Show when={isFrameLockedByJob() && workingJob()}>
-                        <span class="viewer-job-locked-badge" role="status">
-                          {`Khóa · Ngoài Job #${workingJob().id}`}
-                        </span>
-                      </Show>
-                    </div>
-                  </Show>
                   <button
                     type="button"
                     class={`box-toggle-btn ${showBoxes() ? 'active' : ''}`}
@@ -5336,7 +5172,8 @@ export default function ViewerPage(props) {
                     }
                     aria-pressed={showBoxes()}
                   >
-                    {showBoxes() ? 'Đang chỉnh sửa' : 'Chỉnh sửa'}
+                    <ViewerIcon name="edit" />
+                    <span>{showBoxes() ? 'Đang chỉnh sửa' : 'Chỉnh sửa'}</span>
                   </button>
                   <Show when={canEditAnnotations()}>
                     <button
@@ -5359,6 +5196,7 @@ export default function ViewerPage(props) {
                             : `Đã đồng bộ · Nhấn Ctrl+S để lưu thủ công${autoSaveMinutes() > 0 ? ` (tự động lưu mỗi ${autoSaveMinutes()} phút)` : ''}`
                       }
                     >
+                      <ViewerIcon name="save" />
                       <Show
                         when={!syncBusy()}
                         fallback={<span>Đang lưu…</span>}
@@ -5382,7 +5220,8 @@ export default function ViewerPage(props) {
                         }
                         aria-label="Hoàn tác"
                       >
-                        ↶
+                        <ViewerIcon name="undo" />
+                        <span>Hoàn tác</span>
                       </button>
                       <button
                         type="button"
@@ -5396,10 +5235,185 @@ export default function ViewerPage(props) {
                         }
                         aria-label="Làm lại"
                       >
-                        ↷
+                        <ViewerIcon name="redo" />
+                        <span>Làm lại</span>
                       </button>
                     </div>
                   </Show>
+                </div>
+
+                <div class="viewer-nav-controls" role="group" aria-label="Điều hướng ảnh">
+                  <Show when={issueFrameIndices().length > 0}>
+                    <button
+                      type="button"
+                      class="viewer-issue-step-btn"
+                      onClick={() => jumpToIssueFrame('prev')}
+                      title="Frame có issue trước đó"
+                      aria-label="Frame có issue trước đó"
+                    >
+                      <ViewerIcon name="previousIssue" />
+                    </button>
+                  </Show>
+                  <button
+                    type="button"
+                    class="viewer-icon-btn"
+                    onClick={goToPreviousImage}
+                    disabled={viewerIndex() <= 0}
+                    aria-label="Ảnh trước"
+                    title="Ảnh trước (←)"
+                  >
+                    <ViewerIcon name="previous" />
+                  </button>
+                  <button
+                    type="button"
+                    class="viewer-icon-btn"
+                    onClick={goToNextImage}
+                    disabled={viewerIndex() >= viewerImages().length - 1}
+                    aria-label="Ảnh tiếp theo"
+                    title="Ảnh tiếp theo (→)"
+                  >
+                    <ViewerIcon name="next" />
+                  </button>
+                  <Show when={issueFrameIndices().length > 0}>
+                    <button
+                      type="button"
+                      class="viewer-issue-step-btn"
+                      onClick={() => jumpToIssueFrame('next')}
+                      title={`Frame có issue tiếp theo (${issueFrameIndices().length} frame)`}
+                      aria-label="Frame có issue tiếp theo"
+                    >
+                      <ViewerIcon name="nextIssue" />
+                    </button>
+                  </Show>
+                  <div class="viewer-timeline">
+                    <input
+                      class="viewer-frame-slider"
+                      type="range"
+                      min="0"
+                      max={viewerImages().length - 1}
+                      value={viewerIndex()}
+                      disabled={viewerImages().length < 2}
+                      aria-label="Điều hướng ảnh"
+                      aria-valuetext={String(viewerIndex() + 1) + ' / ' + viewerImages().length}
+                      onInput={(event) => goToImage(event.currentTarget.valueAsNumber)}
+                      onChange={() => viewerStage?.focus()}
+                    />
+                    <div class="viewer-title-block">
+                      <span class="viewer-filename" title={displayedImage()?.name}>{displayedFileName()}</span>
+                      <span class="viewer-counter" aria-live="polite">
+                        {viewerIndex() + 1} <span aria-hidden="true">/</span> {viewerImages().length}
+                      </span>
+                    </div>
+                  </div>
+                  <label class="viewer-frame-search">
+                    <input
+                      ref={searchInput}
+                      type="text"
+                      value={searchQuery()}
+                      onInput={(e) => {
+                        const query = e.target.value.trim()
+                        setSearchQuery(query)
+                        if (!query) return
+
+                        const displayList = viewerImages()
+                        const currentAnns = viewerAnnotations()
+                        let foundIndex = -1
+
+                        const isNumeric = /^\d+$/.test(query)
+                        if (isNumeric) {
+                          foundIndex = displayList.findIndex(item => String(item.frameId) === query)
+                          const foundKey = Object.keys(currentAnns.images).find((k) => {
+                            const ann = currentAnns.images[k]
+                            return ann && ann.id !== null && ann.id.toString() === query
+                          })
+
+                          if (foundKey && foundIndex < 0) {
+                            const cleanKey = foundKey.toLowerCase().split('/').pop()
+                            foundIndex = displayList.findIndex((item) => {
+                              const imgName = item.name.toLowerCase()
+                              return imgName === foundKey.toLowerCase() || imgName.endsWith(cleanKey)
+                            })
+                          }
+                        }
+
+                        if (foundIndex === -1) {
+                          foundIndex = displayList.findIndex((item) =>
+                            item.name.toLowerCase().includes(query.toLowerCase()),
+                          )
+                        }
+
+                        if (foundIndex !== -1 && foundIndex !== viewerIndex()) {
+                          setViewerIndex(foundIndex)
+                        }
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === 'Escape') {
+                          e.target.blur()
+                        }
+                      }}
+                      onFocus={() => setSearchQuery('')}
+                      onBlur={() => {
+                        setSearchQuery('')
+                      }}
+                      class="viewer-search-input"
+                      aria-label="Tìm kiếm ảnh theo tên hoặc ID annotation"
+                      placeholder={String(displayedFrameName())}
+                      title="Tìm kiếm ảnh theo tên hoặc ID annotation"
+                    />
+                    <ViewerIcon name="search" />
+                  </label>
+                </div>
+
+                <div class="viewer-toolbar-actions">
+                  <button
+                    type="button"
+                    aria-label="Sắp xếp theo Frame"
+                    class={`viewer-sort-btn ${serverSortOrder() ? 'active' : ''}`}
+                    onClick={toggleServerSortOrder}
+                    aria-pressed={serverSortOrder()}
+                    title={
+                      serverSortOrder()
+                        ? `Đang sắp xếp theo thứ tự mặc định của server CVAT (bấm để tắt) (${formatShortcutKey(shortcuts().toggleFrameSort)})`
+                        : `Đang sắp xếp theo thứ tự hiện tại (bấm để bật thứ tự mặc định của server CVAT) (${formatShortcutKey(shortcuts().toggleFrameSort)})`
+                    }
+                  >
+                    <svg class="viewer-sort-icon" viewBox="0 0 16 16" width="13" height="13" fill="none" aria-hidden="true">
+                      <path
+                        d="M4.5 2.5v11M4.5 2.5 2.5 4.5M4.5 2.5l2 2M11.5 13.5v-11M11.5 13.5l-2-2M11.5 13.5l2-2"
+                        stroke="currentColor"
+                        stroke-width="1.4"
+                        stroke-linecap="round"
+                        stroke-linejoin="round"
+                      />
+                    </svg>
+                    <span>Theo Frame</span>
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={showIssues() ? 'Ẩn ghim issue trên ảnh' : 'Hiện ghim issue trên ảnh'}
+                    class={`viewer-issues-btn ${showIssues() ? 'active' : ''}`}
+                    onClick={() => updateIssueVisibility(!showIssues())}
+                    title={showIssues() ? 'Ẩn ghim issue trên ảnh' : 'Hiện ghim issue trên ảnh'}
+                    aria-pressed={showIssues()}
+                  >
+                    <ViewerIcon name="issues" />
+                    <span>{currentFrameIssues().length > 0 ? `Issues (${currentFrameIssues().length})` : 'Issues'}</span>
+                  </button>
+                  <button
+                    ref={(el) => { shortcutsBtnRef = el }}
+                    type="button"
+                    aria-label="Cài đặt phím tắt ImageView"
+                    class={`viewer-shortcuts-btn ${shortcutsPanelOpen() ? 'active' : ''}`}
+                    onClick={toggleShortcutsPanel}
+                    title="Cài đặt phím tắt ImageView"
+                    aria-pressed={shortcutsPanelOpen()}
+                  >
+                    <svg class="viewer-shortcuts-icon" viewBox="0 0 16 16" width="13" height="13" fill="none" aria-hidden="true">
+                      <path d="M3.1 3.5h9.8a1.6 1.6 0 0 1 1.6 1.6v5.8a1.6 1.6 0 0 1-1.6 1.6H3.1a1.6 1.6 0 0 1-1.6-1.6V5.1a1.6 1.6 0 0 1 1.6-1.6Z" stroke="currentColor" stroke-width="1.35" />
+                      <path d="M4 6.5h1.5M7.25 6.5h1.5M10.5 6.5H12M4 9.5h8" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" />
+                    </svg>
+                    <span>Phím tắt</span>
+                  </button>
                   <button
                     type="button"
                     class={`viewer-fullscreen-btn ${isFullscreen() ? 'active' : ''}`}
@@ -5432,482 +5446,223 @@ export default function ViewerPage(props) {
                         />
                       </svg>
                     </Show>
+                    <span>{isFullscreen() ? 'Thoát toàn màn hình' : 'Toàn màn hình'}</span>
                   </button>
-                </div>
-              </div>
-
-              <Show when={(showBoxes() && filterableLabels().length > 0) || (canEditAnnotations() && (showBoxes() || drawMode() || maskTool() || copiedBoxes().length > 0))}>
-                <div class="viewer-annotation-bar" aria-label="Công cụ chỉnh sửa box">
-                  <Show when={canEditAnnotations()}>
-                    <div class="viewer-annot-group">
-                    <div class="viewer-mode-group" role="group" aria-label="Chế độ chuột">
-                      <button
-                        type="button"
-                        class={`viewer-mode-btn ${!drawMode() && !marqueeMode() && !maskTool() ? 'active' : ''}`}
-                        onClick={() => {
-                          if (drawMode()) toggleDrawMode(false)
-                          if (maskTool()) exitMaskEditMode()
-                          toggleMarqueeMode(false)
-                        }}
-                        aria-label="Chọn"
-                        aria-pressed={!drawMode() && !marqueeMode() && !maskTool()}
-                        title="Chế độ chọn box & kéo ảnh (Esc)"
-                      >
-                        <svg viewBox="0 0 16 16" width="14" height="14" fill="none" aria-hidden="true">
-                          <path
-                            d="M3.5 2.5L12.5 8.5L8.2 9.4L6.4 13.5L3.5 2.5Z"
-                            stroke="currentColor"
-                            stroke-width="1.4"
-                            stroke-linejoin="round"
-                          />
-                        </svg>
-                      </button>
-                      <button
-                        type="button"
-                        class={`viewer-mode-btn ${marqueeMode() && !drawMode() ? 'active' : ''}`}
-                        onClick={() => toggleMarqueeMode()}
-                        aria-label="Chọn vùng nhiều box"
-                        aria-pressed={marqueeMode() && !drawMode()}
-                        title="Khoanh vùng chọn nhiều box (hoặc giữ Shift + kéo)"
-                        disabled={!canEditAnnotations() || isFrameLockedByJob()}
-                      >
-                        <svg viewBox="0 0 16 16" width="14" height="14" fill="none" aria-hidden="true">
-                          <path
-                            d="M2.5 4V2.5H4M7 2.5H9M12 2.5H13.5V4M13.5 7V9M13.5 12V13.5H12M9 13.5H7M4 13.5H2.5V12M2.5 9V7"
-                            stroke="currentColor"
-                            stroke-width="1.4"
-                            stroke-linecap="round"
-                            stroke-linejoin="round"
-                          />
-                        </svg>
-                      </button>
-                      <Show when={canDrawBox()}>
-                        <button
-                          type="button"
-                          class={`viewer-mode-btn ${drawMode() ? 'active' : ''}`}
-                          onClick={() => toggleDrawMode(true)}
-                          aria-label="Vẽ box"
-                          aria-pressed={drawMode()}
-                          disabled={isFrameLockedByJob()}
-                          title={`Chế độ vẽ box mới (${
-                            shortcuts().spaceToDraw && shortcuts().drawBox !== ' '
-                              ? `Space / ${formatShortcutKey(shortcuts().drawBox)}`
-                              : formatShortcutKey(shortcuts().drawBox)
-                          })`}
-                        >
-                          <svg viewBox="0 0 16 16" width="14" height="14" fill="none" aria-hidden="true">
-                            <path
-                              d="M3.7 4.5h6.6a1.2 1.2 0 0 1 1.2 1.2v6.6a1.2 1.2 0 0 1-1.2 1.2H3.7a1.2 1.2 0 0 1-1.2-1.2V5.7a1.2 1.2 0 0 1 1.2-1.2Z"
-                              stroke="currentColor"
-                              stroke-width="1.4"
-                            />
-                            <path d="M12.5 1.5V5.5M10.5 3.5H14.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
-                          </svg>
-                        </button>
-                        <Show when={canEditMask()}>
-                        <button
-                          type="button"
-                          class={`viewer-mode-btn viewer-mask-brush-btn ${maskTool() === 'brush' ? 'active' : ''}`}
-                          onClick={() => toggleMaskTool('brush')}
-                          aria-label="Vẽ mask"
-                          aria-pressed={maskTool() === 'brush'}
-                          disabled={isFrameLockedByJob()}
-                          title="Vẽ / tô thêm mask (B)"
-                        >
-                          <svg viewBox="0 0 16 16" width="14" height="14" fill="none" aria-hidden="true">
-                            <path d="M11.8 2.2a1.7 1.7 0 0 1 2.4 2.4l-6.6 6.6-2.8.4.4-2.8 6.6-6.6Z" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round" />
-                            <path d="M2.5 13.5c1.1 0 2-.7 2-1.8 0-.8-.5-1.4-1.2-1.4s-1.2.6-1.2 1.4c0 .7-.4 1.3-1 1.8h1.4Z" stroke="currentColor" stroke-width="1.1" stroke-linejoin="round" />
-                          </svg>
-                        </button>
-                        <button
-                          type="button"
-                          class={`viewer-mode-btn viewer-mask-eraser-btn ${maskTool() === 'eraser' ? 'active' : ''}`}
-                          onClick={() => toggleMaskTool('eraser')}
-                          aria-label="Tẩy mask"
-                          aria-pressed={maskTool() === 'eraser'}
-                          disabled={isFrameLockedByJob()}
-                          title="Tẩy pixel trên mask đang chọn (E)"
-                        >
-                          <svg viewBox="0 0 16 16" width="14" height="14" fill="none" aria-hidden="true">
-                            <path d="M6.3 13.2 2.4 9.3a1.4 1.4 0 0 1 0-2l5.4-5.4a1.4 1.4 0 0 1 2 0l3.9 3.9a1.4 1.4 0 0 1 0 2l-4.5 4.5a1.4 1.4 0 0 1-1.9.9H14" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" />
-                            <path d="M5.4 5.4 10.6 10.6" stroke="currentColor" stroke-width="1.2" />
-                          </svg>
-                        </button>
-                        <button
-                          type="button"
-                          class={`viewer-mode-btn viewer-mask-poly-add-btn ${maskTool() === 'poly_add' ? 'active' : ''}`}
-                          onClick={() => toggleMaskTool('poly_add')}
-                          aria-label="Vẽ mask bằng polygon"
-                          aria-pressed={maskTool() === 'poly_add'}
-                          disabled={isFrameLockedByJob()}
-                          title="Vẽ / tô thêm mask bằng Polygon (P)"
-                        >
-                          <svg viewBox="0 0 18 18" width="15" height="15" fill="none" aria-hidden="true">
-                            <path d="M7.5 3 2.5 7l1.8 6.5h6.4l1.1-4" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" stroke-linecap="round" />
-                            <circle cx="13" cy="5.5" r="3.6" fill="currentColor" />
-                            <path d="M13 3.8v3.4M11.3 5.5h3.4" stroke="var(--bg-surface, #121824)" stroke-width="1.3" stroke-linecap="round" />
-                          </svg>
-                        </button>
-                        <button
-                          type="button"
-                          class={`viewer-mode-btn viewer-mask-poly-sub-btn ${maskTool() === 'poly_sub' ? 'active' : ''}`}
-                          onClick={() => toggleMaskTool('poly_sub')}
-                          aria-label="Trừ mask bằng polygon"
-                          aria-pressed={maskTool() === 'poly_sub'}
-                          disabled={isFrameLockedByJob()}
-                          title="Cắt / trừ vùng mask bằng Polygon (R hoặc Shift+P)"
-                        >
-                          <svg viewBox="0 0 18 18" width="15" height="15" fill="none" aria-hidden="true">
-                            <path d="M7.5 3 2.5 7l1.8 6.5h6.4l1.1-4" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" stroke-linecap="round" />
-                            <circle cx="13" cy="5.5" r="3.6" fill="currentColor" />
-                            <path d="M11.3 5.5h3.4" stroke="var(--bg-surface, #121824)" stroke-width="1.3" stroke-linecap="round" />
-                          </svg>
-                        </button>
-                        </Show>
-                      </Show>
-                    </div>
-                    <Show when={maskTool()}>
-                      <div class="viewer-brush-controls" title="Điều chỉnh kích thước và hình dạng cọ ([ / ])">
-                        <input
-                          type="range"
-                          class="viewer-brush-slider"
-                          min="1"
-                          max="100"
-                          value={brushSize()}
-                          onInput={(e) => setBrushSize(Number(e.currentTarget.value))}
-                          aria-label="Cỡ cọ mask"
-                        />
-                        <span class="viewer-brush-size">{brushSize()}px</span>
-                        <button
-                          type="button"
-                          class={`viewer-brush-shape-btn ${brushShape() === 'circle' ? 'active' : ''}`}
-                          onClick={() => setBrushShape('circle')}
-                          title="Cọ tròn"
-                          aria-label="Cọ tròn"
-                        >
-                          ●
-                        </button>
-                        <button
-                          type="button"
-                          class={`viewer-brush-shape-btn ${brushShape() === 'square' ? 'active' : ''}`}
-                          onClick={() => setBrushShape('square')}
-                          title="Cọ vuông"
-                          aria-label="Cọ vuông"
-                        >
-                          ■
-                        </button>
-                        <div class="viewer-overlap-mode-group" role="group" aria-label="Chế độ tách mask">
-                          <button
-                            type="button"
-                            class={`viewer-overlap-mode-btn ${maskOverlapSettings().mode === 'off' ? 'active' : ''}`}
-                            onClick={() => updateMaskOverlapSettings({ mode: 'off' })}
-                            title="Vẽ tự do, cho phép đè lên mask khác"
-                          >
-                            Tắt
-                          </button>
-                          <button
-                            type="button"
-                            class={`viewer-overlap-mode-btn ${maskOverlapSettings().mode === 'clip_new' ? 'active' : ''}`}
-                            onClick={() => updateMaskOverlapSettings({ mode: 'clip_new' })}
-                            title="Tách biên: tự bỏ pixel trùng khỏi nét mới, giữ nguyên mask cũ"
-                          >
-                            Tách biên
-                          </button>
-                          <button
-                            type="button"
-                            class={`viewer-overlap-mode-btn is-cut ${maskOverlapSettings().mode === 'cut_others' ? 'active' : ''}`}
-                            onClick={() => updateMaskOverlapSettings({ mode: 'cut_others' })}
-                            title="Ghi đè: tự cắt pixel trùng khỏi mask cũ (vẫn tôn trọng whitelist & ngưỡng bảo vệ)"
-                          >
-                            Ghi đè
-                          </button>
-                        </div>
-                        <button
-                          type="button"
-                          class={`viewer-brush-shape-btn ${maskRulesOpen() ? 'active' : ''}`}
-                          style={{ width: 'auto', padding: '0 6px', 'font-size': '10.5px', 'font-weight': 600 }}
-                          onClick={() => setMaskRulesOpen((v) => !v)}
-                          title="Thiết lập cặp nhãn được phép chồng lấn & ngưỡng bảo vệ"
-                        >
-                          Quy tắc
-                        </button>
-                      </div>
-                    </Show>
-                    <Show when={canDrawBox()}>
-                      <label class="viewer-label-picker" title="Nhãn sẽ dùng khi vẽ box mới">
-                        <span
-                          class="viewer-label-dot"
-                          style={{ background: activeLabelOption()?.color || '#3b82f6' }}
-                          aria-hidden="true"
-                        />
-                        <select
-                          class="viewer-label-select"
-                          disabled={isFrameLockedByJob()}
-                          value={activeLabelOption()?.name || ''}
-                          onChange={(e) => {
-                            handleSelectDrawLabel(e.currentTarget.value)
-                            e.currentTarget.blur()
-                            viewerStage?.focus()
-                          }}
-                          aria-label="Chọn nhãn vẽ box"
-                        >
-                          <For each={labelOptions()}>
-                            {(opt) => <option value={opt.name}>{opt.name}</option>}
-                          </For>
-                        </select>
-                      </label>
-                    </Show>
-                  </div>
-                  </Show>
-
-                  <Show when={canEditAnnotations()}>
-                  <div class="viewer-annot-group">
-                    <Show when={canCopyBox() && showBoxes()}>
-                      <button
-                        type="button"
-                        class={`box-copy-btn ${copyDialogOpen() ? 'active' : ''}`}
-                        disabled={isFrameLockedByJob() || selectedBoxes().length === 0 || remainingFramesCount() <= 0 || editBusy()}
-                        onClick={openCopyDialog}
-                        aria-label={selectedBoxes().length > 1 ? `Copy liên tiếp ${selectedBoxes().length} box` : 'Copy liên tiếp'}
-                        title={
-                          selectedBoxes().length === 0
-                            ? `Click chọn 1 hoặc nhiều box trên ảnh trước khi copy (${formatShortcutKey(shortcuts().copyConsecutive)})`
-                            : remainingFramesCount() <= 0
-                              ? 'Đang ở frame cuối cùng trong danh sách'
-                              : selectedBoxes().length > 1
-                                ? `Copy ${selectedBoxes().length} box đang chọn sang nhiều frame kế tiếp (${formatShortcutKey(shortcuts().copyConsecutive)})`
-                                : `Copy box đang chọn sang nhiều frame kế tiếp (${formatShortcutKey(shortcuts().copyConsecutive)})`
-                        }
-                      >
-                        <svg viewBox="0 0 16 16" width="14" height="14" fill="none" aria-hidden="true">
-                          <path
-                            d="M3.7 4.5h5.6a1.2 1.2 0 0 1 1.2 1.2v5.6a1.2 1.2 0 0 1-1.2 1.2H3.7a1.2 1.2 0 0 1-1.2-1.2V5.7a1.2 1.2 0 0 1 1.2-1.2Z"
-                            stroke="currentColor"
-                            stroke-width="1.4"
-                          />
-                          <path d="M5.5 4.5V3a1 1 0 0 1 1-1h6.5a1 1 0 0 1 1 1v6.5a1 1 0 0 1-1 1h-1.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
-                        </svg>
-                      </button>
-                      <button
-                        type="button"
-                        class="box-remember-btn"
-                        disabled={isFrameLockedByJob() || selectedBoxes().length === 0 || editBusy()}
-                        onClick={handleRememberBox}
-                        aria-label={selectedBoxes().length > 1 ? `Ghi nhớ ${selectedBoxes().length} box` : 'Ghi nhớ box'}
-                        title={
-                          selectedBoxes().length === 0
-                            ? `Click chọn 1 hoặc nhiều box trên ảnh để ghi nhớ (${formatShortcutKey(shortcuts().rememberBox)})`
-                            : selectedBoxes().length > 1
-                              ? `Ghi nhớ ${selectedBoxes().length} box đang chọn để dán thủ công sang các ảnh bất kỳ (${formatShortcutKey(shortcuts().rememberBox)})`
-                              : `Ghi nhớ box đang chọn để dán thủ công sang các ảnh bất kỳ (${formatShortcutKey(shortcuts().rememberBox)})`
-                        }
-                      >
-                        <svg viewBox="0 0 16 16" width="14" height="14" fill="none" aria-hidden="true">
-                          <path
-                            d="M4 2.5h8a1 1 0 0 1 1 1v10.5l-5-3-5 3V3.5a1 1 0 0 1 1-1Z"
-                            stroke="currentColor"
-                            stroke-width="1.4"
-                            stroke-linejoin="round"
-                          />
-                        </svg>
-                      </button>
-                    </Show>
-                    <Show when={canDeleteBox() && showBoxes()}>
-                      <button
-                        type="button"
-                        class="box-delete-btn"
-                        disabled={
-                          isFrameLockedByJob() ||
-                          selectedBoxes().length === 0 ||
-                          editBusy()
-                        }
-                        onClick={() => void handleDeleteSelectedBoxes()}
-                        aria-label={selectedBoxes().length > 1 ? `Xóa ${selectedBoxes().length} box` : 'Xóa box'}
-                        title={
-                          selectedBoxes().length === 0
-                            ? `Click chọn 1 hoặc nhiều box trên ảnh để xóa (${formatShortcutKey(shortcuts().deleteBox)})`
-                            : selectedBoxes().length > 1
-                              ? `Xóa ${selectedBoxes().length} box đang chọn trên CVAT (${formatShortcutKey(shortcuts().deleteBox)})`
-                              : `Xóa box đang chọn trên CVAT (${formatShortcutKey(shortcuts().deleteBox)})`
-                        }
-                      >
-                        <svg viewBox="0 0 16 16" width="14" height="14" fill="none" aria-hidden="true">
-                          <path
-                            d="M3 4.5h10M6 4.5V3a.8.8 0 0 1 .8-.8h2.4a.8.8 0 0 1 .8.8v1.5M5 4.5l.6 8.2a1 1 0 0 0 1 .9h2.8a1 1 0 0 0 1-.9L11 4.5"
-                            stroke="currentColor"
-                            stroke-width="1.4"
-                            stroke-linecap="round"
-                            stroke-linejoin="round"
-                          />
-                        </svg>
-                      </button>
-                    </Show>
-                    <Show when={canResizeBox() && showBoxes() && selectedBoxes().length === 1 && selectedBox() && labelOptions().length > 0}>
+                  <Show when={availableJobs().length > 0}>
+                    <div class="viewer-job-lock-group">
+                      <span class="viewer-job-short" aria-hidden="true">{workingJob() ? `Job #${workingJob().id}` : 'Khóa Job'}</span>
                       <select
-                        class="box-label-change-select"
-                        aria-label="Đổi nhãn box đang chọn"
-                        title="Đổi nhãn box đang chọn (hoặc nhấn phím 1-9)"
-                        disabled={isFrameLockedByJob() || editBusy()}
-                        value={String(selectedBox()?.labelId ?? selectedBox()?.label ?? '')}
+                        class={`viewer-job-lock-select ${workingJob() ? 'is-active' : ''}`}
+                        aria-label="Khóa chỉnh sửa theo Job"
+                        title="Khóa chỉnh sửa theo Job"
+                        value={workingJobId() != null ? String(workingJobId()) : ''}
                         onChange={(e) => {
                           const val = e.currentTarget.value
-                          const nextOpt = labelOptions().find((opt) => String(opt.id) === val || opt.name === val)
-                          if (nextOpt && selectedBox()) {
-                            void handleChangeBoxLabel(selectedBox(), nextOpt)
-                          }
+                          setWorkingJobId(val ? Number(val) : null)
                           e.currentTarget.blur()
                           viewerStage?.focus()
                         }}
                       >
-                        <For each={labelOptions()}>
-                          {(opt) => <option value={String(opt.id ?? opt.name)}>{opt.name}</option>}
+                        <option value="">Khóa Job: Không chọn</option>
+                        <For each={availableJobs()}>
+                          {(job) => (
+                            <option value={String(job.id)}>
+                              {`Job #${job.id} (${job.startFrame}–${job.stopFrame})${job.assignee ? ` · ${job.assignee}` : ''}`}
+                            </option>
+                          )}
                         </For>
                       </select>
-                    </Show>
-                    <Show when={showBoxes() && hiddenBoxesCount() > 0}>
-                      <button
-                        type="button"
-                        class="box-unhide-btn"
-                        onClick={() => unhideCurrentFrameBoxes()}
-                        title={`Hiện lại tất cả box đang ẩn trên frame này (${formatShortcutKey(shortcuts().toggleAllBoxes)})`}
-                      >
-                        {`Hiện ${hiddenBoxesCount()} box ẩn (${formatShortcutKey(shortcuts().toggleAllBoxes)})`}
-                      </button>
-                    </Show>
-                    <Show when={canCopyBox() && copiedBoxes().length > 0}>
-                      <div class="box-paste-group">
-                        <button
-                          type="button"
-                          class="box-paste-btn"
-                          disabled={isFrameLockedByJob() || editBusy()}
-                          onClick={handlePasteBox}
-                          aria-label={
-                            editBusy()
-                              ? 'Đang xử lý…'
-                              : copiedBoxes().length === 1
-                                ? `Dán "${copiedBoxes()[0].label}"`
-                                : `Dán ${copiedBoxes().length} box`
-                          }
-                          title={
-                            copiedBoxes().length === 1
-                              ? `Dán "${copiedBoxes()[0].label}" vào ảnh đang xem (Ctrl+V)`
-                              : `Dán ${copiedBoxes().length} box vào ảnh đang xem (Ctrl+V)`
-                          }
-                        >
-                          <svg viewBox="0 0 16 16" width="14" height="14" fill="none" aria-hidden="true">
-                            <path d="M6 2.5h4v2H6z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" />
-                            <path d="M6 3.5H4a1 1 0 0 0-1 1v9a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1v-9a1 1 0 0 0-1-1h-2" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" />
-                          </svg>
-                          <Show when={copiedBoxes().length > 1}>
-                            <span class="box-paste-count">{copiedBoxes().length}</span>
-                          </Show>
-                        </button>
-                        <button
-                          type="button"
-                          class="box-paste-clear"
-                          disabled={editBusy()}
-                          onClick={() => setCopiedBoxes([])}
-                          title="Bỏ ghi nhớ box"
-                          aria-label="Bỏ ghi nhớ box"
-                        >
-                          ×
-                        </button>
-                      </div>
-                    </Show>
-                  </div>
-                  </Show>
-
-                  <Show when={showBoxes() && filterableLabels().length > 0}>
-                    <div class="viewer-annot-group viewer-label-filter-group" role="group" aria-label="Lọc ẩn nhanh theo nhãn">
-                      <span class="viewer-label-filter-title">Nhãn:</span>
-                      <For each={filterableLabels()}>
-                        {(item) => {
-                          const isHidden = () => hiddenLabels().has(item.name)
-                          return (
-                            <button
-                              type="button"
-                              class={`viewer-label-filter-chip ${isHidden() ? 'is-hidden' : ''}`}
-                              aria-pressed={isHidden()}
-                              aria-label={`${isHidden() ? 'Hiện' : 'Ẩn'} nhãn ${item.name}`}
-                              title={`${isHidden() ? 'Bấm để hiện lại' : 'Bấm để ẩn nhanh'} nhãn "${item.name}"`}
-                              onClick={() => toggleLabelFilter(item.name)}
-                            >
-                              <span
-                                class="viewer-label-filter-dot"
-                                style={{ background: item.color }}
-                                aria-hidden="true"
-                              />
-                              <span class="viewer-label-filter-name">{item.name}</span>
-                              <Show when={item.count > 0}>
-                                <span class="viewer-label-filter-count">{item.count}</span>
-                              </Show>
-                            </button>
-                          )
-                        }}
-                      </For>
-                      <Show when={hiddenLabels().size > 0}>
-                        <button
-                          type="button"
-                          class="viewer-label-filter-reset"
-                          onClick={() => clearLabelFilters()}
-                          title="Hiện lại tất cả nhãn đang ẩn"
-                          aria-label="Hiện tất cả nhãn"
-                        >
-                          Hiện hết
-                        </button>
-                      </Show>
                     </div>
                   </Show>
+                  <button
+                    type="button"
+                    class="viewer-inspector-toggle"
+                    hidden={inspectorOpen() && inspectorTab() === 'issues'}
+                    aria-expanded={inspectorOpen()}
+                    aria-controls="viewer-inspector"
+                    aria-label={inspectorOpen() ? 'Thu gọn bảng đối tượng' : 'Mở bảng đối tượng'}
+                    title={inspectorOpen() ? 'Thu gọn bảng đối tượng' : 'Mở bảng đối tượng'}
+                    onClick={() => setInspectorOpen((open) => !open)}
+                  >
+                    <ViewerIcon name="panel" />
+                  </button>
+                </div>
+              </div>
 
-                  <div class="viewer-annot-hint">
-                    <Show
-                      when={!editBusy()}
-                      fallback={<span class="viewer-annot-syncing">Đang đồng bộ CVAT…</span>}
+              <aside class="viewer-rail viewer-annotation-bar" aria-label="Thanh công cụ xem ảnh">
+                <Show when={canEditAnnotations() && (showBoxes() || drawMode() || maskTool() || copiedBoxes().length > 0)}>
+                  <div class="viewer-mode-group" role="group" aria-label="Chế độ chuột">
+                    <button
+                      type="button"
+                      class={`viewer-mode-btn ${!drawMode() && !marqueeMode() && !maskTool() ? 'active' : ''}`}
+                      onClick={() => {
+                        if (drawMode()) toggleDrawMode(false)
+                        if (maskTool()) exitMaskEditMode()
+                        toggleMarqueeMode(false)
+                      }}
+                      aria-label="Chọn"
+                      aria-pressed={!drawMode() && !marqueeMode() && !maskTool()}
+                      title="Chế độ chọn box & kéo ảnh (Esc)"
                     >
-                      <Show
-                        when={drawMode()}
-                        fallback={
-                          <Show
-                            when={selectedBoxes().length > 0}
-                            fallback={
-                              <Show
-                                when={marqueeMode()}
-                                fallback={
-                                  <span>
-                                    {`Kéo ảnh tự do · Shift+kéo hoặc nút Khoanh vùng chọn nhiều box · ${
-                                      shortcuts().spaceToDraw && shortcuts().drawBox !== ' '
-                                        ? `Space / ${formatShortcutKey(shortcuts().drawBox)}`
-                                        : formatShortcutKey(shortcuts().drawBox)
-                                    } vẽ · ${formatShortcutKey(shortcuts().deleteBox)} xóa`}
-                                  </span>
-                                }
-                              >
-                                <span>Khoanh vùng chọn nhiều box · Giữ Ctrl/Shift chọn thêm · Esc thoát</span>
-                              </Show>
-                            }
-                          >
-                            <Show
-                              when={selectedBoxes().length === 1 && selectedBox()}
-                              fallback={<span>{`Đã chọn ${selectedBoxes().length} box · Ctrl+A chọn hết · Ctrl/Shift+kéo chọn thêm`}</span>}
-                            >
-                              <span>
-                                {selectedBox().label} · {Math.round(selectedBox().xbr - selectedBox().xtl)}×{Math.round(selectedBox().ybr - selectedBox().ytl)}px
-                              </span>
-                            </Show>
-                          </Show>
-                        }
+                      <svg viewBox="0 0 16 16" width="14" height="14" fill="none" aria-hidden="true">
+                        <path
+                          d="M3.5 2.5L12.5 8.5L8.2 9.4L6.4 13.5L3.5 2.5Z"
+                          stroke="currentColor"
+                          stroke-width="1.4"
+                          stroke-linejoin="round"
+                        />
+                      </svg>
+                    </button>
+                    <button
+                      type="button"
+                      class={`viewer-mode-btn ${marqueeMode() && !drawMode() ? 'active' : ''}`}
+                      onClick={() => toggleMarqueeMode()}
+                      aria-label="Chọn vùng nhiều box"
+                      aria-pressed={marqueeMode() && !drawMode()}
+                      title="Khoanh vùng chọn nhiều box (hoặc giữ Shift + kéo)"
+                      disabled={!canEditAnnotations() || isFrameLockedByJob()}
+                    >
+                      <svg viewBox="0 0 16 16" width="14" height="14" fill="none" aria-hidden="true">
+                        <path
+                          d="M2.5 4V2.5H4M7 2.5H9M12 2.5H13.5V4M13.5 7V9M13.5 12V13.5H12M9 13.5H7M4 13.5H2.5V12M2.5 9V7"
+                          stroke="currentColor"
+                          stroke-width="1.4"
+                          stroke-linecap="round"
+                          stroke-linejoin="round"
+                        />
+                      </svg>
+                    </button>
+                      <span class="viewer-rail-divider" aria-hidden="true" />
+                    <Show when={canDrawBox()}>
+                      <button
+                        type="button"
+                        class={`viewer-mode-btn ${drawMode() ? 'active' : ''}`}
+                        onClick={() => toggleDrawMode(true)}
+                        aria-label="Vẽ box"
+                        aria-pressed={drawMode()}
+                        disabled={isFrameLockedByJob()}
+                        title={`Chế độ vẽ box mới (${
+                          shortcuts().spaceToDraw && shortcuts().drawBox !== ' '
+                            ? `Space / ${formatShortcutKey(shortcuts().drawBox)}`
+                            : formatShortcutKey(shortcuts().drawBox)
+                        })`}
                       >
-                        <Show
-                          when={drawDraft()}
-                          fallback={<span>Click điểm đầu để vẽ · Giữ Space kéo ảnh · Esc thoát</span>}
-                        >
-                          <span>Di chuyển chuột và click điểm cuối · Chuột phải hoặc Esc hủy</span>
-                        </Show>
+                        <svg viewBox="0 0 16 16" width="14" height="14" fill="none" aria-hidden="true">
+                          <path
+                            d="M3.7 4.5h6.6a1.2 1.2 0 0 1 1.2 1.2v6.6a1.2 1.2 0 0 1-1.2 1.2H3.7a1.2 1.2 0 0 1-1.2-1.2V5.7a1.2 1.2 0 0 1 1.2-1.2Z"
+                            stroke="currentColor"
+                            stroke-width="1.4"
+                          />
+                          <path d="M12.5 1.5V5.5M10.5 3.5H14.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
+                        </svg>
+                      </button>
+                      <Show when={canEditMask()}>
+                      <button
+                        type="button"
+                        class={`viewer-mode-btn viewer-mask-brush-btn ${maskTool() === 'brush' ? 'active' : ''}`}
+                        onClick={() => toggleMaskTool('brush')}
+                        aria-label="Vẽ mask"
+                        aria-pressed={maskTool() === 'brush'}
+                        disabled={isFrameLockedByJob()}
+                        title="Vẽ / tô thêm mask (B)"
+                      >
+                        <svg viewBox="0 0 16 16" width="14" height="14" fill="none" aria-hidden="true">
+                          <path d="M11.8 2.2a1.7 1.7 0 0 1 2.4 2.4l-6.6 6.6-2.8.4.4-2.8 6.6-6.6Z" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round" />
+                          <path d="M2.5 13.5c1.1 0 2-.7 2-1.8 0-.8-.5-1.4-1.2-1.4s-1.2.6-1.2 1.4c0 .7-.4 1.3-1 1.8h1.4Z" stroke="currentColor" stroke-width="1.1" stroke-linejoin="round" />
+                        </svg>
+                      </button>
+                      <button
+                        type="button"
+                        class={`viewer-mode-btn viewer-mask-eraser-btn ${maskTool() === 'eraser' ? 'active' : ''}`}
+                        onClick={() => toggleMaskTool('eraser')}
+                        aria-label="Tẩy mask"
+                        aria-pressed={maskTool() === 'eraser'}
+                        disabled={isFrameLockedByJob()}
+                        title="Tẩy pixel trên mask đang chọn (E)"
+                      >
+                        <svg viewBox="0 0 16 16" width="14" height="14" fill="none" aria-hidden="true">
+                          <path d="M6.3 13.2 2.4 9.3a1.4 1.4 0 0 1 0-2l5.4-5.4a1.4 1.4 0 0 1 2 0l3.9 3.9a1.4 1.4 0 0 1 0 2l-4.5 4.5a1.4 1.4 0 0 1-1.9.9H14" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" />
+                          <path d="M5.4 5.4 10.6 10.6" stroke="currentColor" stroke-width="1.2" />
+                        </svg>
+                      </button>
+                      <button
+                        type="button"
+                        class={`viewer-mode-btn viewer-mask-poly-add-btn ${maskTool() === 'poly_add' ? 'active' : ''}`}
+                        onClick={() => toggleMaskTool('poly_add')}
+                        aria-label="Vẽ mask bằng polygon"
+                        aria-pressed={maskTool() === 'poly_add'}
+                        disabled={isFrameLockedByJob()}
+                        title="Vẽ / tô thêm mask bằng Polygon (P)"
+                      >
+                        <svg viewBox="0 0 18 18" width="15" height="15" fill="none" aria-hidden="true">
+                          <path d="M7.5 3 2.5 7l1.8 6.5h6.4l1.1-4" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" stroke-linecap="round" />
+                          <circle cx="13" cy="5.5" r="3.6" fill="currentColor" />
+                          <path d="M13 3.8v3.4M11.3 5.5h3.4" stroke="var(--bg-surface, #121824)" stroke-width="1.3" stroke-linecap="round" />
+                        </svg>
+                      </button>
+                      <button
+                        type="button"
+                        class={`viewer-mode-btn viewer-mask-poly-sub-btn ${maskTool() === 'poly_sub' ? 'active' : ''}`}
+                        onClick={() => toggleMaskTool('poly_sub')}
+                        aria-label="Trừ mask bằng polygon"
+                        aria-pressed={maskTool() === 'poly_sub'}
+                        disabled={isFrameLockedByJob()}
+                        title="Cắt / trừ vùng mask bằng Polygon (R hoặc Shift+P)"
+                      >
+                        <svg viewBox="0 0 18 18" width="15" height="15" fill="none" aria-hidden="true">
+                          <path d="M7.5 3 2.5 7l1.8 6.5h6.4l1.1-4" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" stroke-linecap="round" />
+                          <circle cx="13" cy="5.5" r="3.6" fill="currentColor" />
+                          <path d="M11.3 5.5h3.4" stroke="var(--bg-surface, #121824)" stroke-width="1.3" stroke-linecap="round" />
+                        </svg>
+                      </button>
                       </Show>
                     </Show>
                   </div>
+                </Show>
+                <div class="viewer-zoom-controls" role="group" aria-label="Thu phóng">
+                  <button
+                    type="button"
+                    class="viewer-tool-btn"
+                    onClick={() => zoomViewerBy(0.85)}
+                    aria-label="Thu nhỏ"
+                    title="Thu nhỏ"
+                  >
+                    <ViewerIcon name="zoomOut" />
+                  </button>
+                  <button
+                    type="button"
+                    class="viewer-tool-btn"
+                    onClick={() => zoomViewerBy(1.15)}
+                    aria-label="Phóng to"
+                    title="Phóng to"
+                  >
+                    <ViewerIcon name="zoomIn" />
+                  </button>
+                  <button
+                    type="button"
+                    class="viewer-fit-btn"
+                    aria-label="Vừa khung"
+                    onClick={resetViewerZoom}
+                    title="Vừa khung (double click trên ảnh)"
+                  >
+                    <ViewerIcon name="fit" />
+                  </button>
                 </div>
-              </Show>
+                <button
+                  ref={(el) => { colorBtnRef = el }}
+                  type="button"
+                  class={`box-color-btn ${colorPanelOpen() ? 'active' : ''} ${isColorAdjusted() ? 'is-adjusted' : ''}`}
+                  onClick={toggleColorPanel}
+                  title="Chỉnh độ sáng và độ tương phản ảnh"
+                  aria-pressed={colorPanelOpen()}
+                >
+                  <svg class="box-color-icon" viewBox="0 0 16 16" width="13" height="13" fill="none" aria-hidden="true">
+                    <circle cx="8" cy="8" r="3.2" stroke="currentColor" stroke-width="1.5" />
+                    <path d="M8 1.5v1.6M8 12.9v1.6M1.5 8h1.6M12.9 8h1.6M3.4 3.4l1.1 1.1M11.5 11.5l1.1 1.1M12.6 3.4l-1.1 1.1M4.5 11.5l-1.1 1.1" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
+                  </svg>
+                  <span class="sr-only">Ánh sáng</span>
+                </button>
+              </aside>
 
               <div class="viewer-stage-wrap">
                 <Show when={colorPanelOpen()}>
@@ -5960,52 +5715,6 @@ export default function ViewerPage(props) {
                           )
                         }}
                       </For>
-                    </div>
-                    <div class="color-settings-section">
-                      <span class="color-settings-section-title">Hiển thị (Appearance)</span>
-                      <div class="appearance-color-by" role="group" aria-label="Color by">
-                        {(['label', 'instance', 'group']).map((mode) => (
-                          <button
-                            type="button"
-                            class={appearanceSettings().colorBy === mode ? 'active' : ''}
-                            onClick={() => updateAppearanceSetting('colorBy', mode)}
-                          >
-                            {mode === 'label' ? 'Label' : mode === 'instance' ? 'Instance' : 'Group'}
-                          </button>
-                        ))}
-                      </div>
-                      <label class="color-slider-row">
-                        <span class="color-slider-label">Độ đậm nền</span>
-                        <input
-                          type="range"
-                          class="color-slider-input viewer-opacity-slider"
-                          min={0}
-                          max={100}
-                          step={1}
-                          value={appearanceSettings().opacity}
-                          style={{ '--slider-pct': `${appearanceSettings().opacity}%` }}
-                          onInput={(e) => updateAppearanceSetting('opacity', Number(e.currentTarget.value))}
-                          onDblClick={() => updateAppearanceSetting('opacity', DEFAULT_APPEARANCE_SETTINGS.opacity)}
-                          title="Độ đậm nền box & mask (Double click đặt lại)"
-                        />
-                        <span class="color-slider-value">{appearanceSettings().opacity}%</span>
-                      </label>
-                      <label class="color-slider-row">
-                        <span class="color-slider-label">Khi chọn</span>
-                        <input
-                          type="range"
-                          class="color-slider-input viewer-selected-opacity-slider"
-                          min={0}
-                          max={100}
-                          step={1}
-                          value={appearanceSettings().selectedOpacity}
-                          style={{ '--slider-pct': `${appearanceSettings().selectedOpacity}%` }}
-                          onInput={(e) => updateAppearanceSetting('selectedOpacity', Number(e.currentTarget.value))}
-                          onDblClick={() => updateAppearanceSetting('selectedOpacity', DEFAULT_APPEARANCE_SETTINGS.selectedOpacity)}
-                          title="Độ đậm nền khi chọn box/mask (Double click đặt lại)"
-                        />
-                        <span class="color-slider-value">{appearanceSettings().selectedOpacity}%</span>
-                      </label>
                     </div>
                   </div>
                 </Show>
@@ -6494,11 +6203,7 @@ export default function ViewerPage(props) {
                             : [24, 24 + idx() * 28]
                           const isResolved = Boolean(issue?.resolved)
                           const isOpen = () => activeIssueId() === issue.id
-                          const firstComment = Array.isArray(issue?.comments) && issue.comments.length > 0
-                            ? issue.comments[0]
-                            : null
-                          const author = issue?.owner?.username || firstComment?.owner?.username || 'Reviewer'
-                          const message = firstComment?.message || (isResolved ? 'Đã giải quyết' : 'Chưa có nội dung')
+                          const { author, message } = issueSummary(issue)
                           return (
                             <div
                               style={{
@@ -6708,18 +6413,7 @@ export default function ViewerPage(props) {
                                       suppressNextBoxClick = false
                                       return
                                     }
-                                    if (e.ctrlKey || e.metaKey || e.shiftKey) {
-                                      setSelectedBoxIndices((prev) =>
-                                        prev.includes(index())
-                                          ? prev.filter((i) => i !== index())
-                                          : [...prev, index()],
-                                      )
-                                    } else {
-                                      setSelectedBoxIndices((prev) =>
-                                        prev.length === 1 && prev[0] === index() ? [] : [index()],
-                                      )
-                                    }
-                                    setCopyNotice(null)
+                                    selectObject(e, index())
                                   }}
                                 />
                                 <Show when={isSelected()}>
@@ -7043,63 +6737,547 @@ export default function ViewerPage(props) {
                 </svg>
               </Show>
 
-              <div class="viewer-meta">
-                <div class="viewer-meta-content">
-                  <input
-                    ref={searchInput}
-                    type="text"
-                    value={searchQuery()}
-                    onInput={(e) => {
-                      const query = e.target.value.trim()
-                      setSearchQuery(query)
-                      if (!query) return
-
-                      const displayList = viewerImages()
-                      const currentAnns = viewerAnnotations()
-                      let foundIndex = -1
-
-                      const isNumeric = /^\d+$/.test(query)
-                      if (isNumeric) {
-                        foundIndex = displayList.findIndex(item => String(item.frameId) === query)
-                        const foundKey = Object.keys(currentAnns.images).find((k) => {
-                          const ann = currentAnns.images[k]
-                          return ann && ann.id !== null && ann.id.toString() === query
-                        })
-
-                        if (foundKey && foundIndex < 0) {
-                          const cleanKey = foundKey.toLowerCase().split('/').pop()
-                          foundIndex = displayList.findIndex((item) => {
-                            const imgName = item.name.toLowerCase()
-                            return imgName === foundKey.toLowerCase() || imgName.endsWith(cleanKey)
-                          })
-                        }
-                      }
-
-                      if (foundIndex === -1) {
-                        foundIndex = displayList.findIndex((item) =>
-                          item.name.toLowerCase().includes(query.toLowerCase()),
-                        )
-                      }
-
-                      if (foundIndex !== -1 && foundIndex !== viewerIndex()) {
-                        setViewerIndex(foundIndex)
-                      }
-                    }}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' || e.key === 'Escape') {
-                        e.target.blur()
-                      }
-                    }}
-                    onFocus={() => setSearchQuery('')}
-                    onBlur={() => {
-                      setSearchQuery('')
-                    }}
-                    class="viewer-search-input"
-                    aria-label="Tìm kiếm ảnh theo tên hoặc ID annotation"
-                    placeholder="Dán hoặc nhập tên ảnh để tìm..."
-                    title="Tìm kiếm tên ảnh"
-                  />
+              <aside class="viewer-inspector" classList={{ 'is-issues': inspectorTab() === 'issues' }} id="viewer-inspector" hidden={!inspectorOpen()} aria-label="Bảng đối tượng">
+                <div class="viewer-tabs" role="group" aria-label="Bảng đối tượng">
+                  <button type="button" class="viewer-objects-tab" aria-pressed={inspectorTab() === 'objects'}
+                    onClick={() => setInspectorTab('objects')}>Đối tượng</button>
+                  <button type="button" class="viewer-labels-tab" aria-pressed={inspectorTab() === 'labels'}
+                    onClick={() => setInspectorTab('labels')}>Nhãn</button>
+                  <button type="button" class="viewer-issues-tab" aria-pressed={inspectorTab() === 'issues'}
+                    onClick={() => setInspectorTab('issues')}>Issues</button>
+                  <Show when={inspectorTab() === 'issues'}>
+                    <button type="button" class="viewer-issue-collapse" title="Thu gọn bảng đối tượng"
+                      aria-label="Thu gọn bảng đối tượng" onClick={() => setInspectorOpen(false)}>
+                      <ViewerIcon name="collapse" />
+                    </button>
+                  </Show>
                 </div>
+
+                <Show when={inspectorTab() === 'issues'}>
+                  <div class="viewer-issue-controls" role="group" aria-label="Điều hướng Issue">
+                    <span class="viewer-issue-count" aria-live="polite"><span>Số mục:</span> {currentFrameIssues().length}</span>
+                    <button type="button" class="viewer-issue-prev" title="Frame có issue trước đó"
+                      aria-label="Frame có issue trước đó" disabled={!hasPreviousIssue()} onClick={() => jumpToIssueFrame('prev')}>
+                      <ViewerIcon name="previous" />
+                    </button>
+                    <button type="button" class="viewer-issue-next" title="Frame có issue tiếp theo"
+                      aria-label="Frame có issue tiếp theo" disabled={!hasNextIssue()} onClick={() => jumpToIssueFrame('next')}>
+                      <ViewerIcon name="next" />
+                    </button>
+                    <button type="button" class="viewer-issue-visibility" aria-pressed={showIssues()}
+                      aria-label={showIssues() ? 'Ẩn ghim issue trên ảnh' : 'Hiện ghim issue trên ảnh'}
+                      title={showIssues() ? 'Ẩn ghim issue trên ảnh' : 'Hiện ghim issue trên ảnh'}
+                      onClick={() => updateIssueVisibility(!showIssues())}>
+                      <ViewerIcon name={showIssues() ? 'visible' : 'hidden'} />
+                    </button>
+                    <button type="button" class="viewer-issue-resolved" aria-pressed={hideResolvedIssues()}
+                      aria-label={hideResolvedIssues() ? 'Hiện issue đã giải quyết' : 'Ẩn issue đã giải quyết'}
+                      title={hideResolvedIssues() ? 'Hiện issue đã giải quyết' : 'Ẩn issue đã giải quyết'}
+                      onClick={() => {
+                        setHideResolvedIssues((hidden) => !hidden)
+                        if (!currentFrameIssues().some((issue) => issue.id === activeIssueId())) setActiveIssueId(null)
+                      }}>
+                      <ViewerIcon name={hideResolvedIssues() ? 'resolvedHidden' : 'resolved'} />
+                    </button>
+                  </div>
+                </Show>
+
+                <div class="viewer-inspector-body">
+                  <Show when={canEditAnnotations() && (showBoxes() || copiedBoxes().length > 0)}>
+                    <div class="viewer-tool-settings" hidden={inspectorTab() === 'issues'}>
+                      <Show when={canDrawBox()}>
+                        <label class="viewer-label-picker" title="Nhãn sẽ dùng khi vẽ box mới">
+                          <span>Nhãn vẽ</span>
+                          <span
+                            class="viewer-label-dot"
+                            style={{ background: activeLabelOption()?.color || '#3b82f6' }}
+                            aria-hidden="true"
+                          />
+                          <select
+                            class="viewer-label-select"
+                            disabled={isFrameLockedByJob()}
+                            value={activeLabelOption()?.name || ''}
+                            onChange={(e) => {
+                              handleSelectDrawLabel(e.currentTarget.value)
+                              e.currentTarget.blur()
+                              viewerStage?.focus()
+                            }}
+                            aria-label="Chọn nhãn vẽ box"
+                          >
+                            <For each={labelOptions()}>
+                              {(opt) => <option value={opt.name}>{opt.name}</option>}
+                            </For>
+                          </select>
+                        </label>
+                      </Show>
+                      <Show when={maskTool()}>
+                        <div class="viewer-brush-controls" title="Điều chỉnh kích thước và hình dạng cọ ([ / ])">
+                          <input
+                            type="range"
+                            class="viewer-brush-slider"
+                            min="1"
+                            max="100"
+                            value={brushSize()}
+                            onInput={(e) => setBrushSize(Number(e.currentTarget.value))}
+                            aria-label="Cỡ cọ mask"
+                          />
+                          <span class="viewer-brush-size">{brushSize()}px</span>
+                          <button
+                            type="button"
+                            class={`viewer-brush-shape-btn ${brushShape() === 'circle' ? 'active' : ''}`}
+                            onClick={() => setBrushShape('circle')}
+                            title="Cọ tròn"
+                            aria-label="Cọ tròn"
+                          >
+                            ●
+                          </button>
+                          <button
+                            type="button"
+                            class={`viewer-brush-shape-btn ${brushShape() === 'square' ? 'active' : ''}`}
+                            onClick={() => setBrushShape('square')}
+                            title="Cọ vuông"
+                            aria-label="Cọ vuông"
+                          >
+                            ■
+                          </button>
+                          <div class="viewer-overlap-mode-group" role="group" aria-label="Chế độ tách mask">
+                            <button
+                              type="button"
+                              class={`viewer-overlap-mode-btn ${maskOverlapSettings().mode === 'off' ? 'active' : ''}`}
+                              onClick={() => updateMaskOverlapSettings({ mode: 'off' })}
+                              title="Vẽ tự do, cho phép đè lên mask khác"
+                            >
+                              Tắt
+                            </button>
+                            <button
+                              type="button"
+                              class={`viewer-overlap-mode-btn ${maskOverlapSettings().mode === 'clip_new' ? 'active' : ''}`}
+                              onClick={() => updateMaskOverlapSettings({ mode: 'clip_new' })}
+                              title="Tách biên: tự bỏ pixel trùng khỏi nét mới, giữ nguyên mask cũ"
+                            >
+                              Tách biên
+                            </button>
+                            <button
+                              type="button"
+                              class={`viewer-overlap-mode-btn is-cut ${maskOverlapSettings().mode === 'cut_others' ? 'active' : ''}`}
+                              onClick={() => updateMaskOverlapSettings({ mode: 'cut_others' })}
+                              title="Ghi đè: tự cắt pixel trùng khỏi mask cũ (vẫn tôn trọng whitelist & ngưỡng bảo vệ)"
+                            >
+                              Ghi đè
+                            </button>
+                          </div>
+                          <button
+                            type="button"
+                            class={`viewer-brush-shape-btn ${maskRulesOpen() ? 'active' : ''}`}
+                            aria-expanded={maskRulesOpen()}
+                            onClick={() => setMaskRulesOpen((v) => !v)}
+                            title="Thiết lập cặp nhãn được phép chồng lấn & ngưỡng bảo vệ"
+                          >
+                            Quy tắc
+                          </button>
+                        </div>
+                      </Show>
+                    </div>
+                  </Show>
+
+                  <div class="viewer-object-header" hidden={inspectorTab() !== 'objects'}>
+                    <span class="viewer-item-count"><span>Đối tượng</span> · {currentBoxes().length}</span>
+                    <Show when={canEditAnnotations() && (showBoxes() || copiedBoxes().length > 0)}>
+                      <div class="viewer-annot-group">
+                        <Show when={canCopyBox() && showBoxes()}>
+                          <button
+                            type="button"
+                            class={`box-copy-btn ${copyDialogOpen() ? 'active' : ''}`}
+                            disabled={isFrameLockedByJob() || selectedBoxes().length === 0 || remainingFramesCount() <= 0 || editBusy()}
+                            onClick={openCopyDialog}
+                            aria-label={selectedBoxes().length > 1 ? `Copy liên tiếp ${selectedBoxes().length} box` : 'Copy liên tiếp'}
+                            title={
+                              selectedBoxes().length === 0
+                                ? `Click chọn 1 hoặc nhiều box trên ảnh trước khi copy (${formatShortcutKey(shortcuts().copyConsecutive)})`
+                                : remainingFramesCount() <= 0
+                                  ? 'Đang ở frame cuối cùng trong danh sách'
+                                  : selectedBoxes().length > 1
+                                    ? `Copy ${selectedBoxes().length} box đang chọn sang nhiều frame kế tiếp (${formatShortcutKey(shortcuts().copyConsecutive)})`
+                                    : `Copy box đang chọn sang nhiều frame kế tiếp (${formatShortcutKey(shortcuts().copyConsecutive)})`
+                            }
+                          >
+                            <svg viewBox="0 0 16 16" width="14" height="14" fill="none" aria-hidden="true">
+                              <path
+                                d="M3.7 4.5h5.6a1.2 1.2 0 0 1 1.2 1.2v5.6a1.2 1.2 0 0 1-1.2 1.2H3.7a1.2 1.2 0 0 1-1.2-1.2V5.7a1.2 1.2 0 0 1 1.2-1.2Z"
+                                stroke="currentColor"
+                                stroke-width="1.4"
+                              />
+                              <path d="M5.5 4.5V3a1 1 0 0 1 1-1h6.5a1 1 0 0 1 1 1v6.5a1 1 0 0 1-1 1h-1.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
+                            </svg>
+                          </button>
+                          <button
+                            type="button"
+                            class="box-remember-btn"
+                            disabled={isFrameLockedByJob() || selectedBoxes().length === 0 || editBusy()}
+                            onClick={handleRememberBox}
+                            aria-label={selectedBoxes().length > 1 ? `Ghi nhớ ${selectedBoxes().length} box` : 'Ghi nhớ box'}
+                            title={
+                              selectedBoxes().length === 0
+                                ? `Click chọn 1 hoặc nhiều box trên ảnh để ghi nhớ (${formatShortcutKey(shortcuts().rememberBox)})`
+                                : selectedBoxes().length > 1
+                                  ? `Ghi nhớ ${selectedBoxes().length} box đang chọn để dán thủ công sang các ảnh bất kỳ (${formatShortcutKey(shortcuts().rememberBox)})`
+                                  : `Ghi nhớ box đang chọn để dán thủ công sang các ảnh bất kỳ (${formatShortcutKey(shortcuts().rememberBox)})`
+                            }
+                          >
+                            <svg viewBox="0 0 16 16" width="14" height="14" fill="none" aria-hidden="true">
+                              <path
+                                d="M4 2.5h8a1 1 0 0 1 1 1v10.5l-5-3-5 3V3.5a1 1 0 0 1 1-1Z"
+                                stroke="currentColor"
+                                stroke-width="1.4"
+                                stroke-linejoin="round"
+                              />
+                            </svg>
+                          </button>
+                        </Show>
+                        <Show when={canDeleteBox() && showBoxes()}>
+                          <button
+                            type="button"
+                            class="box-delete-btn"
+                            disabled={
+                              isFrameLockedByJob() ||
+                              selectedBoxes().length === 0 ||
+                              editBusy()
+                            }
+                            onClick={() => void handleDeleteSelectedBoxes()}
+                            aria-label={selectedBoxes().length > 1 ? `Xóa ${selectedBoxes().length} box` : 'Xóa box'}
+                            title={
+                              selectedBoxes().length === 0
+                                ? `Click chọn 1 hoặc nhiều box trên ảnh để xóa (${formatShortcutKey(shortcuts().deleteBox)})`
+                                : selectedBoxes().length > 1
+                                  ? `Xóa ${selectedBoxes().length} box đang chọn trên CVAT (${formatShortcutKey(shortcuts().deleteBox)})`
+                                  : `Xóa box đang chọn trên CVAT (${formatShortcutKey(shortcuts().deleteBox)})`
+                            }
+                          >
+                            <svg viewBox="0 0 16 16" width="14" height="14" fill="none" aria-hidden="true">
+                              <path
+                                d="M3 4.5h10M6 4.5V3a.8.8 0 0 1 .8-.8h2.4a.8.8 0 0 1 .8.8v1.5M5 4.5l.6 8.2a1 1 0 0 0 1 .9h2.8a1 1 0 0 0 1-.9L11 4.5"
+                                stroke="currentColor"
+                                stroke-width="1.4"
+                                stroke-linecap="round"
+                                stroke-linejoin="round"
+                              />
+                            </svg>
+                          </button>
+                        </Show>
+                        <Show when={canResizeBox() && showBoxes() && selectedBoxes().length === 1 && selectedBox() && labelOptions().length > 0}>
+                          <select
+                            class="box-label-change-select"
+                            aria-label="Đổi nhãn box đang chọn"
+                            title="Đổi nhãn box đang chọn (hoặc nhấn phím 1-9)"
+                            disabled={isFrameLockedByJob() || editBusy()}
+                            value={String(selectedBox()?.labelId ?? selectedBox()?.label ?? '')}
+                            onChange={(e) => {
+                              const val = e.currentTarget.value
+                              const nextOpt = labelOptions().find((opt) => String(opt.id) === val || opt.name === val)
+                              if (nextOpt && selectedBox()) {
+                                void handleChangeBoxLabel(selectedBox(), nextOpt)
+                              }
+                              e.currentTarget.blur()
+                              viewerStage?.focus()
+                            }}
+                          >
+                            <For each={labelOptions()}>
+                              {(opt) => <option value={String(opt.id ?? opt.name)}>{opt.name}</option>}
+                            </For>
+                          </select>
+                        </Show>
+                        <Show when={showBoxes() && hiddenBoxesCount() > 0}>
+                          <button
+                            type="button"
+                            class="box-unhide-btn"
+                            onClick={() => unhideCurrentFrameBoxes()}
+                            title={`Hiện lại tất cả box đang ẩn trên frame này (${formatShortcutKey(shortcuts().toggleAllBoxes)})`}
+                          >
+                            {`Hiện ${hiddenBoxesCount()} box ẩn (${formatShortcutKey(shortcuts().toggleAllBoxes)})`}
+                          </button>
+                        </Show>
+                        <Show when={canCopyBox() && copiedBoxes().length > 0}>
+                          <div class="box-paste-group">
+                            <button
+                              type="button"
+                              class="box-paste-btn"
+                              disabled={isFrameLockedByJob() || editBusy()}
+                              onClick={handlePasteBox}
+                              aria-label={
+                                editBusy()
+                                  ? 'Đang xử lý…'
+                                  : copiedBoxes().length === 1
+                                    ? `Dán "${copiedBoxes()[0].label}"`
+                                    : `Dán ${copiedBoxes().length} box`
+                              }
+                              title={
+                                copiedBoxes().length === 1
+                                  ? `Dán "${copiedBoxes()[0].label}" vào ảnh đang xem (Ctrl+V)`
+                                  : `Dán ${copiedBoxes().length} box vào ảnh đang xem (Ctrl+V)`
+                              }
+                            >
+                              <svg viewBox="0 0 16 16" width="14" height="14" fill="none" aria-hidden="true">
+                                <path d="M6 2.5h4v2H6z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" />
+                                <path d="M6 3.5H4a1 1 0 0 0-1 1v9a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1v-9a1 1 0 0 0-1-1h-2" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" />
+                              </svg>
+                              <Show when={copiedBoxes().length > 1}>
+                                <span class="box-paste-count">{copiedBoxes().length}</span>
+                              </Show>
+                            </button>
+                            <button
+                              type="button"
+                              class="box-paste-clear"
+                              disabled={editBusy()}
+                              onClick={() => setCopiedBoxes([])}
+                              title="Bỏ ghi nhớ box"
+                              aria-label="Bỏ ghi nhớ box"
+                            >
+                              ×
+                            </button>
+                          </div>
+                        </Show>
+                      </div>
+                    </Show>
+                  </div>
+                  <div class="viewer-object-list" hidden={inspectorTab() !== 'objects'}>
+                    <Show when={inspectorOpen() && inspectorTab() === 'objects'}>
+                      <For each={currentBoxes()} fallback={<p class="viewer-empty">Ảnh này chưa có đối tượng.</p>}>
+                        {(box, index) => {
+                          let row
+                          const hidden = () => isBoxHidden(box)
+                          const selected = () => selectedBoxIndices().includes(index())
+                          const filtered = () => hiddenLabels().has(box.label)
+                          const canSelect = () => showBoxes() && canEditAnnotations() && !isFrameLockedByJob()
+                            && !drawMode() && !maskTool() && !hidden()
+                          createEffect(() => {
+                            if (primarySelectedBoxIndex() === index()) row?.scrollIntoView?.({ block: 'nearest' })
+                          })
+                          return (
+                            <div ref={row} class="viewer-object" style={{ '--object-color': getShapeDisplayColor(box, index()) }}
+                              classList={{ 'is-hidden': hidden(), 'is-selected': selected(), 'is-hovered': hoveredBoxIndex() === index() }}>
+                              <button type="button" class="viewer-object-select" aria-pressed={selected()}
+                                disabled={!canSelect()} onClick={(event) => selectObject(event, index())}>
+                                <span class="viewer-object-id" title={box.localId || undefined}>
+                                  {box.localId && box.serverShapeId == null ? `*${box.localId.split('-').pop()}` : `#${box.serverShapeId ?? index() + 1}`}
+                                </span>
+                                <span class="viewer-object-label" title={box.label}>{box.label}</span>
+                                <span class="viewer-object-type">{box.shapeType === 'mask' ? 'Mask' : 'Box'}</span>
+                                <span class="viewer-object-size">
+                                  {Math.round(box.xbr - box.xtl)} × {Math.round(box.ybr - box.ytl)} px
+                                </span>
+                              </button>
+                              <Show when={showBoxes()}>
+                                <button type="button" class="viewer-object-visibility"
+                                  title={filtered() ? 'Nhãn đang ẩn' : hidden() ? 'Hiện đối tượng' : 'Ẩn đối tượng'}
+                                  aria-label={hidden() ? 'Hiện đối tượng' : 'Ẩn đối tượng'}
+                                  disabled={filtered() || isMaskPainting() || maskPolyPoints().length > 0}
+                                  onClick={() => hidden() ? clearFrameHiddenBoxes(currentImageKey(), [box]) : hideBox(box)}>
+                                  <ViewerIcon name={hidden() ? 'hidden' : 'visible'} />
+                                </button>
+                              </Show>
+                            </div>
+                          )
+                        }}
+                      </For>
+                    </Show>
+                  </div>
+
+                  <div class="viewer-labels-list" hidden={inspectorTab() !== 'labels'}>
+                    <Show when={filterableLabels().length > 0} fallback={<p class="viewer-empty">Không có nhãn.</p>}>
+                      <div class="viewer-label-filter-group" role="group" aria-label="Lọc ẩn nhanh theo nhãn">
+                        <For each={filterableLabels()}>
+                          {(item) => {
+                            const isHidden = () => hiddenLabels().has(item.name)
+                            return (
+                              <button
+                                type="button"
+                                class={`viewer-label-filter-chip ${isHidden() ? 'is-hidden' : ''}`}
+                                aria-pressed={isHidden()}
+                                aria-label={`${isHidden() ? 'Hiện' : 'Ẩn'} nhãn ${item.name}`}
+                                disabled={!showBoxes()}
+                                title={`${isHidden() ? 'Bấm để hiện lại' : 'Bấm để ẩn nhanh'} nhãn "${item.name}"`}
+                                onClick={() => toggleLabelFilter(item.name)}
+                              >
+                                <span
+                                  class="viewer-label-filter-dot"
+                                  style={{ background: item.color }}
+                                  aria-hidden="true"
+                                />
+                                <span class="viewer-label-filter-name">{item.name}</span>
+                                <Show when={item.count > 0}>
+                                  <span class="viewer-label-filter-count">{item.count}</span>
+                                </Show>
+                                <Show when={showBoxes()}>
+                                  <ViewerIcon name={isHidden() ? 'hidden' : 'visible'} />
+                                </Show>
+                              </button>
+                            )
+                          }}
+                        </For>
+                        <Show when={hiddenLabels().size > 0}>
+                          <button
+                            type="button"
+                            class="viewer-label-filter-reset"
+                            onClick={() => clearLabelFilters()}
+                            title="Hiện lại tất cả nhãn đang ẩn"
+                            aria-label="Hiện tất cả nhãn"
+                          >
+                            Hiện hết
+                          </button>
+                        </Show>
+                      </div>
+                    </Show>
+                  </div>
+
+                  <div class="viewer-issue-list" hidden={inspectorTab() !== 'issues'}>
+                    <For each={currentFrameIssues()}>
+                      {(issue) => {
+                        const { author, message } = issueSummary(issue)
+                        return (
+                          <button type="button" class="viewer-issue-row" disabled={!showIssues()}
+                            aria-pressed={showIssues() && activeIssueId() === issue.id}
+                            onClick={() => setActiveIssueId((id) => id === issue.id ? null : issue.id)}>
+                            <strong>#{issue.id} · {issue.resolved ? 'Resolved' : 'Open'}</strong>
+                            <span>{author}</span>
+                            <span>{message}</span>
+                          </button>
+                        )
+                      }}
+                    </For>
+                  </div>
+                </div>
+
+                <details class="viewer-appearance" open>
+                  <summary>Hiển thị</summary>
+                  <div class="color-settings-section">
+                    <span>Phân màu theo</span>
+                    <div class="appearance-color-by" role="group" aria-label="Color by">
+                      {(['label', 'instance', 'group']).map((mode) => (
+                        <button
+                          type="button"
+                          class={appearanceSettings().colorBy === mode ? 'active' : ''}
+                          onClick={() => updateAppearanceSetting('colorBy', mode)}
+                        >
+                          {mode === 'label' ? 'Label' : mode === 'instance' ? 'Instance' : 'Group'}
+                        </button>
+                      ))}
+                    </div>
+                    <label class="color-slider-row">
+                      <span class="color-slider-label">Độ đậm nền</span>
+                      <input
+                        type="range"
+                        class="color-slider-input viewer-opacity-slider"
+                        min={0}
+                        max={100}
+                        step={1}
+                        value={appearanceSettings().opacity}
+                        style={{ '--slider-pct': `${appearanceSettings().opacity}%` }}
+                        onInput={(e) => updateAppearanceSetting('opacity', Number(e.currentTarget.value))}
+                        onDblClick={() => updateAppearanceSetting('opacity', DEFAULT_APPEARANCE_SETTINGS.opacity)}
+                        title="Độ đậm nền box & mask (Double click đặt lại)"
+                      />
+                      <span class="color-slider-value">{appearanceSettings().opacity}%</span>
+                    </label>
+                    <label class="color-slider-row">
+                      <span class="color-slider-label">Khi chọn</span>
+                      <input
+                        type="range"
+                        class="color-slider-input viewer-selected-opacity-slider"
+                        min={0}
+                        max={100}
+                        step={1}
+                        value={appearanceSettings().selectedOpacity}
+                        style={{ '--slider-pct': `${appearanceSettings().selectedOpacity}%` }}
+                        onInput={(e) => updateAppearanceSetting('selectedOpacity', Number(e.currentTarget.value))}
+                        onDblClick={() => updateAppearanceSetting('selectedOpacity', DEFAULT_APPEARANCE_SETTINGS.selectedOpacity)}
+                        title="Độ đậm nền khi chọn box/mask (Double click đặt lại)"
+                      />
+                      <span class="color-slider-value">{appearanceSettings().selectedOpacity}%</span>
+                    </label>
+                  </div>
+                </details>
+              </aside>
+
+              <div class="viewer-meta">
+                <span
+                  class={`viewer-load-status viewer-load-status-${imageLoadState()}`}
+                  role="status"
+                  aria-live="polite"
+                >
+                  <span class="viewer-status-dot" aria-hidden="true" />
+                  {imageLoadState() === 'ready' ? 'Sẵn sàng' : 'Đang tải ảnh…'}
+                </span>
+                <strong class="viewer-frame-title">Frame {displayedFrameName()}</strong>
+                <Show when={isFrameLockedByJob() && workingJob()}>
+                  <span class="viewer-job-locked-badge" role="status">
+                    {`Khóa · Ngoài Job #${workingJob().id}`}
+                  </span>
+                </Show>
+                <Show when={maskTool() && !editBusy()}>
+                  <div class="viewer-annot-hint">
+                    {maskTool().startsWith('poly_')
+                      ? 'Click để thêm điểm · Enter khép vùng · Esc hủy'
+                      : '[ ] đổi cỡ cọ · Alt+Q đổi hình cọ · N hoàn tất'}
+                  </div>
+                </Show>
+                <Show when={canEditAnnotations() && showBoxes() && (!maskTool() || editBusy())}>
+                  <div class="viewer-annot-hint">
+                    <Show
+                      when={!editBusy()}
+                      fallback={<span class="viewer-annot-syncing">Đang đồng bộ CVAT…</span>}
+                    >
+                      <Show
+                        when={drawMode()}
+                        fallback={
+                          <Show
+                            when={selectedBoxes().length > 0}
+                            fallback={
+                              <Show
+                                when={marqueeMode()}
+                                fallback={
+                                  <span>
+                                    {`Kéo ảnh tự do · Shift+kéo hoặc nút Khoanh vùng chọn nhiều box · ${
+                                      shortcuts().spaceToDraw && shortcuts().drawBox !== ' '
+                                        ? `Space / ${formatShortcutKey(shortcuts().drawBox)}`
+                                        : formatShortcutKey(shortcuts().drawBox)
+                                    } vẽ · ${formatShortcutKey(shortcuts().deleteBox)} xóa`}
+                                  </span>
+                                }
+                              >
+                                <span>Khoanh vùng chọn nhiều box · Giữ Ctrl/Shift chọn thêm · Esc thoát</span>
+                              </Show>
+                            }
+                          >
+                            <Show
+                              when={selectedBoxes().length === 1 && selectedBox()}
+                              fallback={<span>{`Đã chọn ${selectedBoxes().length} box · Ctrl+A chọn hết · Ctrl/Shift+kéo chọn thêm`}</span>}
+                            >
+                              <span>
+                                {selectedBox().label} · {Math.round(selectedBox().xbr - selectedBox().xtl)}×{Math.round(selectedBox().ybr - selectedBox().ytl)}px
+                              </span>
+                            </Show>
+                          </Show>
+                        }
+                      >
+                        <Show
+                          when={drawDraft()}
+                          fallback={<span>Click điểm đầu để vẽ · Giữ Space kéo ảnh · Esc thoát</span>}
+                        >
+                          <span>Di chuyển chuột và click điểm cuối · Chuột phải hoặc Esc hủy</span>
+                        </Show>
+                      </Show>
+                    </Show>
+                  </div>
+                </Show>
+                <button
+                  type="button"
+                  class="viewer-zoom-value"
+                  onClick={resetViewerZoom}
+                  title="Đưa ảnh về vừa khung"
+                  aria-label="Đưa ảnh về vừa khung"
+                >
+                  {Math.round(viewerTx().scale * 100)}%
+                </button>
               </div>
             </>
           )}

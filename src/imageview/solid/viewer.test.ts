@@ -1435,7 +1435,10 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
 
     // Hide 'car' again and click .box-unhide-btn -> restores all hidden boxes
     stage.dispatchEvent(new MouseEvent('mousemove', { clientX: 25, clientY: 25, bubbles: true, composed: true }));
-    await flush();
+    // Repeated pointer moves are sampled on the next animation frame.
+    await vi.waitFor(() => {
+      expect(shadow.querySelector('.viewer-object.is-hovered .viewer-object-label')?.textContent).toBe('car');
+    });
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'h', bubbles: true, composed: true }));
     await flush();
     expect(shadow.querySelectorAll('svg rect:not(.resize-handle)').length).toBe(1);
@@ -1654,6 +1657,35 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
     expect(shadow.querySelectorAll('svg rect:not(.resize-handle)').length).toBe(2);
     expect(Array.from(shadow.querySelectorAll('svg text')).map((el) => el.textContent)).toEqual(['car', 'person']);
     expect(shadow.querySelector('.box-unhide-btn')).toBeNull();
+  });
+
+  it('scrubs by display index and keeps the frame slider in sync with previous/next navigation', async () => {
+    const { source } = createMockSource(3);
+    source.onIndexChange = vi.fn();
+    handle = mountViewer(host, source);
+    await flush();
+
+    const shadow = host.shadowRoot!;
+    const slider = shadow.querySelector<HTMLInputElement>('.viewer-frame-slider')!;
+    const previous = shadow.querySelector<HTMLButtonElement>('[aria-label="Ảnh trước"]')!;
+    const next = shadow.querySelector<HTMLButtonElement>('[aria-label="Ảnh tiếp theo"]')!;
+    expect(slider.type).toBe('range');
+    expect([slider.min, slider.max, slider.value]).toEqual(['0', '2', '0']);
+
+    slider.value = '2';
+    slider.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+    await flush();
+    expect(source.onIndexChange).toHaveBeenLastCalledWith(2);
+    expect(source.getImage).toHaveBeenCalledWith('2', expect.objectContaining({ priority: true }));
+    expect(next.disabled).toBe(true);
+
+    previous.click();
+    await flush();
+    expect(slider.value).toBe('1');
+    expect(next.disabled).toBe(false);
+    next.click();
+    await flush();
+    expect(slider.value).toBe('2');
   });
 
   it('toggles server sort order, keeps active image selected, and restores source order', async () => {
@@ -2818,6 +2850,163 @@ describe('ImageView draw, delete, and undo/redo interactions', () => {
     expect(deleteBtn.querySelector('svg')).not.toBeNull();
     // Redundant "Nhãn vẽ:" prefix removed from label picker
     expect(shadow.querySelector('.viewer-label-picker')?.textContent?.trim()).not.toContain('Nhãn vẽ:');
+  });
+
+  it('shares selection between the canvas and object inspector and preserves it when collapsed', async () => {
+    const { source } = createMockSource();
+    handle = mountViewer(host, source);
+    await flush();
+
+    const shadow = host.shadowRoot!;
+    const stage = mockStageBounds(shadow);
+    const button = (selector: string) => shadow.querySelector<HTMLButtonElement>(selector)!;
+    button('.box-toggle-btn').click();
+    await flush();
+    expect(shadow.querySelector('.viewer-rail .viewer-mode-btn[aria-label="Vẽ box"]')).not.toBeNull();
+    const inspector = shadow.querySelector<HTMLElement>('.viewer-inspector')!;
+    const toggle = button('.viewer-inspector-toggle');
+    const object = () => button('.viewer-inspector .viewer-object-select');
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    expect(object().getAttribute('aria-pressed')).toBe('false');
+
+    const box = stage.querySelector('svg.viewer-annotations rect')!;
+    box.dispatchEvent(new MouseEvent('click', { bubbles: true, composed: true }));
+    await flush();
+    expect(object().getAttribute('aria-pressed')).toBe('true');
+    toggle.click();
+    await flush();
+    expect(inspector.hidden).toBe(true);
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    expect(shadow.querySelector('.viewer-stage')).toBe(stage);
+    toggle.click();
+    await flush();
+    expect(inspector.hidden).toBe(false);
+    expect(object().getAttribute('aria-pressed')).toBe('true');
+
+    box.dispatchEvent(new MouseEvent('click', { bubbles: true, composed: true }));
+    await flush();
+    expect(button('.box-delete-btn').disabled).toBe(true);
+    object().click();
+    await flush();
+    expect(button('.box-delete-btn').disabled).toBe(false);
+    expect(stage.querySelector('.resize-handle')).not.toBeNull();
+    expect(handle.getEditState?.()?.count).toBe(0);
+  });
+
+  it('shows the empty Issues controls instead of the drawing settings and restores the chosen tab', async () => {
+    const { source } = createMockSource();
+    handle = mountViewer(host, source, (text: string) => translate(text, 'en'));
+    await flush();
+    const root = host.shadowRoot!;
+    const button = (cls: string) => root.querySelector<HTMLButtonElement>(cls)!;
+    button('.box-toggle-btn').click();
+    button('.viewer-issues-tab').click();
+    await flush();
+    expect(root.querySelector('.viewer-issue-count')?.textContent).toBe('Items: 0');
+    expect(root.querySelector('.viewer-issue-list')?.textContent).toBe('');
+    expect(root.querySelector<HTMLElement>('.viewer-tool-settings')?.hidden).toBe(true);
+    expect(button('.viewer-issue-prev').disabled).toBe(true);
+    expect(button('.viewer-issue-next').disabled).toBe(true);
+    button('.viewer-issue-collapse').click();
+    expect(button('.viewer-inspector-toggle').hidden).toBe(false);
+    button('.viewer-inspector-toggle').click();
+    expect(button('.viewer-issues-tab').getAttribute('aria-pressed')).toBe('true');
+    button('.viewer-objects-tab').click();
+    expect(root.querySelector<HTMLElement>('.viewer-tool-settings')?.hidden).toBe(false);
+  });
+
+  it('filters resolved issues in both the list and pins, skipping resolved-only frames during navigation', async () => {
+    const { source } = createMockSource(3);
+    const viewer = mountViewer(host, source);
+    handle = viewer;
+    viewer.setIssues(new Map([
+      ['0', [{ id: 1, resolved: false }, { id: 2, resolved: true }]],
+      ['1', [{ id: 3, resolved: true }]],
+      ['2', [{ id: 4, resolved: false }]],
+    ]));
+    await flush();
+    const root = host.shadowRoot!;
+    const button = (cls: string) => root.querySelector<HTMLButtonElement>(cls)!;
+    button('.viewer-issues-tab').click();
+    expect(root.querySelectorAll('.viewer-issue-row')).toHaveLength(2);
+    expect(button('.viewer-issue-prev').disabled).toBe(true);
+    button('.viewer-issue-resolved').click();
+    expect(root.querySelectorAll('.viewer-issue-row')).toHaveLength(1);
+    expect(root.querySelectorAll('.viewer-issues-overlay button')).toHaveLength(1);
+    button('.viewer-issue-visibility').click();
+    expect(button('.viewer-issues-btn').getAttribute('aria-pressed')).toBe('false');
+    expect(root.querySelector('.viewer-issues-overlay')).toBeNull();
+    button('.viewer-issue-next').click();
+    await flush();
+    expect(root.querySelector<HTMLInputElement>('.viewer-frame-slider')?.value).toBe('2');
+    expect(button('.viewer-issue-next').disabled).toBe(true);
+    expect(button('.viewer-issues-btn').getAttribute('aria-pressed')).toBe('true');
+    button('.viewer-issue-resolved').click();
+    button('.viewer-issue-prev').click();
+    await flush();
+    expect(root.querySelector<HTMLInputElement>('.viewer-frame-slider')?.value).toBe('1');
+    expect(handle.getEditState?.()?.count).toBe(0);
+  });
+
+  it('uses the same issue details in the side panel and the image pin without making edits', async () => {
+    const { source } = createMockSource();
+    const viewer = mountViewer(host, source);
+    handle = viewer;
+    viewer.setIssues(new Map([['0', [{
+      id: 14, owner: 'Reviewer A', position: [40, 40], comments: [], commentCount: 2,
+    }]]]));
+    await flush();
+
+    const shadow = host.shadowRoot!;
+    shadow.querySelector<HTMLButtonElement>('.viewer-issues-tab')!.click();
+    const issue = shadow.querySelector<HTMLButtonElement>('.viewer-issue-row')!;
+    expect(issue.textContent).toContain('Reviewer A');
+    expect(issue.textContent).toContain('Chưa tải bình luận');
+    issue.click();
+    await flush();
+    expect(issue.getAttribute('aria-pressed')).toBe('true');
+    expect(shadow.querySelector('.viewer-issues-overlay')?.textContent).toContain('Reviewer A');
+    shadow.querySelector<HTMLButtonElement>('.viewer-issues-btn')!.click();
+    await flush();
+    expect(shadow.querySelector('.viewer-issues-overlay')).toBeNull();
+    expect(issue.disabled).toBe(true);
+    expect(handle.getEditState?.()?.count).toBe(0);
+  });
+
+  it('keeps a single object hidden while toggling its shared label in the inspector', async () => {
+    const { source } = createMockSource();
+    source.annotations.images['0'].boxes.push({
+      label: 'car', labelId: 1, serverShapeId: 51, xtl: 70, ytl: 70, xbr: 110, ybr: 120,
+    });
+    handle = mountViewer(host, source);
+    await flush();
+
+    const shadow = host.shadowRoot!;
+    const click = async (selector: string) => {
+      const control = shadow.querySelector<HTMLButtonElement>(selector)!;
+      expect(control.closest('[hidden]')).toBeNull();
+      control.click();
+      await flush();
+    };
+    const visibleLabels = () => shadow.querySelectorAll('svg.viewer-annotations text').length;
+    await click('.box-toggle-btn');
+    expect(shadow.querySelectorAll('.viewer-object-select')).toHaveLength(2);
+    expect(visibleLabels()).toBe(2);
+    await click('.viewer-object-visibility');
+    expect(visibleLabels()).toBe(1);
+
+    await click('.viewer-labels-tab');
+    const filter = '.viewer-label-filter-group .viewer-label-filter-chip[aria-label*="car"]';
+    await click(filter);
+    expect(visibleLabels()).toBe(0);
+    await click(filter);
+    expect(visibleLabels()).toBe(1);
+
+    await click('.viewer-objects-tab');
+    await click('.viewer-object-visibility');
+    expect(visibleLabels()).toBe(2);
+    expect(shadow.querySelector('.box-unhide-btn')).toBeNull();
+    expect(handle.getEditState?.()?.count).toBe(0);
   });
 
   it('supports natural left-drag pan in default Select mode, Shift/Ctrl+Drag marquee, and Marquee mode button', async () => {
