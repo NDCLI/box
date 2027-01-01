@@ -103,6 +103,27 @@ describe('SettingsPanel updates', () => {
     expect(unsubscribe).toHaveBeenCalledTimes(1);
   });
 
+  it.each([
+    ['vi', 'Kiểm tra cập nhật', 'Không kiểm tra được cập nhật (HTTP 403).'],
+    ['en', 'Check for updates', 'Unable to check for updates (HTTP 403).'],
+  ])('shows the Tauri update error in %s', async (locale, label, expected) => {
+    localStorage.setItem('cvat-tools-locale', locale);
+    window.cvatDesktop = {
+      checkForUpdates: vi.fn().mockRejectedValue('Không kiểm tra được cập nhật (HTTP 403).'),
+      request: vi.fn(),
+      getStoredToken: vi.fn(),
+      saveToken: vi.fn(),
+      hasDefaultToken: vi.fn(),
+    };
+    const { container, root } = renderSettingsPanel();
+    const button = Array.from(container.querySelectorAll('button')).find((btn) =>
+      btn.textContent?.includes(label),
+    )!;
+    await act(async () => button.click());
+    expect(container.querySelector('[role="status"]')?.textContent).toBe(expected);
+    act(() => root.unmount());
+  });
+
   it('configures ImageView shortcuts, toggles spaceToDraw, captures Space/Q keys, and resets defaults', async () => {
     localStorage.setItem('cvat-tools-locale', 'vi');
     const { container, root } = renderSettingsPanel();

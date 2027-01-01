@@ -60,6 +60,8 @@ jobs:
           "$zipHash  $(Split-Path $zip -Leaf)" | Set-Content "$zip.sha256" -NoNewline
       - uses: softprops/action-gh-release@v2
         with:
+          # Older CVAT Tools clients rely on /releases/latest for updates.
+          make_latest: 'false'
           name: CVAT Image View v${{ steps.metadata.outputs.version }}
           body_path: .github/release-notes/imageview.md
           files: |

@@ -414,6 +414,7 @@ const english: Record<string, string> = {
   'Đang kiểm tra cập nhật…': 'Checking for updates…',
   'Kiểm tra cập nhật chỉ dùng trong bản Windows chạy độc lập.': 'Update checks are available only in the standalone Windows app.',
   'Tag phiên bản trên GitHub không hợp lệ.': 'Invalid version tag on GitHub.',
+  'Không tìm thấy bản phát hành CVAT Tools ổn định trên GitHub.': 'No stable CVAT Tools release was found on GitHub.',
   'Bản phát hành chưa có đủ gói cập nhật và checksum.': 'The release is missing update packages or checksums.',
   'Không tải được bản cập nhật.': 'Unable to download the update.',
   'Gói cập nhật không hợp lệ.': 'Invalid update package.',
@@ -578,6 +579,8 @@ const DYNAMIC_PATTERN_RULES: Array<[RegExp, (...args: string[]) => string]> = [
   [/^Không xác thực được quyền đọc CVAT \((\d+)\)\.$/, (_, code) => `Unable to verify CVAT read permission (${code}).`],
   [/^Không tải được ảnh CVAT \((\d+)\)\.$/, (_, code) => `Unable to load CVAT image (${code}).`],
   [/^Không kiểm tra được cập nhật \(HTTP (\d+)\)\.$/, (_, code) => `Unable to check for updates (HTTP ${code}).`],
+  [/^Không kiểm tra được cập nhật: (.+)$/, (_, reason) => `Unable to check for updates: ${reason}`],
+  [/^Phản hồi GitHub Releases không hợp lệ: (.+)$/, (_, reason) => `Invalid GitHub Releases response: ${reason}`],
   [/^Bạn đang dùng phiên bản mới nhất \((.+)\)\.$/, (_, v) => `You are on the latest version (${v}).`],
   [/^Bạn đang dùng phiên bản mới nhất\.$/, () => 'You are on the latest version.'],
   [/^Đang tải và cài đặt phiên bản (.+), ứng dụng sẽ tự khởi động lại…$/, (_, v) =>

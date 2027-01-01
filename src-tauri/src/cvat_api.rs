@@ -26,7 +26,7 @@ const ELECTRON_LEGACY_APP_DIR_NAMES: &[&str] = &[
 const DEFAULT_PATS_FILENAME: &str = "cvat-default-pats.bin";
 const UPDATER_SETTINGS_FILENAME: &str = "updater-settings.json";
 const LEGACY_APP_SETTINGS_FILENAME: &str = "app-settings.json";
-const GITHUB_RELEASES_LATEST_URL: &str = "https://api.github.com/repos/NDCLI/box/releases/latest";
+const GITHUB_RELEASES_URL: &str = "https://api.github.com/repos/NDCLI/box/releases";
 const MAX_DATASET_CACHE_KEY_LEN: usize = 2048;
 const MAX_UPDATE_ASSET_BYTES: u64 = 300 * 1024 * 1024;
 
@@ -1213,8 +1213,19 @@ try {{
 
 #[derive(Debug, Deserialize)]
 struct GitHubRelease {
-    tag_name: Option<String>,
+    tag_name: String,
+    draft: bool,
+    prerelease: bool,
     assets: Option<Vec<GitHubAsset>>,
+}
+
+impl GitHubRelease {
+    fn tools_version(&self) -> Option<[u64; 3]> {
+        if self.draft || self.prerelease || !self.tag_name.starts_with('v') {
+            return None;
+        }
+        parse_semver_triplet(&self.tag_name).ok()
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -1222,6 +1233,62 @@ struct GitHubAsset {
     name: String,
     size: u64,
     browser_download_url: String,
+}
+
+async fn github_release_json<T: serde::de::DeserializeOwned>(
+    client: &reqwest::Client,
+    url: &str,
+) -> Result<T, String> {
+    let response = client
+        .get(url)
+        .header("Accept", "application/vnd.github+json")
+        .header("User-Agent", "CVAT-Box-Counter-Updater")
+        .timeout(Duration::from_secs(15))
+        .send()
+        .await
+        .map_err(|e| format!("Không kiểm tra được cập nhật: {e}"))?;
+
+    if !response.status().is_success() {
+        return Err(format!(
+            "Không kiểm tra được cập nhật (HTTP {}).",
+            response.status().as_u16()
+        ));
+    }
+    response
+        .json()
+        .await
+        .map_err(|e| format!("Phản hồi GitHub Releases không hợp lệ: {e}"))
+}
+
+async fn latest_tools_release(
+    client: &reqwest::Client,
+    releases_url: &str,
+) -> Result<GitHubRelease, String> {
+    let latest: GitHubRelease =
+        github_release_json(client, &format!("{releases_url}/latest")).await?;
+    if latest.tools_version().is_some() {
+        return Ok(latest);
+    }
+
+    // GitHub has one Latest label for both CVAT Tools and standalone Image View.
+    const PAGE_SIZE: usize = 30;
+    let mut page = 1;
+    loop {
+        let url = format!("{releases_url}?per_page={PAGE_SIZE}&page={page}");
+        let releases: Vec<GitHubRelease> = github_release_json(client, &url).await?;
+        let count = releases.len();
+        if let Some((_, release)) = releases
+            .into_iter()
+            .filter_map(|release| Some((release.tools_version()?, release)))
+            .max_by_key(|(version, _)| *version)
+        {
+            return Ok(release);
+        }
+        if count < PAGE_SIZE {
+            return Err("Không tìm thấy bản phát hành CVAT Tools ổn định trên GitHub.".to_string());
+        }
+        page += 1;
+    }
 }
 
 pub(crate) fn parse_expected_sha256(
@@ -1294,35 +1361,10 @@ pub(crate) async fn check_or_install_github_update(
 
     let current_version = app.package_info().version.to_string();
 
-    let response = http_client
-        .get(GITHUB_RELEASES_LATEST_URL)
-        .header("Accept", "application/vnd.github+json")
-        .header("User-Agent", "CVAT-Box-Counter-Updater")
-        .timeout(Duration::from_secs(15))
-        .send()
-        .await
-        .map_err(|e| format!("Không kiểm tra được cập nhật: {e}"))?;
+    let release = latest_tools_release(http_client, GITHUB_RELEASES_URL).await?;
+    let latest_version = release.tag_name.trim_start_matches('v');
 
-    if !response.status().is_success() {
-        return Err(format!(
-            "Không kiểm tra được cập nhật (HTTP {}).",
-            response.status().as_u16()
-        ));
-    }
-
-    let release: GitHubRelease = response
-        .json()
-        .await
-        .map_err(|e| format!("Phản hồi GitHub Releases không hợp lệ: {e}"))?;
-
-    let latest_version = release
-        .tag_name
-        .unwrap_or_default()
-        .trim()
-        .trim_start_matches('v')
-        .to_string();
-
-    if !is_newer_version(&current_version, &latest_version)? {
+    if !is_newer_version(&current_version, latest_version)? {
         return Ok(json!({
             "available": false,
             "currentVersion": current_version,
@@ -1499,7 +1541,7 @@ pub(crate) async fn check_or_install_github_update(
         log_path: &log_path.to_string_lossy(),
         status_path: &status_path.to_string_lossy(),
         from_version: &current_version,
-        to_version: &latest_version,
+        to_version: latest_version,
         executable_name: exe_name,
         pid: std::process::id(),
         is_portable,
@@ -2056,6 +2098,46 @@ mod tests {
         assert!(!is_newer_version("1.2.66", "1.2.66").unwrap());
         assert!(!is_newer_version("1.2.66", "1.2.65").unwrap());
         assert!(is_newer_version("1.2.66", "invalid-tag").is_err());
+    }
+
+    #[tokio::test]
+    async fn updater_recovers_when_latest_is_standalone_image_view() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let image_view =
+                json!({"tag_name": "imageview-v1.0.0", "draft": false, "prerelease": false});
+            let releases = json!([
+                image_view,
+                {"tag_name": "v3.0.0", "draft": true, "prerelease": false},
+                {"tag_name": "v2.0.0", "draft": false, "prerelease": true},
+                {"tag_name": "v1.4.0-rc1", "draft": false, "prerelease": false},
+                {"tag_name": "v1.3.9", "draft": false, "prerelease": false},
+                {"tag_name": "v1.3.10", "draft": false, "prerelease": false}
+            ]);
+            for (path, body) in [
+                ("/releases/latest", image_view),
+                ("/releases?per_page=30&page=1", releases),
+            ] {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).await.unwrap();
+                assert!(String::from_utf8_lossy(&buf[..n]).starts_with(&format!("GET {path} ")));
+                let body = body.to_string();
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                stream.write_all(response.as_bytes()).await.unwrap();
+            }
+        });
+
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let release = latest_tools_release(&client, &format!("http://{addr}/releases"))
+            .await
+            .unwrap();
+        assert_eq!(release.tag_name, "v1.3.10");
+        server.await.unwrap();
     }
 
     #[tokio::test]

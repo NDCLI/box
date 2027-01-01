@@ -289,9 +289,11 @@ export default function SettingsPanel() {
       }
     } catch (error) {
       setUpdateProgress(null);
+      // Tauri rejects Rust Result::Err(String) with a plain string.
+      const detail = error instanceof Error ? error.message : error;
       setMessage(
-        error instanceof Error
-          ? t(error.message)
+        typeof detail === 'string' && detail.trim()
+          ? t(detail.trim())
           : (vi ? 'Không kiểm tra được cập nhật.' : 'Unable to check for updates.'),
       );
     } finally {

@@ -48,6 +48,7 @@ jobs:
           "$zipHash  $(Split-Path $zip -Leaf)" | Set-Content "$zip.sha256" -NoNewline
       - uses: softprops/action-gh-release@v2
         with:
+          make_latest: 'true'
           files: |
             release/windows/CVAT-Tools-*-portable-win-x64.exe
             release/windows/CVAT-Tools-*-portable-win-x64.exe.sha256
